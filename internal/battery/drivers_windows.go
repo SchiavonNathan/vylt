@@ -12,6 +12,13 @@ import (
 
 // scanHIDDrivers inspects enumerated HID endpoints and runs matching 2.4GHz wireless drivers.
 func scanHIDDrivers(endpoints []hid.DeviceInfo) []DeviceBattery {
+	devs, _ := scanHIDDriversWithClaimed(endpoints)
+	return devs
+}
+
+// scanHIDDriversWithClaimed returns detected HID devices along with the VID:PID set already claimed
+// by vendor drivers (so generic HID fallback only inspects unclaimed peripherals).
+func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map[string]bool) {
 	var results []DeviceBattery
 	handled := make(map[string]bool) // VID:PID dedup for composite devices
 
@@ -97,6 +104,15 @@ func scanHIDDrivers(endpoints []hid.DeviceInfo) []DeviceBattery {
 				continue
 			}
 		}
+
+		// 10) Extended 2.4GHz / USB wireless drivers (Switch Pro, Glorious, ASUS ROG, Keychron, Rapoo, JBL Quantum, Astro, Sony INZONE, Nordic 65B)
+		if !handled[vidPid] {
+			if dev, ok := tryExtraHIDDrivers(ep); ok {
+				handled[vidPid] = true
+				results = append(results, dev)
+				continue
+			}
+		}
 	}
 
 	// Second pass: detect plugged-in 2.4GHz dongles whose peripherals are currently IDLE/sleeping or use closed protocols
@@ -113,11 +129,17 @@ func scanHIDDrivers(endpoints []hid.DeviceInfo) []DeviceBattery {
 			if ep.Product != "" && !strings.EqualFold(ep.Product, "IDLE") {
 				name = ep.Product
 			}
+			lvl := -1
 			state := StateOffline
 			note := "Dock/dongle em espera (IDLE)"
 			if !strings.EqualFold(ep.Product, "IDLE") && ep.Product != "" {
 				state = StateUnknown
 				note = "Conectado via 2.4 GHz"
+				if pct, ok := hid.ReadGenericBatteryStrength(ep); ok {
+					lvl = pct
+					state = StateDischarging
+					note = ""
+				}
 			}
 			results = append(results, DeviceBattery{
 				ID:          "hid:" + vidPid,
@@ -125,8 +147,8 @@ func scanHIDDrivers(endpoints []hid.DeviceInfo) []DeviceBattery {
 				Vendor:      "8BitDo",
 				Type:        TypeGamepad,
 				Connection:  "2.4 GHz",
-				Level:       -1,
-				LastKnown:   -1,
+				Level:       lvl,
+				LastKnown:   lvl,
 				State:       state,
 				VID:         ep.VendorID,
 				PID:         ep.ProductID,
@@ -163,7 +185,7 @@ func scanHIDDrivers(endpoints []hid.DeviceInfo) []DeviceBattery {
 		}
 	}
 
-	return results
+	return results, handled
 }
 
 // queryCompxMouse queries Compx/Nordic 17-byte HID mice (ATK, VXE, MCHOSE, Zaopin, Incott, etc.).

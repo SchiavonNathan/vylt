@@ -13,15 +13,17 @@ type Config struct {
 	LowBatteryAlert    bool              `json:"low_battery_alert"`
 	LowBatteryPercent  int               `json:"low_battery_percent"`
 	FullChargeAlert    bool              `json:"full_charge_alert"`
+	AutoCheckUpdates   bool              `json:"auto_check_updates"`
 	ShowSystemBattery  bool              `json:"show_system_battery"`
 	TaskbarWidget      bool              `json:"taskbar_widget"`
 	TaskbarCompact     bool              `json:"taskbar_compact"`
-	TaskbarWidgetX     int               `json:"taskbar_widget_x"`     // -1 = auto (left of tray)
+	TaskbarWidgetX     int               `json:"taskbar_widget_x"`      // -1 = auto (left of tray)
 	AutoHideOfflineMin int               `json:"auto_hide_offline_min"` // 0 = disabled, >0 = hide offline/sleeping after N min
 	DeviceOrder        []string          `json:"device_order,omitempty"`
 	CustomNames        map[string]string `json:"custom_names"`
 	HiddenIDs          map[string]bool   `json:"hidden_ids"`
 	BarExcludedIDs     map[string]bool   `json:"bar_excluded_ids"`
+	AlertOverrides     map[string]int    `json:"alert_overrides,omitempty"` // -1 = disabled for device, >0 = custom %
 }
 
 type Store struct {
@@ -38,6 +40,7 @@ func Default() Config {
 		LowBatteryAlert:    true,
 		LowBatteryPercent:  20,
 		FullChargeAlert:    true,
+		AutoCheckUpdates:   true,
 		ShowSystemBattery:  true,
 		TaskbarWidget:      true,
 		TaskbarCompact:     false,
@@ -46,6 +49,7 @@ func Default() Config {
 		CustomNames:        map[string]string{},
 		HiddenIDs:          map[string]bool{},
 		BarExcludedIDs:     map[string]bool{},
+		AlertOverrides:     map[string]int{},
 	}
 }
 
@@ -81,6 +85,9 @@ func Load() *Store {
 			}
 			if loaded.BarExcludedIDs == nil {
 				loaded.BarExcludedIDs = map[string]bool{}
+			}
+			if loaded.AlertOverrides == nil {
+				loaded.AlertOverrides = map[string]int{}
 			}
 			s.cfg = loaded
 		}
@@ -243,6 +250,49 @@ func (s *Store) SetShownOnBar(id string, shown bool) error {
 		delete(s.cfg.BarExcludedIDs, id)
 	} else {
 		s.cfg.BarExcludedIDs[id] = true
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetAutoCheckUpdates(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.AutoCheckUpdates = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// EffectiveAlertThreshold returns the active low-battery alert threshold for a device,
+// or -1 if alerts are disabled globally or muted for this device.
+func (s *Store) EffectiveAlertThreshold(id string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if ov, ok := s.cfg.AlertOverrides[id]; ok {
+		return ov
+	}
+	if !s.cfg.LowBatteryAlert {
+		return -1
+	}
+	return s.cfg.LowBatteryPercent
+}
+
+func (s *Store) IsAlertMuted(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ov, ok := s.cfg.AlertOverrides[id]
+	return ok && ov < 0
+}
+
+// SetAlertOverride sets a per-device threshold (-1 = muted, >0 = custom %, 0 = clear override).
+func (s *Store) SetAlertOverride(id string, threshold int) error {
+	s.mu.Lock()
+	if s.cfg.AlertOverrides == nil {
+		s.cfg.AlertOverrides = map[string]int{}
+	}
+	if threshold == 0 {
+		delete(s.cfg.AlertOverrides, id)
+	} else {
+		s.cfg.AlertOverrides[id] = threshold
 	}
 	s.mu.Unlock()
 	return s.Save()

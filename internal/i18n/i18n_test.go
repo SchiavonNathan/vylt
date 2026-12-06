@@ -1,6 +1,10 @@
 package i18n
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+	"unicode"
+)
 
 func TestLanguageSwitching(t *testing.T) {
 	if got := Apply("en"); got != LangEN {
@@ -19,4 +23,25 @@ func TestLanguageSwitching(t *testing.T) {
 
 	// Restore auto detection
 	Apply("auto")
+}
+
+func TestAllStringsStartUppercase(t *testing.T) {
+	bundles := map[string]Strings{
+		"pt": ptStrings,
+		"en": enStrings,
+	}
+	for name, b := range bundles {
+		v := reflect.ValueOf(b)
+		typ := v.Type()
+		for i := 0; i < v.NumField(); i++ {
+			s := v.Field(i).String()
+			runes := []rune(s)
+			if len(runes) == 0 {
+				continue
+			}
+			if unicode.IsLetter(runes[0]) && !unicode.IsUpper(runes[0]) {
+				t.Errorf("[%s] field %s=%q must start with uppercase", name, typ.Field(i).Name, s)
+			}
+		}
+	}
 }

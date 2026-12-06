@@ -59,52 +59,67 @@ func isTaskbarLightTheme() bool {
 }
 
 type uiPalette struct {
-	light    bool
-	bg       rgba
-	hoverBg  rgba
-	hairline rgba
-	track    rgba
-	fg       rgba
-	muted    rgba
-	faint    rgba
-	accent   rgba
-	logo1    rgba
-	logo2    rgba
-	dwmDark  int32
-	dwmBdr   uint32 // COLORREF 0x00BBGGRR
+	light      bool
+	bg         rgba
+	cardBg     rgba
+	cardHover  rgba
+	cardBorder rgba
+	iconBg     rgba
+	hoverBg    rgba
+	dangerBg   rgba
+	hairline   rgba
+	track      rgba
+	fg         rgba
+	muted      rgba
+	faint      rgba
+	accent     rgba
+	logo1      rgba
+	logo2      rgba
+	dwmDark    int32
+	dwmBdr     uint32 // COLORREF 0x00BBGGRR
 }
 
 func flyoutPalette(light bool) uiPalette {
 	if light {
 		return uiPalette{
-			light:    true,
-			bg:       rgb(248, 248, 250),
-			hoverBg:  rgb(238, 240, 245),
-			hairline: rgb(228, 230, 236),
-			track:    rgb(222, 225, 232),
-			fg:       rgb(24, 24, 27),
-			muted:    rgb(106, 110, 122),
-			faint:    rgb(148, 152, 164),
-			accent:   rgb(2, 132, 199),
-			logo1:    rgb(14, 165, 233),
-			logo2:    rgb(2, 132, 199),
-			dwmDark:  0,
-			dwmBdr:   0x00E4E2DF,
+			light:      true,
+			bg:         rgb(245, 246, 250),
+			cardBg:     rgb(255, 255, 255),
+			cardHover:  rgb(248, 250, 253),
+			cardBorder: rgb(228, 231, 238),
+			iconBg:     rgb(240, 243, 249),
+			hoverBg:    rgb(233, 236, 243),
+			dangerBg:   rgbaCol(239, 68, 68, 22),
+			hairline:   rgb(226, 229, 236),
+			track:      rgb(224, 228, 236),
+			fg:         rgb(24, 25, 30),
+			muted:      rgb(100, 105, 118),
+			faint:      rgb(142, 147, 160),
+			accent:     rgb(2, 132, 199),
+			logo1:      rgb(14, 165, 233),
+			logo2:      rgb(2, 132, 199),
+			dwmDark:    0,
+			dwmBdr:     0x00E4E2DF,
 		}
 	}
 	return uiPalette{
-		light:    false,
-		bg:       rgb(18, 18, 21),
-		hoverBg:  rgb(25, 25, 30),
-		hairline: rgb(31, 31, 37),
-		track:    rgb(35, 36, 43),
-		fg:       rgb(235, 236, 240),
-		muted:    rgb(120, 123, 134),
-		faint:    rgb(84, 87, 98),
-		accent:   rgb(56, 189, 248),
-		logo1:    rgb(56, 189, 248),
-		logo2:    rgb(6, 182, 212),
-		dwmDark:  1,
-		dwmBdr:   0x002A2927,
+		light:      false,
+		bg:         rgb(18, 19, 23),
+		cardBg:     rgb(25, 26, 32),
+		cardHover:  rgb(32, 34, 42),
+		cardBorder: rgb(37, 39, 48),
+		iconBg:     rgb(33, 35, 44),
+		hoverBg:    rgb(31, 33, 41),
+		dangerBg:   rgbaCol(239, 68, 68, 28),
+		hairline:   rgb(34, 36, 44),
+		track:      rgb(41, 43, 52),
+		fg:         rgb(242, 243, 247),
+		muted:      rgb(146, 150, 162),
+		faint:      rgb(108, 112, 125),
+		accent:     rgb(56, 189, 248),
+		logo1:      rgb(56, 189, 248),
+		logo2:      rgb(6, 182, 212),
+		dwmDark:    1,
+		dwmBdr:     0x002E2B28,
 	}
 }

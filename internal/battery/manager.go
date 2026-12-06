@@ -14,18 +14,27 @@ import (
 	"vylt/internal/i18n"
 )
 
+type LowAlertEvent struct {
+	Device DeviceBattery
+	Tier   AlertTier
+}
+
 type Manager struct {
 	mu               sync.RWMutex
 	cfg              *config.Store
 	stateFile        *StateFile
+	statusPath       string
+	demoMode         bool
 	devices          []DeviceBattery
-	alertedLow       map[string]bool
+	alertLatches     map[string]*AlertLatch
 	alertedFull      map[string]bool
 	wasCharging      map[string]bool
 	firstSeenOffline map[string]time.Time
+	refreshPolicy    RefreshPolicy
+	hidListener      *HIDEventListener
 	lastScan         time.Time
 	onUpdate         func([]DeviceBattery)
-	onLowAlert       func(DeviceBattery)
+	onLowAlert       func(DeviceBattery, AlertTier)
 	onFullAlert      func(DeviceBattery)
 	stopCh           chan struct{}
 	refreshCh        chan struct{}
@@ -35,7 +44,8 @@ func NewManager(cfg *config.Store) *Manager {
 	return &Manager{
 		cfg:              cfg,
 		stateFile:        loadStateFile(cfg.Dir()),
-		alertedLow:       make(map[string]bool),
+		statusPath:       StatusSnapshotPath(),
+		alertLatches:     make(map[string]*AlertLatch),
 		alertedFull:      make(map[string]bool),
 		wasCharging:      make(map[string]bool),
 		firstSeenOffline: make(map[string]time.Time),
@@ -44,7 +54,14 @@ func NewManager(cfg *config.Store) *Manager {
 	}
 }
 
-func (m *Manager) SetCallbacks(onUpdate func([]DeviceBattery), onLowAlert, onFullAlert func(DeviceBattery)) {
+// SetDemoMode switches the manager to serve sample devices (for `--demo` UI testing & screenshots).
+func (m *Manager) SetDemoMode(enabled bool) {
+	m.mu.Lock()
+	m.demoMode = enabled
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetCallbacks(onUpdate func([]DeviceBattery), onLowAlert func(DeviceBattery, AlertTier), onFullAlert func(DeviceBattery)) {
 	m.mu.Lock()
 	m.onUpdate = onUpdate
 	m.onLowAlert = onLowAlert
@@ -73,22 +90,56 @@ func (m *Manager) smartInterval() time.Duration {
 }
 
 func (m *Manager) Start() {
+	m.mu.Lock()
+	demo := m.demoMode
+	m.refreshPolicy.StartBurst(RefreshStartup, nil)
+	m.mu.Unlock()
+
+	if !demo {
+		m.hidListener = NewHIDEventListener(func() {
+			m.TriggerRefresh()
+		})
+		m.hidListener.Start()
+	}
+
 	go func() {
-		m.Refresh()
+		devs := m.Refresh()
 		for {
-			timer := time.NewTimer(m.smartInterval())
+			m.mu.Lock()
+			burstDelay := m.refreshPolicy.NextDelay(devs)
+			m.mu.Unlock()
+
+			wait := m.smartInterval()
+			if burstDelay > 0 && burstDelay < wait {
+				wait = burstDelay
+			}
+
+			timer := time.NewTimer(wait)
 			select {
 			case <-m.stopCh:
 				timer.Stop()
 				return
 			case <-m.refreshCh:
 				timer.Stop()
-				m.Refresh()
+				devs = m.Refresh()
 			case <-timer.C:
-				m.Refresh()
+				devs = m.Refresh()
 			}
 		}
 	}()
+}
+
+// TriggerBurst initiates a short staggered re-poll burst (e.g. after resume or USB/BT arrival).
+func (m *Manager) TriggerBurst(mode RefreshMode) {
+	m.mu.Lock()
+	cp := make([]DeviceBattery, len(m.devices))
+	copy(cp, m.devices)
+	m.refreshPolicy.StartBurst(mode, cp)
+	m.mu.Unlock()
+	if m.hidListener != nil && mode == RefreshArrival {
+		m.hidListener.NotifyDevicesChanged()
+	}
+	m.TriggerRefresh()
 }
 
 func (m *Manager) TriggerRefresh() {
@@ -104,6 +155,10 @@ func (m *Manager) Stop() {
 	default:
 		close(m.stopCh)
 	}
+	if m.hidListener != nil {
+		m.hidListener.Stop()
+	}
+	RemoveStatusSnapshot(m.statusPath)
 }
 
 func (m *Manager) Snapshot() ([]DeviceBattery, time.Time) {
@@ -144,30 +199,60 @@ func (m *Manager) Reorder(fromIdx, toIdx int) {
 	}
 }
 
-// Refresh scans all connected wireless devices and updates persistent state + alerts.
+// Refresh scans all connected wireless devices and updates persistent state, status.json, and alerts.
 func (m *Manager) Refresh() []DeviceBattery {
 	c := m.cfg.Get()
-	endpoints, _ := hid.Enumerate()
+	now := time.Now()
+
+	m.mu.RLock()
+	demo := m.demoMode
+	m.mu.RUnlock()
 
 	var found []DeviceBattery
-	found = append(found, scanHIDDrivers(endpoints)...)
-	found = append(found, scanXInput()...)
+	if demo {
+		found = DemoDevices(now)
+	} else {
+		endpoints, _ := hid.Enumerate()
 
-	// Merge Bluetooth PnP + BLE GATT (deduplicated by ID)
-	seenBT := make(map[string]bool)
-	for _, bt := range scanBluetoothPnP() {
-		seenBT[bt.ID] = true
-		found = append(found, bt)
-	}
-	for _, ble := range scanBLEGattBattery() {
-		if !seenBT[ble.ID] {
+		hidDevs, claimedVidPids := scanHIDDriversWithClaimed(endpoints)
+		found = append(found, hidDevs...)
+		found = append(found, scanHIDGenericBattery(endpoints, claimedVidPids)...)
+		found = append(found, scanXInput()...)
+
+		// Track names reported by non-BT drivers so a dual-mode peripheral doesn't duplicate
+		nonBTNames := make(map[string]bool)
+		for _, d := range found {
+			nonBTNames[strings.ToLower(strings.TrimSpace(d.Name))] = true
+		}
+
+		// Merge Bluetooth PnP + BLE GATT (deduplicated by ContainerId / stable ID)
+		seenBT := make(map[string]bool)
+		for _, bt := range scanBluetoothPnP() {
+			if nonBTNames[strings.ToLower(strings.TrimSpace(bt.Name))] {
+				continue
+			}
+			seenBT[bt.ID] = true
+			found = append(found, bt)
+		}
+		for _, ble := range scanBLEGattBattery() {
+			if seenBT[ble.ID] || nonBTNames[strings.ToLower(strings.TrimSpace(ble.Name))] {
+				continue
+			}
 			seenBT[ble.ID] = true
 			found = append(found, ble)
 		}
-	}
 
-	if c.ShowSystemBattery {
-		found = append(found, scanSystemBattery()...)
+		// Merge passive BLE advertisements (Google Fast Pair / Apple AirPods TWS L/R/Case)
+		for _, adv := range scanBLEAdvertDevices(now) {
+			if !seenBT[adv.ID] {
+				seenBT[adv.ID] = true
+				found = append(found, adv)
+			}
+		}
+
+		if c.ShowSystemBattery {
+			found = append(found, scanSystemBattery()...)
+		}
 	}
 
 	// If an XInput gamepad is active, hide idle 8BitDo dongle placeholder to avoid duplicates
@@ -179,9 +264,8 @@ func (m *Manager) Refresh() []DeviceBattery {
 		}
 	}
 
-	now := time.Now()
 	var filtered []DeviceBattery
-	var lowAlerts []DeviceBattery
+	var lowAlerts []LowAlertEvent
 	var fullAlerts []DeviceBattery
 	stateDirty := false
 
@@ -197,7 +281,7 @@ func (m *Manager) Refresh() []DeviceBattery {
 			d.Name = strings.TrimSpace(custom)
 		}
 
-		// Persist last known battery across reboots, last charged time & compute EWMA discharge ETA
+		// Persist last known battery across reboots & last charged time
 		sr := m.stateFile.recordSample(d.ID, d.Level, d.State, now)
 		if sr.Dirty {
 			stateDirty = true
@@ -210,6 +294,11 @@ func (m *Manager) Refresh() []DeviceBattery {
 		}
 		if !sr.LastChargedAt.IsZero() {
 			d.LastChargedAt = sr.LastChargedAt
+		}
+		if d.Level >= 0 {
+			d.ConfirmedAt = now
+		} else if !sr.LastActiveAt.IsZero() {
+			d.ConfirmedAt = sr.LastActiveAt
 		}
 
 		// Auto-hide offline/sleeping devices after configured inactivity minutes
@@ -232,16 +321,15 @@ func (m *Manager) Refresh() []DeviceBattery {
 			}
 		}
 
-		// Low battery alert edge trigger
-		if c.LowBatteryAlert && d.Level >= 0 && d.State == StateDischarging {
-			if d.Level <= c.LowBatteryPercent && !m.alertedLow[d.ID] {
-				m.alertedLow[d.ID] = true
-				lowAlerts = append(lowAlerts, d)
-			} else if d.Level >= c.LowBatteryPercent+10 {
-				m.alertedLow[d.ID] = false
-			}
-		} else if d.State == StateCharging || d.State == StateFull {
-			m.alertedLow[d.ID] = false
+		// Tiered low battery alerts (configured threshold -> 10% critical -> 5% emergency) with per-device override
+		threshold := m.cfg.EffectiveAlertThreshold(d.ID)
+		latch, ok := m.alertLatches[d.ID]
+		if !ok {
+			latch = &AlertLatch{}
+			m.alertLatches[d.ID] = latch
+		}
+		if tier := EvaluateLowAlert(d, threshold, latch); tier != TierNone {
+			lowAlerts = append(lowAlerts, LowAlertEvent{Device: d, Tier: tier})
 		}
 
 		// 100% Full charge alert edge trigger (only fires when transitioning from charging -> full/100%)
@@ -262,7 +350,7 @@ func (m *Manager) Refresh() []DeviceBattery {
 		filtered = append(filtered, d)
 	}
 
-	if stateDirty {
+	if stateDirty && !demo {
 		saveStateFile(m.cfg.Dir(), m.stateFile)
 	}
 
@@ -299,12 +387,16 @@ func (m *Manager) Refresh() []DeviceBattery {
 	copy(cp, filtered)
 	m.mu.Unlock()
 
+	// Write atomic status.json for external status bars/scripts
+	snap := BuildStatusSnapshot(cp, "snapshot", c.LowBatteryPercent, c.PollIntervalSec, now)
+	_ = WriteStatusSnapshotAtomic(m.statusPath, snap)
+
 	if onUpdate != nil {
 		onUpdate(cp)
 	}
 	if onLowAlert != nil {
-		for _, a := range lowAlerts {
-			onLowAlert(a)
+		for _, ev := range lowAlerts {
+			onLowAlert(ev.Device, ev.Tier)
 		}
 	}
 	if onFullAlert != nil {

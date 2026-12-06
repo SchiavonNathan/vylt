@@ -6,14 +6,80 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unsafe"
 
 	"vylt/internal/battery"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
 )
+
+func TestFlyoutQuietMetaNoETAAndCapitalized(t *testing.T) {
+	nowRef := time.Date(2026, 12, 5, 12, 55, 10, 0, time.Local)
+	cases := []battery.DeviceBattery{
+		{State: battery.StateCharging, Level: 82, LastKnown: 82, EstMinutes: 90},
+		{State: battery.StateFull, Level: 100, LastKnown: 100},
+		{State: battery.StateDischarging, Level: 40, LastKnown: 40, EstMinutes: 150, LastChargedAt: nowRef.Add(-2 * time.Minute)},
+		{State: battery.StateDischarging, Level: 35, LastKnown: 35, EstMinutes: 840, VoltageMV: 3854, LastChargedAt: nowRef.Add(-74 * time.Hour)},
+		{State: battery.StateDischarging, Level: 60, LastKnown: 60, EstMinutes: 300},
+		{State: battery.StateSleeping, Level: -1, LastKnown: 65, EstMinutes: 200, LastChargedAt: nowRef.Add(-3 * time.Hour)},
+		{State: battery.StateSleeping, Level: -1, LastKnown: -1},
+		{State: battery.StateOffline, Level: -1, LastKnown: 50, LastChargedAt: nowRef.Add(-48 * time.Hour)},
+		{State: battery.StateOffline, Level: -1, LastKnown: -1},
+		{State: battery.StateUnknown, Level: -1, LastKnown: -1},
+	}
+
+	for _, lang := range []string{"pt", "en"} {
+		i18n.Apply(lang)
+		for _, dev := range cases {
+			meta := quietMeta(dev, nowRef)
+			if strings.Contains(meta, "~") {
+				t.Fatalf("[%s] unexpected remaining-time ETA in meta %q for %+v", lang, meta, dev)
+			}
+			for _, seg := range strings.Split(meta, " · ") {
+				runes := []rune(seg)
+				if len(runes) == 0 {
+					continue
+				}
+				if unicode.IsLetter(runes[0]) && !unicode.IsUpper(runes[0]) {
+					t.Fatalf("[%s] meta segment %q does not start with uppercase (full=%q)", lang, seg, meta)
+				}
+			}
+		}
+	}
+	i18n.Apply("auto")
+}
+
+func TestFlyoutFooterExcludesBarAndAutostart(t *testing.T) {
+	i18n.Apply("pt")
+	defer i18n.Apply("auto")
+
+	sample := []battery.DeviceBattery{
+		{ID: "m1", Name: "Mouse", Type: battery.TypeMouse, Level: 50, LastKnown: 50, State: battery.StateDischarging},
+	}
+	hLog, _ := flyoutDesiredHeight(len(sample))
+	f := &Flyout{scale: 1.0, dragRow: -1, dragTarget: -1}
+	c := newCanvas(0, int(flyoutWidth), int(hLog))
+	if c == nil {
+		t.Fatal("newCanvas failed")
+	}
+	defer c.Close()
+
+	f.renderToCanvas(c, sample, time.Now(), false)
+	seen := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seen[ha.ID] = true
+	}
+	if seen["bar"] || seen["autostart"] {
+		t.Fatalf("main flyout should not expose bar or autostart toggles, got hitAreas=%v", seen)
+	}
+	if !seen["config"] || !seen["exit"] || !seen["refresh"] {
+		t.Fatalf("main flyout missing expected controls, got hitAreas=%v", seen)
+	}
+}
 
 func TestTrayIconAndFlyoutRender(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) == 8 && unsafe.Sizeof(notifyIconDataW{}) != 976 {
@@ -94,14 +160,52 @@ func TestTrayIconAndFlyoutRender(t *testing.T) {
 
 	hLog, _ := flyoutDesiredHeight(len(sample))
 	f := &Flyout{scale: 1.5, dragRow: -1, dragTarget: -1}
-	flyCanvas := newCanvas(0, int(308*f.scale), int(hLog*f.scale))
+	flyCanvas := newCanvas(0, int(flyoutWidth*f.scale), int(hLog*f.scale))
 	if flyCanvas == nil {
 		t.Fatal("newCanvas failed for flyout")
 	}
 	defer flyCanvas.Close()
 
-	f.renderToCanvas(flyCanvas, sample, nowRef, true, true, 20, true, false)
+	i18n.Apply("pt")
+	f.renderToCanvas(flyCanvas, sample, nowRef, false)
 	savePNG(t, filepath.Join(previewDir, "flyout_dark.png"), flyCanvas)
+
+	f.renderToCanvas(flyCanvas, sample, nowRef, true)
+	savePNG(t, filepath.Join(previewDir, "flyout_light.png"), flyCanvas)
+
+	// 2-device compact flyout preview matching user's setup
+	twoDev := []battery.DeviceBattery{
+		sample[0],
+		{
+			ID:            "hid:291D:385D",
+			Name:          "MCHOSE V9 PRO",
+			Type:          battery.TypeHeadset,
+			Connection:    "2.4 GHz",
+			Protocol:      "MCHOSE BLK",
+			Level:         40,
+			LastKnown:     40,
+			EstMinutes:    150,
+			LastChargedAt: nowRef.Add(-2 * time.Minute),
+			State:         battery.StateDischarging,
+		},
+	}
+	hTwo, _ := flyoutDesiredHeight(len(twoDev))
+	twoCanvas := newCanvas(0, int(flyoutWidth*f.scale), int(hTwo*f.scale))
+	if twoCanvas != nil {
+		defer twoCanvas.Close()
+		f.renderToCanvas(twoCanvas, twoDev, nowRef, false)
+		savePNG(t, filepath.Join(previewDir, "flyout_2dev_dark.png"), twoCanvas)
+	}
+
+	// 2b) Full DemoDevices preview (shows TWS sub-batteries, Full Charge checkmark, Charging bolt)
+	demoDevs := battery.DemoDevices(nowRef)
+	hDemo, _ := flyoutDesiredHeight(len(demoDevs))
+	demoCanvas := newCanvas(0, int(flyoutWidth*f.scale), int(hDemo*f.scale))
+	if demoCanvas != nil {
+		defer demoCanvas.Close()
+		f.renderToCanvas(demoCanvas, demoDevs, nowRef, false)
+		savePNG(t, filepath.Join(previewDir, "flyout_demo_dark.png"), demoCanvas)
+	}
 
 	// 3) Compact Windows 11 Taskbar Widget previews (all-active & ultra-compact)
 	tw := &TaskbarWidget{scale: 1.5}
@@ -124,7 +228,7 @@ func TestTrayIconAndFlyoutRender(t *testing.T) {
 	savePNG(t, filepath.Join(previewDir, "taskbar_compact.png"), compactCanvas)
 
 	// 4) In-panel native Settings previews (PT-BR dark & EN dark)
-	setCanvas := newCanvas(0, int(308*f.scale), int(settingsLogicalHeight*f.scale))
+	setCanvas := newCanvas(0, int(flyoutWidth*f.scale), int(settingsLogicalHeight*f.scale))
 	if setCanvas == nil {
 		t.Fatal("newCanvas failed for settings")
 	}
@@ -141,7 +245,7 @@ func TestTrayIconAndFlyoutRender(t *testing.T) {
 	f.renderSettingsToCanvas(setCanvas, sampleCfg, true, 1, false)
 	savePNG(t, filepath.Join(previewDir, "settings_en.png"), setCanvas)
 
-	f.renderToCanvas(flyCanvas, sample, nowRef, true, true, 20, true, false)
+	f.renderToCanvas(flyCanvas, sample, nowRef, false)
 	savePNG(t, filepath.Join(previewDir, "flyout_en.png"), flyCanvas)
 
 	i18n.Apply("auto")

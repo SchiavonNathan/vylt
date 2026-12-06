@@ -25,9 +25,11 @@ var (
 const (
 	biRGB             = 0
 	dibRGBColors      = 0
-	transparentBkMode = 1
-	cleartypeQuality  = 5
+	transparentBkMode   = 1
+	antialiasedQuality  = 4
+	cleartypeQuality    = 5
 	fwRegular         = 400
+	fwMedium          = 500
 	fwSemibold        = 600
 	fwBold            = 700
 
@@ -451,6 +453,103 @@ func (c *canvas) DrawTextFace(fontName, text string, x, y, w, h float32, sizePx 
 	)
 }
 
+// DrawTextAlpha renders antialiased text with proper alpha coverage onto a transparent canvas
+// (required for WS_EX_LAYERED / UpdateLayeredWindow where GDI DrawTextW zeroes alpha bytes).
+func (c *canvas) DrawTextAlpha(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	if text == "" || w <= 0 || h <= 0 {
+		return
+	}
+	ix := int(math.Floor(float64(x)))
+	iy := int(math.Floor(float64(y)))
+	iw := int(math.Ceil(float64(w))) + 2
+	ih := int(math.Ceil(float64(h))) + 2
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	scratch := newCanvas(c.hdc, iw, ih)
+	if scratch == nil {
+		return
+	}
+	defer scratch.Close()
+	scratch.Clear(rgb(0, 0, 0))
+
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(weight),
+		0, 0, 0,
+		0, 0, 0,
+		antialiasedQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(scratch.hdc, hFont)
+	defer procSelectObject.Call(scratch.hdc, oldFont)
+
+	procSetBkMode.Call(scratch.hdc, transparentBkMode)
+	procSetTextColor.Call(scratch.hdc, 0x00FFFFFF)
+
+	rc := rect{Left: 0, Top: 0, Right: int32(math.Round(float64(w))), Bottom: int32(math.Round(float64(h)))}
+	u16, _ := syscall.UTF16FromString(text)
+	flags := align | dtVCenter | dtSingleLine | dtNoPrefix | dtEndEllipsis
+	procDrawTextW.Call(
+		scratch.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+
+	for sy := 0; sy < ih; sy++ {
+		dy := iy + sy
+		if dy < 0 || dy >= c.h {
+			continue
+		}
+		for sx := 0; sx < iw; sx++ {
+			dx := ix + sx
+			if dx < 0 || dx >= c.w {
+				continue
+			}
+			off := (sy*iw + sx) * 4
+			lum := scratch.pixels[off]
+			if scratch.pixels[off+1] > lum {
+				lum = scratch.pixels[off+1]
+			}
+			if scratch.pixels[off+2] > lum {
+				lum = scratch.pixels[off+2]
+			}
+			if lum > 0 {
+				c.blendPixel(dx, dy, col, float32(lum)/255.0)
+			}
+		}
+	}
+}
+
+// PremultiplyAlpha converts straight BGRA pixels to premultiplied BGRA for UpdateLayeredWindow.
+func (c *canvas) PremultiplyAlpha() {
+	for i := 0; i < len(c.pixels); i += 4 {
+		a := uint16(c.pixels[i+3])
+		if a == 255 {
+			continue
+		}
+		if a == 0 {
+			c.pixels[i] = 0
+			c.pixels[i+1] = 0
+			c.pixels[i+2] = 0
+			continue
+		}
+		c.pixels[i] = byte((uint16(c.pixels[i]) * a) / 255)
+		c.pixels[i+1] = byte((uint16(c.pixels[i+1]) * a) / 255)
+		c.pixels[i+2] = byte((uint16(c.pixels[i+2]) * a) / 255)
+	}
+}
+
 // FillRect draws a sharp axis-aligned rectangle (ideal for hairline dividers and industrial blocks).
 func (c *canvas) FillRect(x, y, w, h float32, col rgba) {
 	if w <= 0 || h <= 0 || col.A == 0 {
@@ -563,9 +662,9 @@ func batteryAccent(level int, state battery.ChargeState) rgba {
 
 // drawDeviceVectorIcon draws crisp SDF vector icons for each device type.
 func (c *canvas) DrawDeviceIcon(devType battery.DeviceType, x, y, s float32, col rgba) {
-	sw := s * 0.09
-	if sw < 1.6 {
-		sw = 1.6
+	sw := s * 0.088
+	if sw < 1.35 {
+		sw = 1.35
 	}
 	switch devType {
 	case battery.TypeMouse:
@@ -604,6 +703,86 @@ func (c *canvas) DrawDeviceIcon(devType battery.DeviceType, x, y, s float32, col
 		c.StrokeRoundedRect(x+s*0.14, y+s*0.28, s*0.62, s*0.44, s*0.08, sw, col)
 		c.FillRoundedRect(x+s*0.78, y+s*0.40, s*0.09, s*0.20, 1.5, col)
 	}
+}
+
+// DrawGearIcon renders a crisp, minimalist vector settings gear centered at (cx, cy).
+func (c *canvas) DrawGearIcon(cx, cy, r float32, col rgba) {
+	sw := r * 0.27
+	if sw < 1.25 {
+		sw = 1.25
+	}
+	ringR := r * 0.56
+	c.DrawArc(cx, cy, ringR, 0, 360, sw, col)
+	inner := ringR + sw*0.30
+	outer := r * 1.02
+	toothW := sw * 1.05
+	for i := 0; i < 6; i++ {
+		ang := float64(i) * (math.Pi / 3.0)
+		cosA := float32(math.Cos(ang))
+		sinA := float32(math.Sin(ang))
+		c.DrawLine(cx+cosA*inner, cy+sinA*inner, cx+cosA*outer, cy+sinA*outer, toothW, col)
+	}
+}
+
+var boltIconPoly = []polyPt{
+	{72, 8},
+	{28, 70},
+	{60, 70},
+	{46, 120},
+	{100, 56},
+	{67, 56},
+}
+
+// DrawBoltIcon renders a crisp 4x4 supersampled lightning bolt icon for charging status.
+func (c *canvas) DrawBoltIcon(x, y, size float32, col rgba) {
+	if size <= 0 {
+		return
+	}
+	const ss = 4
+	minX := int(math.Floor(float64(x)))
+	maxX := int(math.Ceil(float64(x + size)))
+	minY := int(math.Floor(float64(y)))
+	maxY := int(math.Ceil(float64(y + size)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+	inv := float32(128.0) / size
+	for py := minY; py < maxY; py++ {
+		for px := minX; px < maxX; px++ {
+			hits := 0
+			for sy := 0; sy < ss; sy++ {
+				for sx := 0; sx < ss; sx++ {
+					fx := (float32(px) + (float32(sx)+0.5)/float32(ss) - x) * inv
+					fy := (float32(py) + (float32(sy)+0.5)/float32(ss) - y) * inv
+					if ptInPoly(fx, fy, boltIconPoly) {
+						hits++
+					}
+				}
+			}
+			if hits > 0 {
+				c.blendPixel(px, py, col, float32(hits)/float32(ss*ss))
+			}
+		}
+	}
+}
+
+// DrawCheckIcon renders a crisp minimalist checkmark icon (for full charge 100%).
+func (c *canvas) DrawCheckIcon(x, y, size float32, col rgba) {
+	sw := size * 0.16
+	if sw < 1.3 {
+		sw = 1.3
+	}
+	c.DrawLine(x+size*0.18, y+size*0.54, x+size*0.42, y+size*0.78, sw, col)
+	c.DrawLine(x+size*0.42, y+size*0.78, x+size*0.84, y+size*0.26, sw, col)
 }
 
 // createTrayBatteryIcon renders a crisp 32x32 RGBA battery icon and converts it into a native Windows HICON.

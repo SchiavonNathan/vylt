@@ -19,13 +19,21 @@ var (
 	procReleaseCapture               = modUser32.NewProc("ReleaseCapture")
 	procMonitorFromWindow            = modUser32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW              = modUser32.NewProc("GetMonitorInfoW")
+	procGetDC                        = modUser32.NewProc("GetDC")
+	procReleaseDC                    = modUser32.NewProc("ReleaseDC")
+	procUpdateLayeredWindow          = modUser32.NewProc("UpdateLayeredWindow")
 	procSHQueryUserNotificationState = modShell32.NewProc("SHQueryUserNotificationState")
 	procSHAppBarMessage              = modShell32.NewProc("SHAppBarMessage")
 )
 
 const (
+	wsExLayered    = 0x00080000
 	wsExNoActivate = 0x08000000
 	dwmwcpRoundSm  = 3
+
+	ulwAlpha      = 0x00000002
+	acSrcOver     = 0x00
+	acSrcAlpha    = 0x01
 
 	wmLButtonDown = 0x0201
 	wmMButtonUp   = 0x0208
@@ -39,10 +47,21 @@ const (
 	qunsBusy                 = 2
 	qunsRunningD3DFullscreen = 3
 
-	abmGetState            = 0x00000004
-	absAutohide            = 0x00000001
+	abmGetState             = 0x00000004
+	absAutohide             = 0x00000001
 	monitorDefaultToNearest = 0x00000002
 )
+
+type sizeWin struct {
+	CX, CY int32
+}
+
+type blendFunction struct {
+	BlendOp             byte
+	BlendFlags          byte
+	SourceConstantAlpha byte
+	AlphaFormat         byte
+}
 
 type appBarData struct {
 	CbSize           uint32
@@ -111,7 +130,7 @@ func newTaskbarWidget(hInstance uintptr, mgr *battery.Manager, cfg *config.Store
 
 	title, _ := syscall.UTF16PtrFromString("Vylt Bar")
 	hwnd, _, err := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWin|wsExNoActivate,
+		wsExTopmost|wsExToolWin|wsExNoActivate|wsExLayered,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(title)),
 		wsPopup,
@@ -150,7 +169,7 @@ func (w *TaskbarWidget) applyStyling() {
 func (w *TaskbarWidget) RefreshTheme() {
 	w.applyStyling()
 	if w.enabled {
-		procInvalidateRect.Call(w.hwnd, 0, 0)
+		w.updateLayeredSurface()
 	}
 }
 
@@ -359,7 +378,7 @@ func (w *TaskbarWidget) SyncAndShow() {
 		uintptr(x), uintptr(y), uintptr(width), uintptr(height),
 		swpNoActivate|swpShowWindow,
 	)
-	procInvalidateRect.Call(w.hwnd, 0, 0)
+	w.updateLayeredSurface()
 }
 
 func (w *TaskbarWidget) RefreshUI() {
@@ -369,23 +388,17 @@ func (w *TaskbarWidget) RefreshUI() {
 	w.SyncAndShow()
 }
 
-func (w *TaskbarWidget) paint() {
-	var ps paintStruct
-	hdc, _, _ := procBeginPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
-	if hdc == 0 {
+func (w *TaskbarWidget) updateLayeredSurface() {
+	if w.hwnd == 0 || w.curW <= 0 || w.curH <= 0 {
 		return
 	}
-	defer procEndPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
-
-	var rc rect
-	procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rc)))
-	cw := int(rc.Right - rc.Left)
-	ch := int(rc.Bottom - rc.Top)
-	if cw <= 0 || ch <= 0 {
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
 		return
 	}
+	defer procReleaseDC.Call(0, screenDC)
 
-	c := newCanvas(hdc, cw, ch)
+	c := newCanvas(screenDC, int(w.curW), int(w.curH))
 	if c == nil {
 		return
 	}
@@ -393,7 +406,37 @@ func (w *TaskbarWidget) paint() {
 
 	devices, _ := w.mgr.Snapshot()
 	w.renderToCanvas(c, devices, isTaskbarLightTheme(), w.isCompact())
-	c.BlitTo(hdc)
+	c.PremultiplyAlpha()
+
+	ptDst := point{X: w.curX, Y: w.curY}
+	sz := sizeWin{CX: w.curW, CY: w.curH}
+	ptSrc := point{X: 0, Y: 0}
+	bf := blendFunction{
+		BlendOp:             acSrcOver,
+		BlendFlags:          0,
+		SourceConstantAlpha: 255,
+		AlphaFormat:         acSrcAlpha,
+	}
+	procUpdateLayeredWindow.Call(
+		w.hwnd,
+		screenDC,
+		uintptr(unsafe.Pointer(&ptDst)),
+		uintptr(unsafe.Pointer(&sz)),
+		c.hdc,
+		uintptr(unsafe.Pointer(&ptSrc)),
+		0,
+		uintptr(unsafe.Pointer(&bf)),
+		ulwAlpha,
+	)
+}
+
+func (w *TaskbarWidget) paint() {
+	var ps paintStruct
+	hdc, _, _ := procBeginPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc != 0 {
+		procEndPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
+	}
+	w.updateLayeredSurface()
 }
 
 func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool) {
@@ -401,27 +444,33 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 	if s <= 0 {
 		s = 1.0
 	}
+	cw := float32(c.w)
 	ch := float32(c.h)
 
-	bg := rgb(28, 28, 31)
-	hoverBg := rgb(39, 40, 46)
-	fg := rgb(232, 234, 238)
-	muted := rgb(132, 136, 148)
+	fg := rgb(242, 244, 248)
+	muted := rgb(164, 168, 180)
 	accentCyan := rgb(56, 189, 248)
+	fullGreen := rgb(34, 197, 94)
 	logo1, logo2 := rgb(56, 189, 248), rgb(6, 182, 212)
+	hoverPill := rgbaCol(255, 255, 255, 22)
+	hitAlpha := rgbaCol(255, 255, 255, 1) // 1/255 alpha keeps transparent surface clickable
 
 	if lightTaskbar {
-		bg = rgb(238, 240, 244)
-		hoverBg = rgb(225, 229, 236)
-		fg = rgb(24, 24, 27)
-		muted = rgb(100, 104, 116)
+		fg = rgb(24, 25, 30)
+		muted = rgb(100, 105, 118)
 		accentCyan = rgb(2, 132, 199)
+		fullGreen = rgb(22, 163, 74)
 		logo1, logo2 = rgb(14, 165, 233), rgb(2, 132, 199)
+		hoverPill = rgbaCol(0, 0, 0, 14)
+		hitAlpha = rgbaCol(0, 0, 0, 1)
 	}
+
+	c.Clear(rgbaCol(0, 0, 0, 0))
 	if w.hovered {
-		bg = hoverBg
+		c.FillRoundedRect(0, 0, cw, ch, 6*s, hoverPill)
+	} else {
+		c.FillRoundedRect(0, 0, cw, ch, 6*s, hitAlpha)
 	}
-	c.Clear(bg)
 
 	padX := 8 * s
 	logoSz := 14 * s
@@ -447,7 +496,7 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 		if lowest >= 0 {
 			pctTxt = fmt.Sprintf("%d%%", lowest)
 		}
-		c.DrawTextFace("Cascadia Mono", pctTxt, padX+logoSz+6*s, 0, 34*s, ch, 12*s, fwRegular, txtCol, dtLeft)
+		c.DrawTextAlpha("Segoe UI", pctTxt, padX+logoSz+6*s, 0, 36*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
 		return
 	}
 
@@ -455,13 +504,13 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 	curX := padX + logoSz + 10*s
 
 	if len(items) == 0 {
-		c.DrawTextFace("Cascadia Mono", "—", curX, 0, 18*s, ch, 12*s, fwRegular, muted, dtCenter)
+		c.DrawTextAlpha("Segoe UI", "—", curX, 0, 18*s, ch, 12.2*s, fwMedium, muted, dtCenter)
 		return
 	}
 
 	itemW := 46 * s
 	gap := 10 * s
-	iconSz := 12 * s
+	iconSz := 13 * s
 
 	for _, dev := range items {
 		effLvl := dev.EffectiveLevel()
@@ -472,6 +521,8 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 			iconCol = accent
 		} else if dev.State == battery.StateCharging {
 			iconCol = accentCyan
+		} else if dev.State == battery.StateFull {
+			iconCol = fullGreen
 		}
 		c.DrawDeviceIcon(dev.Type, curX, (ch-iconSz)/2, iconSz, iconCol)
 
@@ -481,10 +532,15 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 			txtCol = accent
 		} else if dev.State == battery.StateCharging {
 			txtCol = accentCyan
+		} else if dev.State == battery.StateFull {
+			txtCol = fullGreen
 		} else if dev.Level < 0 {
 			txtCol = muted
 		}
-		c.DrawTextFace("Cascadia Mono", pctTxt, curX+iconSz+4*s, 0, itemW-iconSz-4*s, ch, 12*s, fwRegular, txtCol, dtLeft)
+		c.DrawTextAlpha("Segoe UI", pctTxt, curX+iconSz+4*s, 0, itemW-iconSz-4*s, ch, 12.2*s, fwMedium, txtCol, dtLeft)
+		if dev.State == battery.StateFull {
+			c.DrawCheckIcon(curX+itemW-6*s, (ch-9*s)/2, 9*s, fullGreen)
+		}
 		curX += itemW + gap
 	}
 }
@@ -512,7 +568,7 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			w.tracking = true
 			w.hovered = true
-			procInvalidateRect.Call(hwnd, 0, 0)
+			w.updateLayeredSurface()
 		}
 		if w.dragging {
 			var pt point
@@ -531,7 +587,7 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmMouseLeave:
 		w.tracking = false
 		w.hovered = false
-		procInvalidateRect.Call(hwnd, 0, 0)
+		w.updateLayeredSurface()
 		return 0
 	case wmLButtonDown:
 		var pt point

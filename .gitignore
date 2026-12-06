@@ -2,6 +2,7 @@
 Vylt.exe
 Vylt.exe.sha256
 *.exe
+*.exe~
 *.syso
 
 # Go test / coverage artifacts

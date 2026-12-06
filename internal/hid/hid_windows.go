@@ -22,6 +22,8 @@ var (
 	procHidDGetPreparsedData      = modHid.NewProc("HidD_GetPreparsedData")
 	procHidDFreePreparsedData     = modHid.NewProc("HidD_FreePreparsedData")
 	procHidPGetCaps               = modHid.NewProc("HidP_GetCaps")
+	procHidPGetValueCaps          = modHid.NewProc("HidP_GetValueCaps")
+	procHidPGetUsageValue         = modHid.NewProc("HidP_GetUsageValue")
 	procHidDSetFeature            = modHid.NewProc("HidD_SetFeature")
 	procHidDGetFeature            = modHid.NewProc("HidD_GetFeature")
 	procHidDSetOutputReport       = modHid.NewProc("HidD_SetOutputReport")
@@ -113,6 +115,12 @@ type DeviceInfo struct {
 
 // Enumerate lists all currently present HID device interfaces.
 func Enumerate() ([]DeviceInfo, error) {
+	devs, _, err := EnumerateWithDiagnostics()
+	return devs, err
+}
+
+// EnumerateWithDiagnostics returns both accessible HID interfaces and paths that failed metadata inspection.
+func EnumerateWithDiagnostics() ([]DeviceInfo, []string, error) {
 	var hidGuid guid
 	procHidDGetHidGuid.Call(uintptr(unsafe.Pointer(&hidGuid)))
 
@@ -123,11 +131,12 @@ func Enumerate() ([]DeviceInfo, error) {
 		digcfPresent|digcfDeviceInterface,
 	)
 	if devInfo == 0 || devInfo == ^uintptr(0) {
-		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %w", err)
+		return nil, nil, fmt.Errorf("SetupDiGetClassDevsW failed: %w", err)
 	}
 	defer procSetupDiDestroyDeviceInfoList.Call(devInfo)
 
 	var devices []DeviceInfo
+	var failed []string
 	var ifData spDeviceInterfaceData
 	ifData.cbSize = uint32(unsafe.Sizeof(ifData))
 
@@ -182,10 +191,12 @@ func Enumerate() ([]DeviceInfo, error) {
 		info, ok := inspectPath(path)
 		if ok {
 			devices = append(devices, info)
+		} else {
+			failed = append(failed, path)
 		}
 	}
 
-	return devices, nil
+	return devices, failed, nil
 }
 
 func inspectPath(path string) (DeviceInfo, bool) {
@@ -290,6 +301,169 @@ func Open(info DeviceInfo) (*Device, error) {
 	}
 
 	return &Device{handle: h, Info: info}, nil
+}
+
+// OpenReadOnly opens a HID interface for passive shared overlapped reads (never writes to the device).
+func OpenReadOnly(info DeviceInfo) (*Device, error) {
+	pathPtr, err := syscall.UTF16PtrFromString(info.Path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := syscall.CreateFile(
+		pathPtr,
+		genericRead,
+		fileShareRead|fileShareWrite,
+		nil,
+		openExisting,
+		fileFlagOverlapped,
+		0,
+	)
+	if err != nil || h == syscall.InvalidHandle {
+		return nil, fmt.Errorf("CreateFile(ro %s): %w", info.Path, err)
+	}
+	return &Device{handle: h, Info: info}, nil
+}
+
+// hidpValueCaps mirrors Windows HIDP_VALUE_CAPS (72 bytes on x86/x64).
+type hidpValueCaps struct {
+	UsagePage         uint16
+	ReportID          byte
+	IsAlias           byte
+	BitField          uint16
+	LinkCollection    uint16
+	LinkUsage         uint16
+	LinkUsagePage     uint16
+	IsRange           byte
+	IsStringRange     byte
+	IsDesignatorRange byte
+	IsAbsolute        byte
+	HasNull           byte
+	Reserved          byte
+	BitSize           uint16
+	ReportCount       uint16
+	Reserved2         [5]uint16
+	UnitsExp          uint32
+	Units             uint32
+	LogicalMin        int32
+	LogicalMax        int32
+	PhysicalMin       int32
+	PhysicalMax       int32
+	UsageMin          uint16
+	UsageMax          uint16
+	StringMin         uint16
+	StringMax         uint16
+	DesignatorMin     uint16
+	DesignatorMax     uint16
+	DataIndexMin      uint16
+	DataIndexMax      uint16
+}
+
+const (
+	hidpInputReport   = 0
+	hidpFeatureReport = 2
+	hidpStatusSuccess = 0x00110000
+)
+
+// ReadGenericBatteryStrength inspects the HID report descriptor for standard USB HID
+// Battery Strength (UsagePage 0x06 Generic Device Controls, Usage 0x20 Battery Strength,
+// or UsagePage 0x84 Power Device / 0x85 Battery System, Usage 0x66 RemainingCapacity).
+// Only performs read-only Feature/Input report queries.
+func ReadGenericBatteryStrength(info DeviceInfo) (int, bool) {
+	if procHidPGetValueCaps.Find() != nil || procHidPGetUsageValue.Find() != nil {
+		return -1, false
+	}
+	dev, err := OpenFeature(info)
+	if err != nil {
+		return -1, false
+	}
+	defer dev.Close()
+
+	var ppd uintptr
+	r, _, _ := procHidDGetPreparsedData.Call(uintptr(dev.handle), uintptr(unsafe.Pointer(&ppd)))
+	if r == 0 || ppd == 0 {
+		return -1, false
+	}
+	defer procHidDFreePreparsedData.Call(ppd)
+
+	var caps hidpCaps
+	if ret, _, _ := procHidPGetCaps.Call(ppd, uintptr(unsafe.Pointer(&caps))); ret != hidpStatusSuccess {
+		return -1, false
+	}
+
+	tryReportType := func(reportType uintptr, count uint16, reportLen uint16) (int, bool) {
+		if count == 0 || reportLen == 0 {
+			return -1, false
+		}
+		vc := make([]hidpValueCaps, count)
+		vcLen := count
+		ret, _, _ := procHidPGetValueCaps.Call(
+			reportType,
+			uintptr(unsafe.Pointer(&vc[0])),
+			uintptr(unsafe.Pointer(&vcLen)),
+			ppd,
+		)
+		if ret != hidpStatusSuccess {
+			return -1, false
+		}
+		for i := uint16(0); i < vcLen; i++ {
+			c := vc[i]
+			usage := c.UsageMin
+			isBatt := (c.UsagePage == 0x06 && usage == 0x20) ||
+				(c.UsagePage == 0x85 && usage == 0x66) ||
+				(c.UsagePage == 0x84 && usage == 0x66)
+			if !isBatt {
+				continue
+			}
+
+			buf := make([]byte, reportLen)
+			buf[0] = c.ReportID
+			var ok uintptr
+			if reportType == hidpFeatureReport {
+				ok, _, _ = procHidDGetFeature.Call(uintptr(dev.handle), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+			} else {
+				ok, _, _ = procHidDGetInputReport.Call(uintptr(dev.handle), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+			}
+			if ok == 0 {
+				continue
+			}
+			var val uint32
+			st, _, _ := procHidPGetUsageValue.Call(
+				reportType,
+				uintptr(c.UsagePage),
+				uintptr(c.LinkCollection),
+				uintptr(usage),
+				uintptr(unsafe.Pointer(&val)),
+				ppd,
+				uintptr(unsafe.Pointer(&buf[0])),
+				uintptr(len(buf)),
+			)
+			if st != hidpStatusSuccess {
+				continue
+			}
+			minV := c.LogicalMin
+			maxV := c.LogicalMax
+			if maxV <= minV {
+				minV, maxV = 0, 100
+			}
+			raw := int32(val)
+			if raw < minV || raw > maxV {
+				continue
+			}
+			pct := int(((int64(raw-minV) * 100) + int64(maxV-minV)/2) / int64(maxV-minV))
+			if pct >= 0 && pct <= 100 {
+				return pct, true
+			}
+		}
+		return -1, false
+	}
+
+	if pct, ok := tryReportType(hidpFeatureReport, caps.numberFeatureValueCaps, caps.featureReportByteLength); ok {
+		return pct, true
+	}
+	if pct, ok := tryReportType(hidpInputReport, caps.numberInputValueCaps, caps.inputReportByteLength); ok {
+		return pct, true
+	}
+	return -1, false
 }
 
 // OpenFeature opens a HID device with zero read/write access for HidD_GetFeature/SetFeature only.

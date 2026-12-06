@@ -32,8 +32,8 @@ func TestDischargeETAAndPersistence(t *testing.T) {
 	if got := FormatETA(sr.EstMinutes); got != "~19h" {
 		t.Fatalf("expected ~19h, got %q", got)
 	}
-	if got := FormatSinceCharge(sr.LastChargedAt, t0.Add(time.Hour)); got != "carga há 3d" {
-		t.Fatalf("expected 'carga há 3d', got %q", got)
+	if got := FormatSinceCharge(sr.LastChargedAt, t0.Add(time.Hour)); got != "Carga há 3d" {
+		t.Fatalf("expected 'Carga há 3d', got %q", got)
 	}
 
 	// Device goes to sleep (level=-1): should preserve lastKnown=76 and ETA

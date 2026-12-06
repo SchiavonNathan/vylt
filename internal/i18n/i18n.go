@@ -36,6 +36,7 @@ type Strings struct {
 
 	// Device row menu
 	ShowOnBar  string
+	MuteAlerts string
 	RenameDots string
 	HideDevice string
 
@@ -53,6 +54,12 @@ type Strings struct {
 	LowBattAlert     string
 	AlertThreshold   string
 	FullChargeAlert  string
+	AutoUpdates      string
+	Updates          string
+	CheckUpdates     string
+	CheckingUpdates  string
+	UpToDate         string
+	UpdateAvailFmt   string // fmt %s
 	PollInterval     string
 	HideOfflineAfter string
 	LaptopBattery    string
@@ -85,8 +92,16 @@ type Strings struct {
 	MenuSettings     string
 	NotifLowTitle    string
 	NotifLowBody     string // fmt %s, %d
+	NotifCritTitle   string
+	NotifCritBody    string // fmt %s, %d
+	NotifEmergTitle  string
+	NotifEmergBody   string // fmt %s, %d
 	NotifFullTitle   string
 	NotifFullBody    string // fmt %s
+	DelayedReading   string
+	SubLeft          string
+	SubRight         string
+	SubCase          string
 
 	// Installer dialogs
 	InstInstalledTitle   string
@@ -102,25 +117,26 @@ type Strings struct {
 
 var ptStrings = Strings{
 	NoDevices:   "Nenhum dispositivo detectado",
-	Charging:    "carregando",
-	Full:        "completa",
-	Standby:     "espera",
-	InStandby:   "em espera",
-	Offline:     "desconectado",
-	PoweredOff:  "desligado",
-	NoReading:   "sem leitura",
+	Charging:    "Carregando",
+	Full:        "Carga completa",
+	Standby:     "Em espera",
+	InStandby:   "Em espera",
+	Offline:     "Desconectado",
+	PoweredOff:  "Desligado",
+	NoReading:   "Sem leitura",
 	Bar:         "Barra",
 	Startup:     "Iniciar",
-	Config:      "Config",
+	Config:      "Configurações",
 	Quit:        "Sair",
-	ChargedNow:  "carga agora",
-	ChargedMin:  "carga há %dm",
-	ChargedHr:   "carga há %dh",
-	ChargedDay:  "carga há %dd",
+	ChargedNow:  "Carga agora",
+	ChargedMin:  "Carga há %dm",
+	ChargedHr:   "Carga há %dh",
+	ChargedDay:  "Carga há %dd",
 	InUse:       "Em uso",
-	LastReading: "última leitura",
+	LastReading: "Última leitura",
 
 	ShowOnBar:  "Mostrar na Barra",
+	MuteAlerts: "Silenciar alertas",
 	RenameDots: "Renomear…",
 	HideDevice: "Ocultar dispositivo",
 
@@ -136,6 +152,12 @@ var ptStrings = Strings{
 	LowBattAlert:     "Alerta de bateria baixa",
 	AlertThreshold:   "Limite do alerta",
 	FullChargeAlert:  "Avisar carga completa (100%)",
+	AutoUpdates:      "Verificar atualizações",
+	Updates:          "Atualizações",
+	CheckUpdates:     "Verificar",
+	CheckingUpdates:  "Verificando…",
+	UpToDate:         "Atualizado",
+	UpdateAvailFmt:   "Nova %s",
 	PollInterval:     "Intervalo de leitura",
 	HideOfflineAfter: "Ocultar offline após",
 	LaptopBattery:    "Bateria do notebook",
@@ -167,8 +189,16 @@ var ptStrings = Strings{
 	MenuSettings:    "Configurações…",
 	NotifLowTitle:   "Vylt — Bateria Baixa",
 	NotifLowBody:    "%s está com %d%% de bateria.",
+	NotifCritTitle:  "Vylt — Bateria Crítica",
+	NotifCritBody:   "%s está com apenas %d%%. Conecte o carregador.",
+	NotifEmergTitle: "Vylt — Bateria Quase Esgotada",
+	NotifEmergBody:  "%s está em %d%% e pode desligar a qualquer momento.",
 	NotifFullTitle:  "Vylt — Carga Completa",
 	NotifFullBody:   "%s atingiu 100%%. Pode desconectar o cabo.",
+	DelayedReading:  "Leitura atrasada",
+	SubLeft:         "E",
+	SubRight:        "D",
+	SubCase:         "Estojo",
 
 	InstInstalledTitle:   "Vylt — Instalado",
 	InstInstalledBody:    "Vylt foi instalado com sucesso!\n\nLocal: %s\n• Atalho criado no Menu Iniciar\n• Registrado em Aplicativos Instalados\n• Inicialização automática com o Windows ativada",
@@ -183,25 +213,26 @@ var ptStrings = Strings{
 
 var enStrings = Strings{
 	NoDevices:   "No wireless devices detected",
-	Charging:    "charging",
-	Full:        "full",
-	Standby:     "standby",
-	InStandby:   "standby",
-	Offline:     "disconnected",
-	PoweredOff:  "powered off",
-	NoReading:   "no telemetry",
+	Charging:    "Charging",
+	Full:        "Full charge",
+	Standby:     "Standby",
+	InStandby:   "Standby",
+	Offline:     "Disconnected",
+	PoweredOff:  "Powered off",
+	NoReading:   "No telemetry",
 	Bar:         "Bar",
 	Startup:     "Startup",
 	Config:      "Settings",
 	Quit:        "Quit",
-	ChargedNow:  "charged now",
-	ChargedMin:  "charged %dm ago",
-	ChargedHr:   "charged %dh ago",
-	ChargedDay:  "charged %dd ago",
+	ChargedNow:  "Charged now",
+	ChargedMin:  "Charged %dm ago",
+	ChargedHr:   "Charged %dh ago",
+	ChargedDay:  "Charged %dd ago",
 	InUse:       "Active",
-	LastReading: "last reading",
+	LastReading: "Last reading",
 
 	ShowOnBar:  "Show on Taskbar",
+	MuteAlerts: "Mute alerts",
 	RenameDots: "Rename…",
 	HideDevice: "Hide device",
 
@@ -217,6 +248,12 @@ var enStrings = Strings{
 	LowBattAlert:     "Low battery alert",
 	AlertThreshold:   "Alert threshold",
 	FullChargeAlert:  "Full charge alert (100%)",
+	AutoUpdates:      "Check for updates",
+	Updates:          "Updates",
+	CheckUpdates:     "Check now",
+	CheckingUpdates:  "Checking…",
+	UpToDate:         "Up to date",
+	UpdateAvailFmt:   "New %s",
 	PollInterval:     "Poll interval",
 	HideOfflineAfter: "Hide offline after",
 	LaptopBattery:    "Laptop battery",
@@ -248,8 +285,16 @@ var enStrings = Strings{
 	MenuSettings:    "Settings…",
 	NotifLowTitle:   "Vylt — Low Battery",
 	NotifLowBody:    "%s is at %d%% battery.",
+	NotifCritTitle:  "Vylt — Critical Battery",
+	NotifCritBody:   "%s is down to %d%%. Plug in the charger.",
+	NotifEmergTitle: "Vylt — Battery Nearly Empty",
+	NotifEmergBody:  "%s is at %d%% and may power off soon.",
 	NotifFullTitle:  "Vylt — Charge Complete",
 	NotifFullBody:   "%s reached 100%%. You can unplug the cable.",
+	DelayedReading:  "Delayed reading",
+	SubLeft:         "L",
+	SubRight:        "R",
+	SubCase:         "Case",
 
 	InstInstalledTitle:   "Vylt — Installed",
 	InstInstalledBody:    "Vylt has been installed successfully!\n\nLocation: %s\n• Start Menu shortcut created\n• Registered in Windows Installed Apps\n• Start with Windows enabled",

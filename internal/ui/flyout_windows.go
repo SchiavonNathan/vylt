@@ -13,6 +13,18 @@ import (
 	"vylt/internal/battery"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
+	"vylt/internal/updater"
+)
+
+const (
+	flyoutWidth      float32 = 336
+	flyoutHeaderH    float32 = 48
+	flyoutFooterH    float32 = 44
+	flyoutListPadTop float32 = 10
+	flyoutListPadBot float32 = 10
+	flyoutCardH      float32 = 64
+	flyoutCardGap    float32 = 8
+	flyoutRowPitch   float32 = flyoutCardH + flyoutCardGap
 )
 
 var (
@@ -170,6 +182,11 @@ type Flyout struct {
 	onQuit          func()
 	onToggleWidget  func()
 	onWidgetRefresh func()
+	onHide          func()
+	onCheckUpdate   func()
+	updateChecking  bool
+	updateChecked   bool
+	updateRelease   *updater.ReleaseInfo
 	scale           float32
 	hitAreas        []hitArea
 	hoverID         string
@@ -305,6 +322,18 @@ func (f *Flyout) Hide() {
 		procShowWindow.Call(f.hwnd, swHide)
 		f.lastHideTime = time.Now()
 		f.hoverID = ""
+		if f.onHide != nil {
+			f.onHide()
+		}
+	}
+}
+
+func (f *Flyout) SetUpdateState(checking, checked bool, rel *updater.ReleaseInfo) {
+	f.updateChecking = checking
+	f.updateChecked = checked
+	f.updateRelease = rel
+	if f.IsVisible() && f.settingsMode {
+		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
 }
 
@@ -317,19 +346,15 @@ func (f *Flyout) RefreshUI() {
 }
 
 func flyoutDesiredHeight(numDevices int) (totalLogicalH float32, maxScrollLogical float32) {
-	headerH := float32(46)
-	footerH := float32(40)
-	padV := float32(12)
-
 	var bodyH float32
 	if numDevices == 0 {
-		bodyH = 74
+		bodyH = 72
 	} else {
-		bodyH = float32(numDevices) * 58
+		bodyH = float32(numDevices)*flyoutCardH + float32(numDevices-1)*flyoutCardGap
 	}
 
-	totalLogicalH = headerH + padV + bodyH + footerH
-	maxLogicalH := float32(440)
+	totalLogicalH = flyoutHeaderH + flyoutListPadTop + bodyH + flyoutListPadBot + flyoutFooterH
+	maxLogicalH := float32(460)
 	if totalLogicalH > maxLogicalH {
 		maxScrollLogical = totalLogicalH - maxLogicalH
 		totalLogicalH = maxLogicalH
@@ -342,7 +367,7 @@ func (f *Flyout) repositionAndResize(activate bool) {
 	s := f.scale
 	devices, _ := f.mgr.Snapshot()
 
-	width := int32(308 * s)
+	width := int32(flyoutWidth * s)
 	var totalLogicalH, maxScrollLog float32
 	if f.settingsMode {
 		totalLogicalH = settingsLogicalHeight
@@ -402,14 +427,16 @@ func (f *Flyout) paint() {
 	if f.settingsMode {
 		f.renderSettingsToCanvas(c, cCfg, autostart.IsEnabled(), f.cfg.HiddenCount(), isAppsLightTheme())
 	} else {
-		f.renderToCanvas(c, devices, lastScan, autostart.IsEnabled(), cCfg.LowBatteryAlert, cCfg.LowBatteryPercent, cCfg.TaskbarWidget, isAppsLightTheme())
+		f.renderToCanvas(c, devices, lastScan, isAppsLightTheme())
 	}
 	c.BlitTo(hdc)
 }
 
 func quietMeta(d battery.DeviceBattery, now time.Time) string {
 	tr := i18n.T()
-	eta := battery.FormatETA(d.EstMinutes)
+	if sub := battery.FormatSubBatteries(d.SubBatteries); sub != "" {
+		return sub
+	}
 	since := battery.FormatSinceCharge(d.LastChargedAt, now)
 	switch d.State {
 	case battery.StateCharging:
@@ -421,23 +448,19 @@ func quietMeta(d battery.DeviceBattery, now time.Time) string {
 		if d.VoltageMV > 0 {
 			parts = append(parts, fmt.Sprintf("%.2f V", float64(d.VoltageMV)/1000.0))
 		}
-		if eta != "" {
-			parts = append(parts, eta)
-		}
 		if since != "" {
 			parts = append(parts, since)
+		}
+		if len(parts) == 0 {
+			return tr.InUse
 		}
 		return strings.Join(parts, " · ")
 	case battery.StateSleeping:
 		if d.LastKnown >= 0 {
-			parts := []string{tr.Standby}
-			if eta != "" {
-				parts = append(parts, eta)
-			}
 			if since != "" {
-				parts = append(parts, since)
+				return tr.Standby + " · " + since
 			}
-			return strings.Join(parts, " · ")
+			return tr.Standby
 		}
 		return tr.InStandby
 	case battery.StateOffline:
@@ -449,13 +472,16 @@ func quietMeta(d battery.DeviceBattery, now time.Time) string {
 		}
 		return tr.PoweredOff
 	default:
+		if d.Note != "" {
+			return d.Note
+		}
 		return tr.NoReading
 	}
 }
 
-// renderToCanvas implements an ultra-minimalist, distraction-free surface:
-// generous margins, zero cards, zero icon boxes, whisper-thin 2px charge lines, quiet footer controls.
-func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, lastScan time.Time, autoOn, alertOn bool, lowPct int, barOn bool, lightTheme bool) {
+// renderToCanvas draws the polished Windows 11 flyout: crisp device cards, vector icons,
+// refined typography, and a clean footer with only Settings and Quit.
+func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, lastScan time.Time, lightTheme bool) {
 	s := f.scale
 	if s <= 0 {
 		s = 1.0
@@ -465,54 +491,26 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	f.hitAreas = f.hitAreas[:0]
 
 	pal := flyoutPalette(lightTheme)
-	bg := pal.bg
-	hoverBg := pal.hoverBg
-	hairline := pal.hairline
-	trackCol := pal.track
-	fg := pal.fg
-	muted := pal.muted
-	faint := pal.faint
-	cyan := pal.accent
+	tr := i18n.T()
+	c.Clear(pal.bg)
 
-	c.Clear(bg)
-
-	padX := 20 * s
-
-	// === HEADER (quiet, 46px) ===
-	headerH := 46 * s
-	logoSz := 16 * s
-	c.DrawVyltLogo(padX-1*s, (headerH-logoSz)/2+1*s, logoSz, pal.logo1, pal.logo2)
-	c.DrawTextFace("Segoe UI", "Vylt", padX+logoSz+7*s, 0, 90*s, headerH, 14*s, fwSemibold, fg, dtLeft)
-
-	// Single quiet refresh icon on the right (no box, no border)
-	refR := rectF{X: w - padX - 24*s, Y: (headerH - 24*s) / 2, W: 24 * s, H: 24 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "refresh", R: refR})
-	refCol := muted
-	if f.hoverID == "refresh" {
-		refCol = fg
-	}
-	if f.refreshing {
-		refCol = cyan
-	}
-	rcx := refR.X + refR.W/2
-	rcy := refR.Y + refR.H/2
-	rr := 5.5 * s
-	c.DrawArc(rcx, rcy, rr, -55, 290, 1.45*s, refCol)
-	c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.95, rcy-rr*0.22, 1.4*s, refCol)
-	c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.14, rcy-rr*0.55, 1.4*s, refCol)
-
-	c.FillRect(padX, headerH-1, w-padX*2, 1, hairline)
-
-	// === DEVICE ROWS (zero cards, pure whitespace & 2px line) ===
-	footerH := 40 * s
-	listTop := headerH + 6*s
+	padX := 16 * s
+	headerH := flyoutHeaderH * s
+	footerH := flyoutFooterH * s
+	listTop := headerH + flyoutListPadTop*s
 	listBottom := h - footerH
 
-	tr := i18n.T()
+	// === DEVICE CARDS (drawn first so header/footer cleanly clip scrolled content) ===
 	if len(devices) == 0 {
-		c.DrawTextFace("Segoe UI", tr.NoDevices, padX, listTop+18*s, w-padX*2, 20*s, 13*s, fwRegular, muted, dtLeft)
+		emptyR := rectF{X: padX, Y: listTop, W: w - padX*2, H: 72 * s}
+		c.FillRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 10*s, pal.cardBg)
+		c.StrokeRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 10*s, 1.0*s, pal.cardBorder)
+		c.DrawTextFace("Segoe UI", tr.NoDevices, emptyR.X+12*s, emptyR.Y, emptyR.W-24*s, emptyR.H, 12.8*s, fwRegular, pal.muted, dtCenter)
 	} else {
-		rowH := 58 * s
+		cardX := padX
+		cardW := w - padX*2
+		cardH := flyoutCardH * s
+		pitch := flyoutRowPitch * s
 		curY := listTop - f.scrollY
 		refNow := lastScan
 		if refNow.IsZero() {
@@ -520,115 +518,197 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		}
 
 		for i, dev := range devices {
-			if curY+rowH >= listTop-4 && curY <= listBottom+4 {
-				rowR := rectF{X: 0, Y: curY, W: w, H: rowH}
+			if curY+cardH >= headerH && curY <= listBottom {
+				rowR := rectF{X: cardX, Y: curY, W: cardW, H: cardH}
 				rowID := fmt.Sprintf("row:%d", i)
 				f.hitAreas = append(f.hitAreas, hitArea{ID: rowID, R: rowR})
 
-				if (f.dragMoved && f.dragRow == i) || (!f.dragMoved && f.hoverID == rowID) {
-					c.FillRect(0, curY, w, rowH, hoverBg)
+				isDragging := f.dragMoved && f.dragRow == i
+				isHovered := !f.dragMoved && f.hoverID == rowID
+
+				cardFill := pal.cardBg
+				cardBdr := pal.cardBorder
+				if isDragging || isHovered {
+					cardFill = pal.cardHover
 				}
+				if isDragging {
+					cardBdr = pal.accent
+				}
+				c.FillRoundedRect(cardX, curY, cardW, cardH, 10*s, cardFill)
+				c.StrokeRoundedRect(cardX, curY, cardW, cardH, 10*s, 1.0*s, cardBdr)
 
 				effLvl := dev.EffectiveLevel()
 				accent := batteryAccent(effLvl, dev.State)
 
-				// Top row: Name (left) + crisp tabular % (right)
-				pctW := 54 * s
-				nameW := w - padX*2 - pctW - 8*s
-				c.DrawTextFace("Segoe UI", dev.Name, padX, curY+11*s, nameW, 19*s, 13.5*s, fwRegular, fg, dtLeft)
+				// Left vector device icon in a soft rounded well
+				iconBox := 32 * s
+				iconBoxX := cardX + 12*s
+				iconBoxY := curY + 10.5*s
+				c.FillRoundedRect(iconBoxX, iconBoxY, iconBox, iconBox, 8*s, pal.iconBg)
 
+				iconCol := pal.fg
+				fullGreen := rgb(34, 197, 94)
+				if pal.light {
+					fullGreen = rgb(22, 163, 74)
+				}
+				if dev.State == battery.StateCharging {
+					iconCol = pal.accent
+				} else if dev.State == battery.StateFull {
+					iconCol = fullGreen
+				} else if dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline {
+					iconCol = pal.muted
+				}
+				iconSz := 18 * s
+				c.DrawDeviceIcon(dev.Type, iconBoxX+(iconBox-iconSz)/2, iconBoxY+(iconBox-iconSz)/2, iconSz, iconCol)
+
+				// Top-right crisp percentage (and charging bolt / full checkmark)
 				pctStr := "—"
 				if effLvl >= 0 {
 					pctStr = fmt.Sprintf("%d%%", effLvl)
 				}
-				pctCol := fg
+				pctCol := pal.fg
 				if effLvl >= 0 && effLvl <= 20 && dev.State == battery.StateDischarging {
 					pctCol = accent
 				} else if dev.State == battery.StateCharging {
-					pctCol = cyan
+					pctCol = pal.accent
+				} else if dev.State == battery.StateFull {
+					pctCol = fullGreen
 				} else if dev.Level < 0 {
-					pctCol = muted
+					pctCol = pal.muted
 				}
-				c.DrawTextFace("Cascadia Mono", pctStr, w-padX-pctW, curY+10*s, pctW, 20*s, 14.5*s, fwSemibold, pctCol, dtRight)
 
-				// Quiet meta caption (only if relevant)
+				pctW := 40 * s
+				pctRight := cardX + cardW - 12*s
+				c.DrawTextFace("Segoe UI", pctStr, pctRight-pctW, curY+8.5*s, pctW, 20*s, 14.5*s, fwSemibold, pctCol, dtRight)
+
+				extraRight := float32(0)
+				if effLvl >= 0 && (dev.State == battery.StateCharging || dev.State == battery.StateFull) {
+					approxTxtW := 30 * s
+					if len(pctStr) >= 4 {
+						approxTxtW = 38 * s
+					} else if len(pctStr) <= 2 {
+						approxTxtW = 22 * s
+					}
+					if dev.State == battery.StateCharging {
+						boltSz := 11 * s
+						c.DrawBoltIcon(pctRight-approxTxtW-boltSz-1*s, curY+13*s, boltSz, pal.accent)
+						extraRight = boltSz + 4*s
+					} else {
+						chkSz := 11.5 * s
+						c.DrawCheckIcon(pctRight-approxTxtW-chkSz-2*s, curY+13*s, chkSz, fullGreen)
+						extraRight = chkSz + 5*s
+					}
+				}
+
+				// Middle: Device name + concise capitalized status caption
+				textX := iconBoxX + iconBox + 11*s
+				nameW := (pctRight - pctW - extraRight - 4*s) - textX
+				if nameW < 40*s {
+					nameW = 40 * s
+				}
+				c.DrawTextFace("Segoe UI", dev.Name, textX, curY+9*s, nameW, 19*s, 13.2*s, fwMedium, pal.fg, dtLeft)
+
 				meta := quietMeta(dev, refNow)
 				if meta != "" {
-					c.DrawTextFace("Segoe UI", meta, padX, curY+30*s, nameW+pctW, 14*s, 11*s, fwRegular, faint, dtLeft)
+					metaCol := pal.muted
+					if dev.State == battery.StateCharging {
+						metaCol = pal.accent
+					} else if dev.State == battery.StateFull {
+						metaCol = fullGreen
+					}
+					c.DrawTextFace("Segoe UI", meta, textX, curY+28*s, pctRight-textX, 15*s, 11.2*s, fwRegular, metaCol, dtLeft)
 				}
 
-				// Whisper-thin 2px progress line
-				barY := curY + rowH - 10*s
-				barW := w - padX*2
-				barH := 2.2 * s
-				c.FillRoundedRect(padX, barY, barW, barH, barH/2, trackCol)
+				// Smooth rounded progress bar along card bottom
+				barX := cardX + 12*s
+				barW := cardW - 24*s
+				barH := 3.5 * s
+				barY := curY + cardH - 10.5*s
+				barAccent := accent
+				if dev.State == battery.StateFull {
+					barAccent = fullGreen
+				}
+				c.FillRoundedRect(barX, barY, barW, barH, barH/2, pal.track)
 				if effLvl > 0 {
 					fillW := barW * (float32(effLvl) / 100.0)
-					if fillW < 3*s {
-						fillW = 3 * s
+					if fillW < barH {
+						fillW = barH
 					}
-					c.FillRoundedRect(padX, barY, fillW, barH, barH/2, accent)
+					c.FillRoundedRect(barX, barY, fillW, barH, barH/2, barAccent)
 				}
 
 				// Crisp cyan drop indicator line while dragging to reorder
 				if f.dragMoved && f.dragTarget == i && f.dragTarget != f.dragRow {
-					indY := curY
+					indY := curY - flyoutCardGap*s/2 - 1*s
 					if f.dragTarget > f.dragRow {
-						indY = curY + rowH - 2*s
+						indY = curY + cardH + flyoutCardGap*s/2 - 1*s
 					}
-					c.FillRect(padX, indY, w-padX*2, 2*s, cyan)
+					c.FillRoundedRect(cardX, indY, cardW, 2.2*s, 1.1*s, pal.accent)
 				}
 			}
-			curY += rowH
+			curY += pitch
 		}
 	}
 
-	// === ULTRA-QUIET FOOTER (40px) ===
-	footY := h - footerH
-	c.FillRect(0, footY, w, footerH, bg)
-	c.FillRect(padX, footY, w-padX*2, 1, hairline)
+	// === HEADER (48px) ===
+	c.FillRect(0, 0, w, headerH, pal.bg)
+	logoSz := 17 * s
+	c.DrawVyltLogo(padX, (headerH-logoSz)/2+0.5*s, logoSz, pal.logo1, pal.logo2)
+	c.DrawTextFace("Segoe UI", "Vylt", padX+logoSz+8*s, 0, 100*s, headerH, 14.5*s, fwSemibold, pal.fg, dtLeft)
 
-	// Minimal inline text controls with tiny 4px status dot
-	barR := rectF{X: padX, Y: footY + 6*s, W: 54 * s, H: footerH - 12*s}
-	autoR := rectF{X: barR.X + barR.W + 10*s, Y: footY + 6*s, W: 60 * s, H: footerH - 12*s}
-	cfgR := rectF{X: autoR.X + autoR.W + 10*s, Y: footY + 6*s, W: 48 * s, H: footerH - 12*s}
-	exitR := rectF{X: w - padX - 34*s, Y: footY + 6*s, W: 34 * s, H: footerH - 12*s}
+	// Refresh icon button on header right with soft hover pill
+	refR := rectF{X: w - padX - 22*s, Y: (headerH - 28*s) / 2, W: 28 * s, H: 28 * s}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "refresh", R: refR})
+	if f.hoverID == "refresh" {
+		c.FillRoundedRect(refR.X, refR.Y, refR.W, refR.H, 6*s, pal.hoverBg)
+	}
+	refCol := pal.muted
+	if f.hoverID == "refresh" {
+		refCol = pal.fg
+	}
+	if f.refreshing {
+		refCol = pal.accent
+	}
+	rcx := refR.X + refR.W/2
+	rcy := refR.Y + refR.H/2
+	rr := 5.5 * s
+	c.DrawArc(rcx, rcy, rr, -55, 290, 1.5*s, refCol)
+	c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.95, rcy-rr*0.22, 1.45*s, refCol)
+	c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.14, rcy-rr*0.55, 1.45*s, refCol)
+
+	c.FillRect(padX, headerH-1, w-padX*2, 1, pal.hairline)
+
+	// === CLEAN FOOTER (44px): Settings (left) | Quit (right) ===
+	footY := h - footerH
+	c.FillRect(0, footY, w, footerH, pal.bg)
+	c.FillRect(padX, footY, w-padX*2, 1, pal.hairline)
+
+	cfgR := rectF{X: padX - 6*s, Y: footY + 7*s, W: 120 * s, H: 30 * s}
+	exitR := rectF{X: w - padX - 42*s, Y: footY + 7*s, W: 48 * s, H: 30 * s}
 
 	f.hitAreas = append(f.hitAreas,
-		hitArea{ID: "bar", R: barR},
-		hitArea{ID: "autostart", R: autoR},
 		hitArea{ID: "config", R: cfgR},
 		hitArea{ID: "exit", R: exitR},
 	)
 
-	f.drawQuietToggle(c, barR, tr.Bar, barOn, f.hoverID == "bar", cyan, fg, muted, faint)
-	f.drawQuietToggle(c, autoR, tr.Startup, autoOn, f.hoverID == "autostart", cyan, fg, muted, faint)
-
-	cfgCol := muted
+	cfgCol := pal.muted
+	cfgWeight := int32(fwRegular)
 	if f.hoverID == "config" {
-		cfgCol = fg
+		c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 6*s, pal.hoverBg)
+		cfgCol = pal.fg
+		cfgWeight = fwMedium
 	}
-	c.DrawTextFace("Segoe UI", tr.Config, cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 11.5*s, fwRegular, cfgCol, dtLeft)
+	c.DrawGearIcon(padX+5.5*s, cfgR.Y+cfgR.H/2, 5.2*s, cfgCol)
+	c.DrawTextFace("Segoe UI", tr.Config, padX+17*s, cfgR.Y, cfgR.W-23*s, cfgR.H, 12*s, cfgWeight, cfgCol, dtLeft)
 
-	exitCol := faint
+	exitCol := pal.muted
+	exitWeight := int32(fwRegular)
 	if f.hoverID == "exit" {
+		c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 6*s, pal.dangerBg)
 		exitCol = rgb(239, 68, 68)
+		exitWeight = fwMedium
 	}
-	c.DrawTextFace("Segoe UI", tr.Quit, exitR.X, exitR.Y, exitR.W, exitR.H, 11.5*s, fwRegular, exitCol, dtRight)
-}
-
-func (f *Flyout) drawQuietToggle(c *canvas, r rectF, label string, on, hovered bool, accent, fg, muted, faint rgba) {
-	s := f.scale
-	dotCol := faint
-	txtCol := muted
-	if on {
-		dotCol = accent
-		txtCol = fg
-	} else if hovered {
-		txtCol = fg
-	}
-	c.FillCircle(r.X+3*s, r.Y+r.H/2, 2.4*s, dotCol)
-	c.DrawTextFace("Segoe UI", label, r.X+10*s, r.Y, r.W-10*s, r.H, 11.5*s, fwRegular, txtCol, dtLeft)
+	c.DrawTextFace("Segoe UI", tr.Quit, exitR.X, exitR.Y, exitR.W-6*s, exitR.H, 12*s, exitWeight, exitCol, dtRight)
 }
 
 func (f *Flyout) hitTest(x, y float32) string {
@@ -646,10 +726,6 @@ func (f *Flyout) handleClick(id string) {
 		return
 	}
 	switch id {
-	case "bar":
-		if f.onToggleWidget != nil {
-			f.onToggleWidget()
-		}
 	case "refresh":
 		f.refreshing = true
 		procInvalidateRect.Call(f.hwnd, 0, 0)
@@ -659,9 +735,6 @@ func (f *Flyout) handleClick(id string) {
 		f.scrollY = 0
 		f.hoverID = ""
 		f.repositionAndResize(false)
-		procInvalidateRect.Call(f.hwnd, 0, 0)
-	case "autostart":
-		_ = autostart.SetEnabled(!autostart.IsEnabled())
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	case "exit":
 		f.Hide()
@@ -698,8 +771,9 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 
 	const (
 		rowCmdPinBar = 2001
-		rowCmdRename = 2002
-		rowCmdHide   = 2003
+		rowCmdMute   = 2002
+		rowCmdRename = 2003
+		rowCmdHide   = 2004
 	)
 
 	appendItem := func(flags, id uintptr, text string) {
@@ -715,9 +789,14 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 	if f.cfg.IsShownOnBar(dev.ID) {
 		barFlag = mfString | mfChecked
 	}
+	muteFlag := uintptr(mfString | mfUnchecked)
+	if f.cfg.IsAlertMuted(dev.ID) {
+		muteFlag = mfString | mfChecked
+	}
 
 	tr := i18n.T()
 	appendItem(barFlag, rowCmdPinBar, tr.ShowOnBar)
+	appendItem(muteFlag, rowCmdMute, tr.MuteAlerts)
 	appendItem(mfString, rowCmdRename, tr.RenameDots)
 	appendItem(mfSeparator, 0, "")
 	appendItem(mfString, rowCmdHide, tr.HideDevice)
@@ -742,6 +821,12 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		_ = f.cfg.SetShownOnBar(dev.ID, !f.cfg.IsShownOnBar(dev.ID))
 		if f.onWidgetRefresh != nil {
 			f.onWidgetRefresh()
+		}
+	case rowCmdMute:
+		if f.cfg.IsAlertMuted(dev.ID) {
+			_ = f.cfg.SetAlertOverride(dev.ID, 0)
+		} else {
+			_ = f.cfg.SetAlertOverride(dev.ID, -1)
 		}
 	case rowCmdRename:
 		newName, ok := showRenameDialog(f.hInstance, dev.Name)
@@ -807,9 +892,9 @@ func flyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if f.dragMoved {
 				devices, _ := f.mgr.Snapshot()
 				if len(devices) > 0 {
-					listTop := 52 * f.scale
-					rowH := 58 * f.scale
-					target := int((y - listTop + f.scrollY) / rowH)
+					listTop := (flyoutHeaderH + flyoutListPadTop) * f.scale
+					pitch := flyoutRowPitch * f.scale
+					target := int((y - listTop + f.scrollY) / pitch)
 					if target < 0 {
 						target = 0
 					}

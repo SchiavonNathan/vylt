@@ -3,6 +3,8 @@
 package battery
 
 import (
+	"encoding/binary"
+	"fmt"
 	"strings"
 	"syscall"
 	"time"
@@ -74,6 +76,22 @@ var (
 			Data4: [8]byte{0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC},
 		},
 		PID: 10,
+	}
+
+	// DEVPKEY_Device_ContainerId: {8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}, 2
+	devpkeyContainerID = devPropKey{
+		FmtID: struct {
+			Data1 uint32
+			Data2 uint16
+			Data3 uint16
+			Data4 [8]byte
+		}{
+			Data1: 0x8C7ED206,
+			Data2: 0x3F8A,
+			Data3: 0x4827,
+			Data4: [8]byte{0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C},
+		},
+		PID: 2,
 	}
 )
 
@@ -171,7 +189,12 @@ func scanBluetoothPnP() []DeviceBattery {
 		name = strings.TrimSpace(strings.TrimSuffix(name, "Hands-Free"))
 		name = strings.TrimSpace(strings.TrimSuffix(name, "Avrcp Transport"))
 
-		key := strings.ToLower(name)
+		// Use DEVPKEY_Device_ContainerId as stable unique physical device identity
+		// so two Bluetooth devices with identical display names do not overwrite each other.
+		key := getDevNodeContainerID(devInst)
+		if key == "" {
+			key = strings.ToLower(name)
+		}
 		if seen[key] {
 			continue
 		}
@@ -185,6 +208,7 @@ func scanBluetoothPnP() []DeviceBattery {
 			Connection:  "Bluetooth",
 			Level:       int(batt),
 			LastKnown:   int(batt),
+			ConfirmedAt: now,
 			State:       StateDischarging,
 			Protocol:    "Windows Bluetooth PnP",
 			LastUpdated: now,
@@ -192,6 +216,53 @@ func scanBluetoothPnP() []DeviceBattery {
 	}
 
 	return results
+}
+
+// getDevNodeContainerID reads DEVPKEY_Device_ContainerId (16-byte GUID) and formats it canonically.
+func getDevNodeContainerID(devInst uint32) string {
+	var propType uint32
+	var raw [16]byte
+	size := uint32(len(raw))
+	r, _, _ := procCMGetDevNodePropertyW.Call(
+		uintptr(devInst),
+		uintptr(unsafe.Pointer(&devpkeyContainerID)),
+		uintptr(unsafe.Pointer(&propType)),
+		uintptr(unsafe.Pointer(&raw[0])),
+		uintptr(unsafe.Pointer(&size)),
+		0,
+	)
+	if r != 0 || size != 16 {
+		return ""
+	}
+	// Ignore all-zero null GUID
+	allZero := true
+	for _, b := range raw {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return ""
+	}
+	d1 := binary.LittleEndian.Uint32(raw[0:4])
+	d2 := binary.LittleEndian.Uint16(raw[4:6])
+	d3 := binary.LittleEndian.Uint16(raw[6:8])
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		d1, d2, d3, binary.BigEndian.Uint16(raw[8:10]),
+		uint64(raw[10])<<40|uint64(raw[11])<<32|uint64(raw[12])<<24|uint64(raw[13])<<16|uint64(raw[14])<<8|uint64(raw[15]))
+}
+
+// DiagnoseBluetooth enumerates present Bluetooth PnP & BLE GATT battery devices for `--diag`.
+func DiagnoseBluetooth() []string {
+	var lines []string
+	for _, d := range scanBluetoothPnP() {
+		lines = append(lines, fmt.Sprintf("[BT PnP]  ID=%-42s Level=%3d%% Name=%q", d.ID, d.Level, d.Name))
+	}
+	for _, d := range scanBLEGattBattery() {
+		lines = append(lines, fmt.Sprintf("[BLE GATT] ID=%-42s Level=%3d%% Name=%q", d.ID, d.Level, d.Name))
+	}
+	return lines
 }
 
 func getDevNodeString(devInst uint32, key *devPropKey) string {

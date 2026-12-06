@@ -3,10 +3,12 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"vylt/internal/battery"
@@ -39,11 +41,20 @@ func acquireSingleInstance() (syscall.Handle, bool) {
 
 func main() {
 	scanMode := flag.Bool("scan", false, "Executa uma leitura única no terminal e encerra")
-	diagMode := flag.Bool("diag", false, "Lista todos os endpoints HID USB detectados")
+	jsonMode := flag.Bool("json", false, "Imprime o status dos dispositivos em JSON e encerra")
+	textMode := flag.Bool("text", false, "Imprime resumo em uma linha (para barras externas) e encerra")
+	demoMode := flag.Bool("demo", false, "Executa com dispositivos de exemplo (testes e screenshots)")
+	quitMode := flag.Bool("quit", false, "Encerra uma instância em execução do Vylt")
+	diagMode := flag.Bool("diag", false, "Lista endpoints HID USB, falhas de abertura e dispositivos Bluetooth")
 	installMode := flag.Bool("install", false, "Instala o Vylt em %LocalAppData%\\Vylt com atalho no Menu Iniciar")
 	uninstallMode := flag.Bool("uninstall", false, "Remove o Vylt, atalho do Menu Iniciar e registro do sistema")
 	quietMode := flag.Bool("quiet", false, "Executa --install/--uninstall sem exibir janelas de confirmação")
 	flag.Parse()
+
+	if *quitMode {
+		ui.SendQuitToRunningInstance()
+		return
+	}
 
 	cfg := config.Load()
 	i18n.Apply(cfg.Get().Language)
@@ -71,24 +82,50 @@ func main() {
 	}
 
 	if *diagMode {
-		devs, err := hid.Enumerate()
+		devs, failed, err := hid.EnumerateWithDiagnostics()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Erro ao enumerar HID: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Total de endpoints HID: %d\n\n", len(devs))
+		fmt.Printf("Total de endpoints HID acessíveis: %d (falhas de abertura: %d)\n\n", len(devs), len(failed))
 		for _, d := range devs {
 			fmt.Printf("VID=%04X PID=%04X UP=0x%04X U=0x%04X In=%-4d Out=%-4d Feat=%-4d Mfg=[%s] Prod=[%s]\n",
 				d.VendorID, d.ProductID, d.UsagePage, d.Usage,
 				d.InputReportLen, d.OutputReportLen, d.FeatureReportLen,
 				d.Manufacturer, d.Product)
 		}
+		if len(failed) > 0 {
+			fmt.Printf("\nInterfaces HID que falharam na inspeção (%d):\n", len(failed))
+			for _, p := range failed {
+				fmt.Printf("  - %s\n", p)
+			}
+		}
+		btLines := battery.DiagnoseBluetooth()
+		fmt.Printf("\nDispositivos Bluetooth PnP / BLE GATT (%d):\n", len(btLines))
+		for _, line := range btLines {
+			fmt.Printf("  %s\n", line)
+		}
 		return
 	}
 
-	if *scanMode {
+	if *jsonMode || *textMode || *scanMode {
 		mgr := battery.NewManager(cfg)
+		if *demoMode {
+			mgr.SetDemoMode(true)
+		}
 		devices := mgr.Refresh()
+		if *jsonMode {
+			c := cfg.Get()
+			snap := battery.BuildStatusSnapshot(devices, "cli", c.LowBatteryPercent, c.PollIntervalSec, time.Now())
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(snap)
+			return
+		}
+		if *textMode {
+			fmt.Println(battery.FormatOneLineText(devices))
+			return
+		}
 		fmt.Printf("Dispositivos sem fio encontrados (%d):\n", len(devices))
 		for _, d := range devices {
 			lvl := "—"
@@ -101,15 +138,20 @@ func main() {
 		return
 	}
 
-	mutex, ok := acquireSingleInstance()
-	if !ok {
-		return
-	}
-	if mutex != 0 {
-		defer syscall.CloseHandle(mutex)
+	if !*demoMode {
+		mutex, ok := acquireSingleInstance()
+		if !ok {
+			return
+		}
+		if mutex != 0 {
+			defer syscall.CloseHandle(mutex)
+		}
 	}
 
 	mgr := battery.NewManager(cfg)
+	if *demoMode {
+		mgr.SetDemoMode(true)
+	}
 	if err := ui.Run(mgr, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Erro ao iniciar interface: %v\n", err)
 		os.Exit(1)

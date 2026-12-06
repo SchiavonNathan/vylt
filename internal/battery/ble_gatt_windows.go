@@ -157,7 +157,10 @@ func scanBLEGattBattery() []DeviceBattery {
 		if name == "" {
 			name = fmt.Sprintf("Dispositivo BLE #%d", idx+1)
 		}
-		key := strings.ToLower(name)
+		key := resolveBLEContainerID(devData.devInst)
+		if key == "" {
+			key = strings.ToLower(name)
+		}
 		if seen[key] {
 			continue
 		}
@@ -171,6 +174,7 @@ func scanBLEGattBattery() []DeviceBattery {
 			Connection:  "Bluetooth LE",
 			Level:       lvl,
 			LastKnown:   lvl,
+			ConfirmedAt: now,
 			State:       StateDischarging,
 			Protocol:    "BLE GATT 0x180F",
 			LastUpdated: now,
@@ -272,6 +276,25 @@ func resolveBLEDeviceName(devInst uint32) string {
 		low := strings.ToLower(name)
 		if name != "" && !strings.Contains(low, "battery") && !strings.Contains(low, "gatt") && !strings.Contains(low, "service") {
 			return strings.TrimSpace(name)
+		}
+		cur = parent
+	}
+	return ""
+}
+
+func resolveBLEContainerID(devInst uint32) string {
+	if id := getDevNodeContainerID(devInst); id != "" {
+		return id
+	}
+	cur := devInst
+	for depth := 0; depth < 3; depth++ {
+		var parent uint32
+		r, _, _ := procCMGetParent.Call(uintptr(unsafe.Pointer(&parent)), uintptr(cur), 0)
+		if r != 0 || parent == 0 {
+			break
+		}
+		if id := getDevNodeContainerID(parent); id != "" {
+			return id
 		}
 		cur = parent
 	}

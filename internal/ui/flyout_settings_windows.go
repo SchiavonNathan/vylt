@@ -14,7 +14,7 @@ import (
 	"vylt/internal/installer"
 )
 
-const settingsLogicalHeight = 556
+const settingsLogicalHeight = 596
 
 var (
 	pollSteps    = []int{5, 10, 15, 30, 60}
@@ -69,15 +69,16 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	tr := i18n.T()
 	c.Clear(pal.bg)
 
-	padX := 20 * s
+	padX := 16 * s
 
-	// === HEADER (46px): < Settings ===
-	headerH := 46 * s
-	backR := rectF{X: padX - 4*s, Y: 6 * s, W: 160 * s, H: headerH - 12*s}
+	// === HEADER (48px): < Settings ===
+	headerH := flyoutHeaderH * s
+	backR := rectF{X: padX - 6*s, Y: 9 * s, W: 164 * s, H: 30 * s}
 	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back", R: backR})
 
 	arrowCol := pal.muted
 	if f.hoverID == "cfg:back" {
+		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 6*s, pal.hoverBg)
 		arrowCol = pal.fg
 	}
 	ax := padX + 4*s
@@ -85,18 +86,18 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	c.DrawLine(ax+4*s, ay-4.5*s, ax, ay, 1.5*s, arrowCol)
 	c.DrawLine(ax, ay, ax+4*s, ay+4.5*s, 1.5*s, arrowCol)
 
-	c.DrawTextFace("Segoe UI", tr.SettingsTitle, padX+16*s, 0, 150*s, headerH, 14*s, fwSemibold, pal.fg, dtLeft)
+	c.DrawTextFace("Segoe UI", tr.SettingsTitle, padX+16*s, 0, 160*s, headerH, 14.5*s, fwSemibold, pal.fg, dtLeft)
 	c.FillRect(padX, headerH-1, w-padX*2, 1, pal.hairline)
 
 	// === SETTINGS ROWS ===
-	rowH := 34 * s
+	rowH := 32 * s
 	curY := headerH + 6*s
 
 	drawToggleRow := func(id, label string, on bool) {
-		r := rectF{X: 0, Y: curY, W: w, H: rowH}
+		r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
 		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
 		if f.hoverID == id {
-			c.FillRect(0, curY, w, rowH, pal.hoverBg)
+			c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 6*s, pal.hoverBg)
 		}
 		c.DrawTextFace("Segoe UI", label, padX, curY, w-padX*2-42*s, rowH, 12.8*s, fwRegular, pal.fg, dtLeft)
 		f.drawMinimalSwitch(c, w-padX-30*s, curY+(rowH-16*s)/2, 30*s, 16*s, on, pal)
@@ -123,32 +124,34 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			hitArea{ID: incID, R: incR},
 		)
 
-		decBg := pal.track
+		decBg := pal.cardBg
 		if f.hoverID == decID {
-			decBg = pal.hairline
+			decBg = pal.hoverBg
 		}
-		incBg := pal.track
+		incBg := pal.cardBg
 		if f.hoverID == incID {
-			incBg = pal.hairline
+			incBg = pal.hoverBg
 		}
 
-		c.FillRoundedRect(decR.X, decR.Y, decR.W, decR.H, 4*s, decBg)
-		c.DrawTextFace("Cascadia Mono", "-", decR.X, decR.Y, decR.W, decR.H, 13*s, fwBold, pal.fg, dtCenter)
+		c.FillRoundedRect(decR.X, decR.Y, decR.W, decR.H, 5*s, decBg)
+		c.StrokeRoundedRect(decR.X, decR.Y, decR.W, decR.H, 5*s, 1*s, pal.cardBorder)
+		c.DrawTextFace("Segoe UI", "−", decR.X, decR.Y-0.5*s, decR.W, decR.H, 13*s, fwSemibold, pal.fg, dtCenter)
 
-		c.DrawTextFace("Cascadia Mono", valTxt, valX, curY, valW, rowH, 12*s, fwSemibold, valCol, dtCenter)
+		c.DrawTextFace("Segoe UI", valTxt, valX, curY, valW, rowH, 12.2*s, fwSemibold, valCol, dtCenter)
 
-		c.FillRoundedRect(incR.X, incR.Y, incR.W, incR.H, 4*s, incBg)
-		c.DrawTextFace("Cascadia Mono", "+", incR.X, incR.Y, incR.W, incR.H, 13*s, fwBold, pal.fg, dtCenter)
+		c.FillRoundedRect(incR.X, incR.Y, incR.W, incR.H, 5*s, incBg)
+		c.StrokeRoundedRect(incR.X, incR.Y, incR.W, incR.H, 5*s, 1*s, pal.cardBorder)
+		c.DrawTextFace("Segoe UI", "+", incR.X, incR.Y-0.5*s, incR.W, incR.H, 13*s, fwSemibold, pal.fg, dtCenter)
 
 		curY += rowH
 	}
 
 	drawActionRow := func(id, label, actionTxt string, enabled bool) {
 		if enabled {
-			r := rectF{X: 0, Y: curY, W: w, H: rowH}
+			r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
 			f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
 			if f.hoverID == id {
-				c.FillRect(0, curY, w, rowH, pal.hoverBg)
+				c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 6*s, pal.hoverBg)
 			}
 		}
 		c.DrawTextFace("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.8*s, fwRegular, pal.fg, dtLeft)
@@ -185,6 +188,17 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	drawStepperRow("cfg:offdec", "cfg:offinc", tr.HideOfflineAfter, offTxt, cfg.AutoHideOfflineMin == 0)
 	drawToggleRow("cfg:sysbatt", tr.LaptopBattery, cfg.ShowSystemBattery)
 	drawToggleRow("cfg:autostart", tr.StartWithWindows, autoOn)
+	drawToggleRow("cfg:autoupd", tr.AutoUpdates, cfg.AutoCheckUpdates)
+
+	updTxt := tr.CheckUpdates
+	if f.updateChecking {
+		updTxt = tr.CheckingUpdates
+	} else if f.updateRelease != nil {
+		updTxt = fmt.Sprintf(tr.UpdateAvailFmt, f.updateRelease.TagName)
+	} else if f.updateChecked {
+		updTxt = tr.UpToDate
+	}
+	drawActionRow("cfg:checkupd", tr.Updates, updTxt, !f.updateChecking)
 	drawActionRow("cfg:lang", tr.Language, i18n.LangDisplay(cfg.Language), true)
 
 	hiddenTxt := tr.None
@@ -205,30 +219,32 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	}
 	drawActionRow(installID, tr.Installation, installTxt, true)
 
-	// === FOOTER (40px): Open JSON | Back ===
-	footerH := 40 * s
+	// === FOOTER (44px): Open JSON | Back ===
+	footerH := flyoutFooterH * s
 	footY := h - footerH
 	c.FillRect(0, footY, w, footerH, pal.bg)
 	c.FillRect(padX, footY, w-padX*2, 1, pal.hairline)
 
-	jsonR := rectF{X: padX, Y: footY + 6*s, W: 90 * s, H: footerH - 12*s}
-	doneR := rectF{X: w - padX - 54*s, Y: footY + 6*s, W: 54 * s, H: footerH - 12*s}
+	jsonR := rectF{X: padX - 6*s, Y: footY + 7*s, W: 92 * s, H: 30 * s}
+	doneR := rectF{X: w - padX - 54*s, Y: footY + 7*s, W: 60 * s, H: 30 * s}
 	f.hitAreas = append(f.hitAreas,
 		hitArea{ID: "cfg:json", R: jsonR},
 		hitArea{ID: "cfg:back", R: doneR},
 	)
 
-	jsonCol := pal.faint
+	jsonCol := pal.muted
 	if f.hoverID == "cfg:json" {
+		c.FillRoundedRect(jsonR.X, jsonR.Y, jsonR.W, jsonR.H, 6*s, pal.hoverBg)
 		jsonCol = pal.fg
 	}
-	c.DrawTextFace("Segoe UI", tr.OpenJSON, jsonR.X, jsonR.Y, jsonR.W, jsonR.H, 11.5*s, fwRegular, jsonCol, dtLeft)
+	c.DrawTextFace("Segoe UI", tr.OpenJSON, padX, jsonR.Y, jsonR.W-12*s, jsonR.H, 12*s, fwRegular, jsonCol, dtLeft)
 
 	doneCol := pal.muted
 	if f.hoverID == "cfg:back" {
+		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 6*s, pal.hoverBg)
 		doneCol = pal.fg
 	}
-	c.DrawTextFace("Segoe UI", tr.Back, doneR.X, doneR.Y, doneR.W, doneR.H, 11.5*s, fwSemibold, doneCol, dtRight)
+	c.DrawTextFace("Segoe UI", tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 12*s, fwSemibold, doneCol, dtRight)
 }
 
 func (f *Flyout) drawMinimalSwitch(c *canvas, x, y, w, h float32, on bool, pal uiPalette) {
@@ -321,6 +337,19 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 	case "cfg:autostart":
 		_ = autostart.SetEnabled(!autostart.IsEnabled())
 		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:autoupd":
+		_ = f.cfg.SetAutoCheckUpdates(!c.AutoCheckUpdates)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:checkupd":
+		if f.updateRelease != nil && f.updateRelease.HTMLURL != "" {
+			openConfigFile(f.updateRelease.HTMLURL)
+			return true
+		}
+		if f.onCheckUpdate != nil {
+			f.onCheckUpdate()
+		}
 		return true
 	case "cfg:lang":
 		next := nextLanguagePref(c.Language)

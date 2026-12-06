@@ -3,23 +3,31 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"vylt/internal/autostart"
 	"vylt/internal/battery"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
+	"vylt/internal/updater"
 )
 
 const (
-	wmTrayCallback  = wmApp + 1
-	wmAppRefreshUI  = wmApp + 2
-	wmAppLowAlert   = wmApp + 3
-	wmAppFullAlert  = wmApp + 4
-	wmSettingChange = 0x001A
+	wmTrayCallback    = wmApp + 1
+	wmAppRefreshUI    = wmApp + 2
+	wmAppLowAlert     = wmApp + 3
+	wmAppFullAlert    = wmApp + 4
+	wmAppUpdateStatus = wmApp + 5
+	wmSettingChange   = 0x001A
+	wmPowerBroadcast  = 0x0218
+
+	pbtApmResumeSuspend   = 0x0007
+	pbtApmResumeAutomatic = 0x0012
 
 	nimAdd    = 0x00000000
 	nimModify = 0x00000001
@@ -33,6 +41,7 @@ const (
 
 	niifInfo    = 0x00000001
 	niifWarning = 0x00000002
+	niifError   = 0x00000003
 
 	mfString    = 0x00000000
 	mfSeparator = 0x00000800
@@ -59,6 +68,8 @@ const (
 
 	timerDeviceChangeDebounce = 1
 	timerTrayRetry            = 2
+	timerMemoryTrim           = 3
+	timerUpdateCheck          = 4
 	dbtDevnodesChanged        = 0x0007
 )
 
@@ -104,8 +115,10 @@ type App struct {
 	currentIcon      uintptr
 	trayAdded        bool
 	taskbarCreatedId uint32
-	pendingLowAlert  *battery.DeviceBattery
+	pendingLowAlert  *battery.LowAlertEvent
 	pendingFullAlert *battery.DeviceBattery
+	pendingUpdateRel *updater.ReleaseInfo
+	updateChecked    bool
 }
 
 var activeApp *App
@@ -162,6 +175,8 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	if err != nil {
 		return err
 	}
+	flyout.onHide = app.scheduleMemoryTrim
+	flyout.onCheckUpdate = app.triggerUpdateCheck
 	app.flyout = flyout
 
 	widget, err := newTaskbarWidget(hInstance, mgr, cfg, app.flyout.Toggle, app.showContextMenu)
@@ -176,9 +191,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		func(_ []battery.DeviceBattery) {
 			procPostMessageW.Call(app.hwnd, wmAppRefreshUI, 0, 0)
 		},
-		func(d battery.DeviceBattery) {
-			cp := d
-			app.pendingLowAlert = &cp
+		func(d battery.DeviceBattery, tier battery.AlertTier) {
+			ev := battery.LowAlertEvent{Device: d, Tier: tier}
+			app.pendingLowAlert = &ev
 			procPostMessageW.Call(app.hwnd, wmAppLowAlert, 0, 0)
 		},
 		func(d battery.DeviceBattery) {
@@ -189,6 +204,12 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	)
 	mgr.Start()
 	defer mgr.Stop()
+
+	// Schedule initial idle memory trim (5s) and background GitHub release check (30s)
+	procSetTimer.Call(app.hwnd, timerMemoryTrim, 5000, 0)
+	if cfg.Get().AutoCheckUpdates {
+		procSetTimer.Call(app.hwnd, timerUpdateCheck, 30000, 0)
+	}
 
 	var m msgStruct
 	for {
@@ -306,7 +327,46 @@ func (a *App) updateTrayFromSnapshot() {
 	}
 }
 
-func (a *App) showLowBatteryNotification(dev battery.DeviceBattery) {
+func (a *App) scheduleMemoryTrim() {
+	if a.hwnd != 0 {
+		procSetTimer.Call(a.hwnd, timerMemoryTrim, 2500, 0)
+	}
+}
+
+func (a *App) triggerUpdateCheck() {
+	if a.flyout != nil {
+		a.flyout.SetUpdateState(true, a.updateChecked, a.pendingUpdateRel)
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		rel, hasNew, err := updater.CheckLatest(ctx)
+		if err == nil {
+			a.updateChecked = true
+			if hasNew {
+				a.pendingUpdateRel = rel
+			} else {
+				a.pendingUpdateRel = nil
+			}
+		}
+		if a.hwnd != 0 {
+			procPostMessageW.Call(a.hwnd, wmAppUpdateStatus, 0, 0)
+		}
+	}()
+}
+
+// SendQuitToRunningInstance signals an existing Vylt instance to close cleanly (for `--quit`).
+func SendQuitToRunningInstance() bool {
+	cls, _ := syscall.UTF16PtrFromString("VyltTrayOwner")
+	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), 0)
+	if hwnd == 0 {
+		return false
+	}
+	procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	return true
+}
+
+func (a *App) showLowBatteryNotification(ev battery.LowAlertEvent) {
 	if !a.trayAdded {
 		return
 	}
@@ -318,8 +378,19 @@ func (a *App) showLowBatteryNotification(dev battery.DeviceBattery) {
 	nid.DwInfoFlags = niifWarning
 	nid.GuidItem = vyltTrayGUID
 	tr := i18n.T()
-	copyUTF16(nid.SzInfoTitle[:], tr.NotifLowTitle)
-	copyUTF16(nid.SzInfo[:], fmt.Sprintf(tr.NotifLowBody, dev.Name, dev.Level))
+	title := tr.NotifLowTitle
+	body := fmt.Sprintf(tr.NotifLowBody, ev.Device.Name, ev.Device.Level)
+	switch ev.Tier {
+	case battery.TierCritical:
+		title = tr.NotifCritTitle
+		body = fmt.Sprintf(tr.NotifCritBody, ev.Device.Name, ev.Device.Level)
+	case battery.TierEmergency:
+		nid.DwInfoFlags = niifError
+		title = tr.NotifEmergTitle
+		body = fmt.Sprintf(tr.NotifEmergBody, ev.Device.Name, ev.Device.Level)
+	}
+	copyUTF16(nid.SzInfoTitle[:], title)
+	copyUTF16(nid.SzInfo[:], body)
 	ret, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 	if ret == 0 {
 		nid.UFlags = nifInfo
@@ -517,6 +588,11 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			a.pendingFullAlert = nil
 		}
 		return 0
+	case wmAppUpdateStatus:
+		if a.flyout != nil {
+			a.flyout.SetUpdateState(false, a.updateChecked, a.pendingUpdateRel)
+		}
+		return 0
 	case wmSettingChange:
 		// Windows Light/Dark theme switch broadcast
 		if a.flyout != nil {
@@ -526,6 +602,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			a.widget.RefreshTheme()
 		}
 		return 0
+	case wmPowerBroadcast:
+		// Trigger burst re-poll after Windows wakes from sleep / hibernation
+		if wParam == pbtApmResumeAutomatic || wParam == pbtApmResumeSuspend {
+			a.mgr.TriggerBurst(battery.RefreshResume)
+		}
+		return 1
 	case wmDeviceChange:
 		if wParam == dbtDevnodesChanged {
 			procSetTimer.Call(hwnd, timerDeviceChangeDebounce, 1500, 0)
@@ -535,13 +617,25 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		switch wParam {
 		case timerDeviceChangeDebounce:
 			procKillTimer.Call(hwnd, timerDeviceChangeDebounce)
-			a.mgr.TriggerRefresh()
+			a.mgr.TriggerBurst(battery.RefreshArrival)
 		case timerTrayRetry:
 			a.addTrayIcon()
 			if a.trayAdded {
 				a.updateTrayFromSnapshot()
 			}
+		case timerMemoryTrim:
+			procKillTimer.Call(hwnd, timerMemoryTrim)
+			trimWorkingSet()
+		case timerUpdateCheck:
+			// Re-arm for 24 hours; only run check if AutoCheckUpdates is enabled
+			procSetTimer.Call(hwnd, timerUpdateCheck, 24*60*60*1000, 0)
+			if a.cfg.Get().AutoCheckUpdates {
+				a.triggerUpdateCheck()
+			}
 		}
+		return 0
+	case wmClose:
+		a.Quit()
 		return 0
 	case wmDestroy:
 		a.removeTrayIcon()

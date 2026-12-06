@@ -53,7 +53,8 @@ jobs:
           GOOS: windows
           GOARCH: amd64
         run: |
-          go build -trimpath -ldflags="-H=windowsgui -s -w" -o Vylt.exe .
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.0.0" }
+          go build -trimpath -ldflags="-H=windowsgui -s -w -X vylt/internal/updater.CurrentVersion=$ver" -o Vylt.exe .
           $hash = (Get-FileHash -Algorithm SHA256 .\Vylt.exe).Hash.ToLower()
           "$hash  Vylt.exe" | Set-Content -Encoding ASCII Vylt.exe.sha256
           Get-Item Vylt.exe, Vylt.exe.sha256 | Select-Object Name, Length
