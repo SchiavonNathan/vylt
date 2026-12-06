@@ -31,14 +31,56 @@ type Strings struct {
 	ChargedMin  string // fmt %d
 	ChargedHr   string // fmt %d
 	ChargedDay  string // fmt %d
-	InUse       string
-	LastReading string
+	InUse          string
+	LastReading    string
+	ActiveCountFmt string // fmt %d
+	LowestBattery  string
+	DetailsKicker  string
+	FooterHint     string
 
-	// Device row menu
-	ShowOnBar  string
-	MuteAlerts string
-	RenameDots string
-	HideDevice string
+	// Device row menu & detail drawer
+	ShowOnBar        string
+	MuteAlerts       string
+	RenameDots       string
+	HideDevice       string
+	AlertMenu        string
+	AlertDefault     string
+	AlertMuted       string
+	ChangeIcon       string
+	IconAuto         string
+	LinkWith         string
+	UnlinkDevices    string
+	LinkedBadge      string
+	DetailBar        string
+	DetailAlert      string
+	DetailIcon       string
+	DetailRename     string
+	DetailLink       string
+	DetailUnlink     string
+	DetailHide       string
+	DetailCollecting string
+	DetailUpdatedNow string
+	DetailUpdatedSec string // fmt %d
+	DetailUpdatedMin string // fmt %d
+	DetailUpdatedHr      string // fmt %d
+	DetailDrainFmt       string // fmt %.1f
+	DetailCurveTitle     string
+	DetailConsumptionLbl string
+	DetailLastChargeLbl  string
+	DetailTelemetryLbl   string
+	DetailProtocolLbl    string
+	DetailActionsTitle   string
+
+	// Device type labels
+	TypeMouse    string
+	TypeHeadset  string
+	TypeEarbuds  string
+	TypeKeyboard string
+	TypeGamepad  string
+	TypeSpeaker  string
+	TypeStylus   string
+	TypeLaptop   string
+	TypeOther    string
 
 	// Rename dialog
 	RenameTitle string
@@ -46,38 +88,54 @@ type Strings struct {
 	Cancel      string
 
 	// Settings view
-	SettingsTitle    string
-	SecTaskbar       string
-	SecNotifications string
-	SecSystem        string
-	TaskbarBar       string
-	UltraCompactMode string
-	BarPosition      string
-	Reset            string
-	LowBattAlert     string
-	AlertThreshold   string
-	FullChargeAlert  string
-	AutoUpdates      string
-	Updates          string
-	CheckUpdates     string
-	CheckingUpdates  string
-	UpToDate         string
-	UpdateAvailFmt   string // fmt %s
-	PollInterval     string
-	HideOfflineAfter string
-	LaptopBattery    string
-	StartWithWindows string
-	HiddenDevices    string
-	None             string
-	RestoreCount     string // fmt %d
-	Installation     string
-	InstallOnPC      string
-	Update           string
-	Uninstall        string
-	Language         string
-	LangAuto         string
-	OpenJSON         string
-	Back             string
+	SettingsTitle     string
+	SecTaskbar        string
+	SecNotifications  string
+	SecSystem         string
+	TaskbarBar        string
+	UltraCompactMode  string
+	TaskbarMonitor    string
+	MonitorPrimary    string
+	MonitorAll        string
+	MonitorNumFmt     string // fmt %d
+	BarPosition       string
+	Reset             string
+	LowBattAlert      string
+	AlertThreshold    string
+	FullChargeAlert   string
+	GameModeSilence   string
+	ThemeLabel        string
+	ThemeAuto         string
+	ThemeDark         string
+	ThemeLight        string
+	AutoUpdates       string
+	Updates           string
+	CheckUpdates      string
+	CheckingUpdates   string
+	UpToDate          string
+	UpdateAvailFmt    string // fmt %s
+	UpdateDownloadFmt string // fmt %d
+	UpdateInstalling  string
+	UpdateFailed      string
+	PollInterval      string
+	HideOfflineAfter  string
+	LaptopBattery     string
+	StartWithWindows  string
+	HiddenDevices     string
+	None              string
+	RestoreCount      string // fmt %d
+	Installation      string
+	InstallOnPC       string
+	Update            string
+	Uninstall         string
+	Language          string
+	LangAuto          string
+	OpenJSON          string
+	Back              string
+
+	// Toast action buttons
+	ToastSnooze1h string
+	ToastMute     string
 
 	// Tray menu & tooltips & balloons
 	TrayLoading      string
@@ -135,50 +193,106 @@ var ptStrings = Strings{
 	ChargedMin:  "Carga há %dm",
 	ChargedHr:   "Carga há %dh",
 	ChargedDay:  "Carga há %dd",
-	InUse:       "Em uso",
-	LastReading: "Última leitura",
+	InUse:          "Em uso",
+	LastReading:    "Última leitura",
+	ActiveCountFmt: "%d ativos",
+	LowestBattery:  "MENOR BATERIA",
+	DetailsKicker:  "DETALHES",
+	FooterHint:     "Clique num card p/ ações",
 
-	ShowOnBar:  "Mostrar na Barra",
-	MuteAlerts: "Silenciar alertas",
-	RenameDots: "Renomear…",
-	HideDevice: "Ocultar dispositivo",
+	ShowOnBar:        "Mostrar na Barra",
+	MuteAlerts:       "Silenciar alertas",
+	RenameDots:       "Renomear…",
+	HideDevice:       "Ocultar dispositivo",
+	AlertMenu:        "Limite de alerta",
+	AlertDefault:     "Padrão",
+	AlertMuted:       "Silenciado",
+	ChangeIcon:       "Alterar ícone",
+	IconAuto:         "Automático",
+	LinkWith:         "Vincular com…",
+	UnlinkDevices:    "Desvincular dual-mode",
+	LinkedBadge:      "Dual-mode",
+	DetailBar:        "Barra",
+	DetailAlert:      "Alerta",
+	DetailIcon:       "Ícone",
+	DetailRename:     "Nome",
+	DetailLink:       "Vincular",
+	DetailUnlink:     "Desvinc.",
+	DetailHide:       "Ocultar",
+	DetailCollecting: "Coletando curva de descarga…",
+	DetailUpdatedNow: "Agora",
+	DetailUpdatedSec: "Há %ds",
+	DetailUpdatedMin: "Há %dm",
+	DetailUpdatedHr:      "Há %dh",
+	DetailDrainFmt:       "%.1f%%/h",
+	DetailCurveTitle:     "Curva de descarga",
+	DetailConsumptionLbl: "Consumo",
+	DetailLastChargeLbl:  "Última carga",
+	DetailTelemetryLbl:   "Voltagem / Leitura",
+	DetailProtocolLbl:    "Protocolo",
+	DetailActionsTitle:   "Ações rápidas",
+
+	TypeMouse:    "Mouse",
+	TypeHeadset:  "Headset",
+	TypeEarbuds:  "Fones TWS",
+	TypeKeyboard: "Teclado",
+	TypeGamepad:  "Controle",
+	TypeSpeaker:  "Caixa de som",
+	TypeStylus:   "Caneta",
+	TypeLaptop:   "Notebook",
+	TypeOther:    "Outro",
 
 	RenameTitle: "Vylt — Renomear",
 	Save:        "Salvar",
 	Cancel:      "Cancelar",
 
-	SettingsTitle:    "Configurações",
-	SecTaskbar:       "Barra de tarefas",
-	SecNotifications: "Notificações",
-	SecSystem:        "Sistema",
-	TaskbarBar:       "Barra na taskbar",
-	UltraCompactMode: "Modo ultra-compacto",
-	BarPosition:      "Posição da barra",
-	Reset:            "Redefinir",
-	LowBattAlert:     "Alerta de bateria baixa",
-	AlertThreshold:   "Limite do alerta",
-	FullChargeAlert:  "Avisar carga completa (100%)",
-	AutoUpdates:      "Verificar atualizações",
-	Updates:          "Atualizações",
-	CheckUpdates:     "Verificar",
-	CheckingUpdates:  "Verificando…",
-	UpToDate:         "Atualizado",
-	UpdateAvailFmt:   "Nova %s",
-	PollInterval:     "Intervalo de leitura",
-	HideOfflineAfter: "Ocultar offline após",
-	LaptopBattery:    "Bateria do notebook",
-	StartWithWindows: "Iniciar com o Windows",
-	HiddenDevices:    "Dispositivos ocultos",
-	None:             "Nenhum",
-	RestoreCount:     "Restaurar (%d)",
-	Installation:     "Instalação",
-	InstallOnPC:      "Instalar no PC",
-	Update:           "Atualizar",
-	Uninstall:        "Desinstalar",
-	Language:         "Idioma",
-	LangAuto:         "Auto",
-	OpenJSON:         "Abrir JSON",
-	Back:             "Voltar",
+	SettingsTitle:     "Configurações",
+	SecTaskbar:        "Barra de tarefas",
+	SecNotifications:  "Notificações",
+	SecSystem:         "Sistema",
+	TaskbarBar:        "Barra na taskbar",
+	UltraCompactMode:  "Modo ultra-compacto",
+	TaskbarMonitor:    "Monitor da barra",
+	MonitorPrimary:    "Principal",
+	MonitorAll:        "Todos",
+	MonitorNumFmt:     "Monitor %d",
+	BarPosition:       "Posição da barra",
+	Reset:             "Redefinir",
+	LowBattAlert:      "Alerta de bateria baixa",
+	AlertThreshold:    "Limite do alerta",
+	FullChargeAlert:   "Avisar carga completa (100%)",
+	GameModeSilence:   "Modo Jogo (silenciar em tela cheia)",
+	ThemeLabel:        "Tema",
+	ThemeAuto:         "Auto",
+	ThemeDark:         "Escuro",
+	ThemeLight:        "Claro",
+	AutoUpdates:       "Verificar atualizações",
+	Updates:           "Atualizações",
+	CheckUpdates:      "Verificar",
+	CheckingUpdates:   "Verificando…",
+	UpToDate:          "Atualizado",
+	UpdateAvailFmt:    "Instalar %s",
+	UpdateDownloadFmt: "Baixando %d%%…",
+	UpdateInstalling:  "Instalando…",
+	UpdateFailed:      "Falhou · tentar",
+	PollInterval:      "Intervalo de leitura",
+	HideOfflineAfter:  "Ocultar offline após",
+	LaptopBattery:     "Bateria do notebook",
+	StartWithWindows:  "Iniciar com o Windows",
+	HiddenDevices:     "Dispositivos ocultos",
+	None:              "Nenhum",
+	RestoreCount:      "Restaurar (%d)",
+	Installation:      "Instalação",
+	InstallOnPC:       "Instalar no PC",
+	Update:            "Atualizar",
+	Uninstall:         "Desinstalar",
+	Language:          "Idioma",
+	LangAuto:          "Auto",
+	OpenJSON:          "Abrir JSON",
+	Back:              "Voltar",
+
+	ToastSnooze1h: "Adiar 1h",
+	ToastMute:     "Silenciar",
 
 	TrayLoading:     "Vylt — Carregando...",
 	TrayNoDevice:    "Vylt — Nenhum dispositivo",
@@ -234,50 +348,106 @@ var enStrings = Strings{
 	ChargedMin:  "Charged %dm ago",
 	ChargedHr:   "Charged %dh ago",
 	ChargedDay:  "Charged %dd ago",
-	InUse:       "Active",
-	LastReading: "Last reading",
+	InUse:          "Active",
+	LastReading:    "Last reading",
+	ActiveCountFmt: "%d active",
+	LowestBattery:  "LOWEST BATTERY",
+	DetailsKicker:  "DETAILS",
+	FooterHint:     "Click a card for actions",
 
-	ShowOnBar:  "Show on Taskbar",
-	MuteAlerts: "Mute alerts",
-	RenameDots: "Rename…",
-	HideDevice: "Hide device",
+	ShowOnBar:        "Show on Taskbar",
+	MuteAlerts:       "Mute alerts",
+	RenameDots:       "Rename…",
+	HideDevice:       "Hide device",
+	AlertMenu:        "Alert threshold",
+	AlertDefault:     "Default",
+	AlertMuted:       "Muted",
+	ChangeIcon:       "Change icon",
+	IconAuto:         "Automatic",
+	LinkWith:         "Link with…",
+	UnlinkDevices:    "Unlink dual-mode",
+	LinkedBadge:      "Dual-mode",
+	DetailBar:        "Bar",
+	DetailAlert:      "Alert",
+	DetailIcon:       "Icon",
+	DetailRename:     "Rename",
+	DetailLink:       "Link",
+	DetailUnlink:     "Unlink",
+	DetailHide:       "Hide",
+	DetailCollecting: "Collecting discharge curve…",
+	DetailUpdatedNow: "Just now",
+	DetailUpdatedSec: "%ds ago",
+	DetailUpdatedMin: "%dm ago",
+	DetailUpdatedHr:      "%dh ago",
+	DetailDrainFmt:       "%.1f%%/h",
+	DetailCurveTitle:     "Discharge curve",
+	DetailConsumptionLbl: "Drain",
+	DetailLastChargeLbl:  "Last charge",
+	DetailTelemetryLbl:   "Voltage / Read",
+	DetailProtocolLbl:    "Protocol",
+	DetailActionsTitle:   "Quick actions",
+
+	TypeMouse:    "Mouse",
+	TypeHeadset:  "Headset",
+	TypeEarbuds:  "TWS Earbuds",
+	TypeKeyboard: "Keyboard",
+	TypeGamepad:  "Controller",
+	TypeSpeaker:  "Speaker",
+	TypeStylus:   "Stylus",
+	TypeLaptop:   "Laptop",
+	TypeOther:    "Other",
 
 	RenameTitle: "Vylt — Rename",
 	Save:        "Save",
 	Cancel:      "Cancel",
 
-	SettingsTitle:    "Settings",
-	SecTaskbar:       "Taskbar",
-	SecNotifications: "Notifications",
-	SecSystem:        "System",
-	TaskbarBar:       "Taskbar bar",
-	UltraCompactMode: "Ultra-compact mode",
-	BarPosition:      "Bar position",
-	Reset:            "Reset",
-	LowBattAlert:     "Low battery alert",
-	AlertThreshold:   "Alert threshold",
-	FullChargeAlert:  "Full charge alert (100%)",
-	AutoUpdates:      "Check for updates",
-	Updates:          "Updates",
-	CheckUpdates:     "Check now",
-	CheckingUpdates:  "Checking…",
-	UpToDate:         "Up to date",
-	UpdateAvailFmt:   "New %s",
-	PollInterval:     "Poll interval",
-	HideOfflineAfter: "Hide offline after",
-	LaptopBattery:    "Laptop battery",
-	StartWithWindows: "Start with Windows",
-	HiddenDevices:    "Hidden devices",
-	None:             "None",
-	RestoreCount:     "Restore (%d)",
-	Installation:     "Installation",
-	InstallOnPC:      "Install on PC",
-	Update:           "Update",
-	Uninstall:        "Uninstall",
-	Language:         "Language",
-	LangAuto:         "Auto",
-	OpenJSON:         "Open JSON",
-	Back:             "Back",
+	SettingsTitle:     "Settings",
+	SecTaskbar:        "Taskbar",
+	SecNotifications:  "Notifications",
+	SecSystem:         "System",
+	TaskbarBar:        "Taskbar bar",
+	UltraCompactMode:  "Ultra-compact mode",
+	TaskbarMonitor:    "Taskbar monitor",
+	MonitorPrimary:    "Primary",
+	MonitorAll:        "All",
+	MonitorNumFmt:     "Monitor %d",
+	BarPosition:       "Bar position",
+	Reset:             "Reset",
+	LowBattAlert:      "Low battery alert",
+	AlertThreshold:    "Alert threshold",
+	FullChargeAlert:   "Full charge alert (100%)",
+	GameModeSilence:   "Game Mode (silence in fullscreen)",
+	ThemeLabel:        "Theme",
+	ThemeAuto:         "Auto",
+	ThemeDark:         "Dark",
+	ThemeLight:        "Light",
+	AutoUpdates:       "Check for updates",
+	Updates:           "Updates",
+	CheckUpdates:      "Check now",
+	CheckingUpdates:   "Checking…",
+	UpToDate:          "Up to date",
+	UpdateAvailFmt:    "Install %s",
+	UpdateDownloadFmt: "Downloading %d%%…",
+	UpdateInstalling:  "Installing…",
+	UpdateFailed:      "Failed · retry",
+	PollInterval:      "Poll interval",
+	HideOfflineAfter:  "Hide offline after",
+	LaptopBattery:     "Laptop battery",
+	StartWithWindows:  "Start with Windows",
+	HiddenDevices:     "Hidden devices",
+	None:              "None",
+	RestoreCount:      "Restore (%d)",
+	Installation:      "Installation",
+	InstallOnPC:       "Install on PC",
+	Update:            "Update",
+	Uninstall:         "Uninstall",
+	Language:          "Language",
+	LangAuto:          "Auto",
+	OpenJSON:          "Open JSON",
+	Back:              "Back",
+
+	ToastSnooze1h: "Snooze 1h",
+	ToastMute:     "Mute",
 
 	TrayLoading:     "Vylt — Loading...",
 	TrayNoDevice:    "Vylt — No devices",

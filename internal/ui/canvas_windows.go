@@ -201,20 +201,26 @@ func (c *canvas) blendPixel(x, y int, col rgba, cov float32) {
 	if x < 0 || y < 0 || x >= c.w || y >= c.h || cov <= 0 {
 		return
 	}
-	a := (float32(col.A) / 255.0) * cov
-	if a <= 0 {
+	srcA := (float32(col.A) / 255.0) * cov
+	if srcA <= 0 {
 		return
 	}
-	if a > 1 {
-		a = 1
+	if srcA > 1 {
+		srcA = 1
 	}
 	off := (y*c.w + x) * 4
-	inv := 1.0 - a
-	c.pixels[off] = uint8(float32(col.B)*a + float32(c.pixels[off])*inv + 0.5)
-	c.pixels[off+1] = uint8(float32(col.G)*a + float32(c.pixels[off+1])*inv + 0.5)
-	c.pixels[off+2] = uint8(float32(col.R)*a + float32(c.pixels[off+2])*inv + 0.5)
 	dstA := float32(c.pixels[off+3]) / 255.0
-	outA := a + dstA*inv
+	inv := 1.0 - srcA
+	outA := srcA + dstA*inv
+	if outA <= 0 {
+		return
+	}
+	// True Porter-Duff straight-alpha "source over": avoids dark fringes / double-premultiplication
+	// when UpdateLayeredWindow subsequently calls PremultiplyAlpha().
+	dstW := dstA * inv
+	c.pixels[off] = uint8((float32(col.B)*srcA+float32(c.pixels[off])*dstW)/outA + 0.5)
+	c.pixels[off+1] = uint8((float32(col.G)*srcA+float32(c.pixels[off+1])*dstW)/outA + 0.5)
+	c.pixels[off+2] = uint8((float32(col.R)*srcA+float32(c.pixels[off+2])*dstW)/outA + 0.5)
 	if outA > 1 {
 		outA = 1
 	}
@@ -418,6 +424,79 @@ func (c *canvas) DrawLine(x1, y1, x2, y2, width float32, col rgba) {
 	}
 }
 
+// DrawSparkline renders an antialiased battery discharge sparkline inside (x, y, w, h).
+func (c *canvas) DrawSparkline(x, y, w, h float32, samples []battery.Sample, lineCol, gridCol rgba, strokeW float32) {
+	if len(samples) < 2 || w <= 4 || h <= 4 {
+		return
+	}
+	// Subtle horizontal reference grid (top/mid/bottom)
+	c.FillRect(x, y+h-1, w, 1, gridCol)
+	c.FillRect(x, y+h/2, w, 1, rgbaCol(gridCol.R, gridCol.G, gridCol.B, gridCol.A/2))
+
+	minV := samples[0].Level
+	maxV := samples[0].Level
+	for _, sm := range samples[1:] {
+		if sm.Level < minV {
+			minV = sm.Level
+		}
+		if sm.Level > maxV {
+			maxV = sm.Level
+		}
+	}
+	// Ensure at least a 10% vertical span so flat-ish traces look proportionate
+	if maxV-minV < 10 {
+		pad := (10 - (maxV - minV)) / 2
+		minV -= pad
+		maxV += pad + (10-(maxV-minV))%2
+		if minV < 0 {
+			minV = 0
+		}
+		if maxV > 100 {
+			maxV = 100
+		}
+	}
+	spanV := float32(maxV - minV)
+	if spanV <= 0 {
+		spanV = 1
+	}
+
+	t0 := samples[0].Time
+	tSpan := samples[len(samples)-1].Time.Sub(t0).Seconds()
+	useTime := tSpan > 1
+
+	padY := float32(3)
+	innerH := h - padY*2
+	if innerH < 2 {
+		innerH = h
+	}
+
+	px := make([]float32, len(samples))
+	py := make([]float32, len(samples))
+	for i, sm := range samples {
+		var tx float32
+		if useTime {
+			tx = float32(sm.Time.Sub(t0).Seconds() / tSpan)
+		} else {
+			tx = float32(i) / float32(len(samples)-1)
+		}
+		if tx < 0 {
+			tx = 0
+		}
+		if tx > 1 {
+			tx = 1
+		}
+		ty := float32(sm.Level-minV) / spanV
+		px[i] = x + tx*w
+		py[i] = y + padY + (1.0-ty)*innerH
+	}
+
+	for i := 0; i < len(samples)-1; i++ {
+		c.DrawLine(px[i], py[i], px[i+1], py[i+1], strokeW, lineCol)
+	}
+	// Crisp end-point indicator dot
+	c.FillCircle(px[len(samples)-1], py[len(samples)-1], strokeW*1.45, lineCol)
+}
+
 // DrawArc draws a smooth circular arc centered at (cx, cy) with radius r. Angles in degrees (0 = right, clockwise).
 func (c *canvas) DrawArc(cx, cy, r, startDeg, sweepDeg, width float32, col rgba) {
 	steps := int(math.Ceil(math.Abs(float64(sweepDeg)) / 8.0))
@@ -435,9 +514,19 @@ func (c *canvas) DrawArc(cx, cy, r, startDeg, sweepDeg, width float32, col rgba)
 	}
 }
 
-// DrawText renders native Windows ClearType text in the default UI face (Bahnschrift).
+// DrawUIText renders razor-sharp native ClearType subpixel text in our embedded Plus Jakarta Sans
+// directly onto opaque canvas surfaces (Flyout, Device Details, Settings).
+func (c *canvas) DrawUIText(text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	if text == "" || w <= 0 || h <= 0 {
+		return
+	}
+	family, gdiWeight := resolveUIFont(weight)
+	c.DrawTextFace(family, text, x, y, w, h, sizePx, gdiWeight, col, align)
+}
+
+// DrawText renders native Windows ClearType text in the default UI face (Plus Jakarta Sans).
 func (c *canvas) DrawText(text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
-	c.DrawTextFace("Bahnschrift", text, x, y, w, h, sizePx, weight, col, align)
+	c.DrawUIText(text, x, y, w, h, sizePx, weight, col, align)
 }
 
 // DrawTextFace renders native Windows ClearType text with an explicit font family.
@@ -513,8 +602,12 @@ func detectFluentIconFont() string {
 const (
 	glyphMouse    = "\uE962"
 	glyphHeadset  = "\uE95B"
+	glyphEarbuds  = "\uE7F6"
 	glyphKeyboard = "\uE765"
 	glyphGamepad  = "\uE7FC"
+	glyphSpeaker  = "\uE7F5"
+	glyphStylus   = "\uEE56"
+	glyphLaptop   = "\uE7F8"
 	glyphBattery  = "\uE83F"
 	glyphSettings = "\uE713"
 	glyphRefresh  = "\uE72C"
@@ -522,6 +615,8 @@ const (
 	glyphBolt     = "\uE945"
 	glyphCheck    = "\uE73E"
 	glyphPower    = "\uE7E8"
+	glyphChevronD = "\uE70D"
+	glyphChevronU = "\uE70E"
 )
 
 func (c *canvas) DrawFluentGlyph(glyph string, x, y, w, h, sizePx float32, col rgba) bool {
@@ -540,10 +635,20 @@ func (c *canvas) DrawFluentDeviceIcon(devType battery.DeviceType, x, y, boxSize,
 		g = glyphMouse
 	case battery.TypeHeadset:
 		g = glyphHeadset
+	case battery.TypeEarbuds:
+		// Draw crisp custom dual-bud vector icon for TWS earbuds so it's visually distinct from over-ear headsets
+		c.DrawDeviceIcon(battery.TypeEarbuds, x+(boxSize-glyphSize)/2, y+(boxSize-glyphSize)/2, glyphSize, col)
+		return
 	case battery.TypeKeyboard:
 		g = glyphKeyboard
 	case battery.TypeGamepad:
 		g = glyphGamepad
+	case battery.TypeSpeaker:
+		g = glyphSpeaker
+	case battery.TypeStylus:
+		g = glyphStylus
+	case battery.TypeLaptop:
+		g = glyphLaptop
 	default:
 		g = glyphBattery
 	}
@@ -554,9 +659,12 @@ func (c *canvas) DrawFluentDeviceIcon(devType battery.DeviceType, x, y, boxSize,
 	c.DrawDeviceIcon(devType, x+(boxSize-glyphSize)/2, y+(boxSize-glyphSize)/2, glyphSize, col)
 }
 
-// DrawTextAlpha renders antialiased text with proper alpha coverage onto a transparent canvas
-// (required for WS_EX_LAYERED / DWM Acrylic where GDI DrawTextW zeroes alpha bytes).
+// DrawTextAlpha renders 2x supersampled antialiased text with proper alpha coverage onto a transparent
+// canvas (required for WS_EX_LAYERED taskbar widgets where GDI DrawTextW zeroes alpha bytes).
 func (c *canvas) DrawTextAlpha(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	if fontName == "" || fontName == "Segoe UI" || fontName == "Plus Jakarta Sans" {
+		fontName, weight = resolveUIFont(weight)
+	}
 	c.drawTextAlphaInternal(fontName, text, x, y, w, h, sizePx, weight, col, align, true)
 }
 
@@ -585,7 +693,7 @@ func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32
 		uintptr(weight),
 		0, 0, 0,
 		0, 0, 0,
-		antialiasedQuality,
+		cleartypeQuality,
 		0,
 		uintptr(unsafe.Pointer(face)),
 	)
@@ -600,7 +708,12 @@ func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32
 	procSetBkMode.Call(scratch.hdc, transparentBkMode)
 	procSetTextColor.Call(scratch.hdc, 0x00FFFFFF)
 
-	rc := rect{Left: 0, Top: 0, Right: int32(math.Round(float64(w))), Bottom: int32(math.Round(float64(h)))}
+	rc := rect{
+		Left:   0,
+		Top:    0,
+		Right:  int32(math.Round(float64(w))),
+		Bottom: int32(math.Round(float64(h))),
+	}
 	u16, _ := syscall.UTF16FromString(text)
 	flags := align | dtVCenter | dtSingleLine | dtNoPrefix
 	if ellipsis {
@@ -614,6 +727,7 @@ func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32
 		uintptr(flags),
 	)
 
+	// Extract crisp hinted coverage by averaging ClearType RGB subpixels (3x horizontal supersampling built in)
 	for sy := 0; sy < ih; sy++ {
 		dy := iy + sy
 		if dy < 0 || dy >= c.h {
@@ -625,15 +739,10 @@ func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32
 				continue
 			}
 			off := (sy*iw + sx) * 4
-			lum := scratch.pixels[off]
-			if scratch.pixels[off+1] > lum {
-				lum = scratch.pixels[off+1]
-			}
-			if scratch.pixels[off+2] > lum {
-				lum = scratch.pixels[off+2]
-			}
-			if lum > 0 {
-				c.blendPixel(dx, dy, col, float32(lum)/255.0)
+			sum := uint32(scratch.pixels[off]) + uint32(scratch.pixels[off+1]) + uint32(scratch.pixels[off+2])
+			if sum > 0 {
+				cov := float32(sum) / float32(3*255)
+				c.blendPixel(dx, dy, col, cov)
 			}
 		}
 	}
@@ -786,6 +895,31 @@ func (c *canvas) DrawDeviceIcon(devType battery.DeviceType, x, y, s float32, col
 		c.DrawArc(x+s*0.5, y+s*0.48, s*0.33, 180, 180, sw*1.05, col)
 		c.FillRoundedRect(x+s*0.11, y+s*0.46, s*0.21, s*0.36, s*0.07, col)
 		c.FillRoundedRect(x+s*0.68, y+s*0.46, s*0.21, s*0.36, s*0.07, col)
+	case battery.TypeEarbuds:
+		// Left & right TWS earbuds (compact rounded heads + angled stems)
+		r := s * 0.165
+		c.FillCircle(x+s*0.27, y+s*0.34, r, col)
+		c.DrawLine(x+s*0.33, y+s*0.44, x+s*0.35, y+s*0.80, sw*1.25, col)
+		c.FillCircle(x+s*0.73, y+s*0.34, r, col)
+		c.DrawLine(x+s*0.67, y+s*0.44, x+s*0.65, y+s*0.80, sw*1.25, col)
+	case battery.TypeSpeaker:
+		bw := s * 0.54
+		bh := s * 0.80
+		bx := x + (s-bw)/2
+		by := y + (s-bh)/2
+		c.StrokeRoundedRect(bx, by, bw, bh, s*0.10, sw, col)
+		c.FillCircle(x+s*0.5, by+bh*0.28, s*0.07, col)
+		c.DrawArc(x+s*0.5, by+bh*0.64, s*0.14, 0, 360, sw, col)
+	case battery.TypeStylus:
+		c.DrawLine(x+s*0.22, y+s*0.78, x+s*0.76, y+s*0.24, sw*1.6, col)
+		c.DrawLine(x+s*0.16, y+s*0.84, x+s*0.24, y+s*0.76, sw*0.9, col)
+	case battery.TypeLaptop:
+		lw := s * 0.72
+		lh := s * 0.46
+		lx := x + (s-lw)/2
+		ly := y + s*0.20
+		c.StrokeRoundedRect(lx, ly, lw, lh, s*0.06, sw, col)
+		c.DrawLine(x+s*0.08, ly+lh+s*0.11, x+s*0.92, ly+lh+s*0.11, sw*1.15, col)
 	case battery.TypeKeyboard:
 		kw := s * 0.84
 		kh := s * 0.54
@@ -1016,36 +1150,10 @@ func (c *canvas) DrawVyltLogo(x, y, size float32, c1, c2 rgba) {
 
 func renderTrayBatteryCanvas(c *canvas, level int, charging bool) {
 	c.Clear(rgbaCol(0, 0, 0, 0))
+	_ = level
+	_ = charging
 
-	// Vylt signature cyan gradient (#38BDF8 -> #06B6D4), dynamically shifting on medium/low battery
-	c1 := rgb(56, 189, 248)
-	c2 := rgb(6, 182, 212)
-	if charging {
-		c1 = rgb(125, 211, 252)
-		c2 = rgb(56, 189, 248)
-	} else if level >= 0 && level <= 20 {
-		c1 = rgb(248, 113, 113)
-		c2 = rgb(239, 68, 68)
-	} else if level >= 0 && level <= 45 {
-		c1 = rgb(251, 191, 36)
-		c2 = rgb(245, 158, 11)
-	}
-
-	// Render crisp boxless V3 logo centered in the 32x32 taskbar icon
-	if level >= 0 {
-		c.DrawVyltLogo(2, 0, 28, c1, c2)
-		// Subtle minimalist charge indicator bar along the bottom edge
-		barX := float32(4)
-		barY := float32(28.5)
-		barW := float32(24)
-		barH := float32(2.6)
-		c.FillRoundedRect(barX, barY, barW, barH, 1.3, rgbaCol(255, 255, 255, 55))
-		fillW := barW * (float32(level) / 100.0)
-		if fillW < barH {
-			fillW = barH
-		}
-		c.FillRoundedRect(barX, barY, fillW, barH, 1.3, c1)
-	} else {
-		c.DrawVyltLogo(1, 1, 30, c1, c2)
-	}
+	// Pure white, full-size boxless Vylt V mark on the taskbar with zero background
+	white := rgb(255, 255, 255)
+	c.DrawVyltLogo(-1, -1, 34, white, white)
 }

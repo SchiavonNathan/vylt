@@ -251,6 +251,77 @@ func TestTrayIconAndFlyoutRender(t *testing.T) {
 	i18n.Apply("auto")
 }
 
+func TestExpandedDetailDrawerAndSparklineHitAreas(t *testing.T) {
+	i18n.Apply("pt")
+	defer i18n.Apply("auto")
+
+	nowRef := time.Date(2026, 12, 6, 12, 0, 0, 0, time.Local)
+	devs := battery.DemoDevices(nowRef)
+	hLog, _ := flyoutDesiredHeightEx(len(devs), true)
+	f := &Flyout{
+		scale:      1.5,
+		dragRow:    -1,
+		dragTarget: -1,
+		focusIdx:   0,
+		expandedID: devs[0].ID,
+	}
+	c := newCanvas(0, int(flyoutWidth*f.scale), int(hLog*f.scale))
+	if c == nil {
+		t.Fatal("newCanvas failed")
+	}
+	defer c.Close()
+
+	f.renderToCanvas(c, devs, nowRef, false)
+	seen := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seen[ha.ID] = true
+	}
+	for _, want := range []string{"act:bar:0", "act:alert:0", "act:icon:0", "act:rename:0", "act:link:0", "act:hide:0"} {
+		if !seen[want] {
+			t.Fatalf("expanded detail drawer missing action pill %q (hitAreas=%v)", want, seen)
+		}
+	}
+
+	if previewDir := os.Getenv("PREVIEW_DIR"); previewDir != "" {
+		_ = os.MkdirAll(previewDir, 0o755)
+		savePNG(t, filepath.Join(previewDir, "flyout_expanded_dark.png"), c)
+		f.renderToCanvas(c, devs, nowRef, true)
+		savePNG(t, filepath.Join(previewDir, "flyout_expanded_light.png"), c)
+	}
+}
+
+func TestThemeMultiMonitorAndToastHelpers(t *testing.T) {
+	if !resolveLightTheme("light", false) {
+		t.Fatal("expected forced light theme")
+	}
+	if resolveLightTheme("dark", true) {
+		t.Fatal("expected forced dark theme")
+	}
+	if resolveLightTheme("auto", true) != true || resolveLightTheme("auto", false) != false {
+		t.Fatal("expected auto theme to follow system")
+	}
+
+	bars := []taskbarTarget{{Index: 1, IsPrimary: true}, {Index: 2, IsPrimary: false}}
+	if got := selectTaskbars(bars, "primary"); len(got) != 1 || got[0].Index != 1 {
+		t.Fatalf("expected primary taskbar, got %+v", got)
+	}
+	if got := selectTaskbars(bars, "all"); len(got) != 2 {
+		t.Fatalf("expected all 2 taskbars, got %d", len(got))
+	}
+	if got := selectTaskbars(bars, "monitor:2"); len(got) != 1 || got[0].Index != 2 {
+		t.Fatalf("expected monitor 2, got %+v", got)
+	}
+
+	act, id := parseToastArguments("snooze:hid:373B:11D9")
+	if act != "snooze" || id != "hid:373B:11D9" {
+		t.Fatalf("unexpected toast args parse: act=%q id=%q", act, id)
+	}
+	xml := buildToastXML("Vylt & Test", "Mouse <15%>", "open", []toastButton{{Label: "Adiar 1h", Arguments: "snooze:m1"}})
+	if !strings.Contains(xml, "Vylt &amp; Test") || !strings.Contains(xml, "Mouse &lt;15%&gt;") || !strings.Contains(xml, `arguments="snooze:m1"`) {
+		t.Fatalf("unexpected toast XML: %s", xml)
+	}
+}
+
 func savePNG(t *testing.T, path string, c *canvas) {
 	t.Helper()
 	f, err := os.Create(path)

@@ -129,12 +129,18 @@ func FormatOneLineText(devices []DeviceBattery) string {
 		switch d.Type {
 		case TypeMouse:
 			icon = "🖱"
-		case TypeHeadset:
+		case TypeHeadset, TypeEarbuds:
 			icon = "🎧"
 		case TypeKeyboard:
 			icon = "⌨"
 		case TypeGamepad:
 			icon = "🎮"
+		case TypeSpeaker:
+			icon = "🔊"
+		case TypeStylus:
+			icon = "✏"
+		case TypeLaptop:
+			icon = "💻"
 		}
 		suffix := ""
 		if d.State == StateCharging {

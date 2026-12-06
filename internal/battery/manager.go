@@ -27,11 +27,13 @@ type Manager struct {
 	demoMode         bool
 	devices          []DeviceBattery
 	alertLatches     map[string]*AlertLatch
+	snoozedUntil     map[string]time.Time
 	alertedFull      map[string]bool
 	wasCharging      map[string]bool
 	firstSeenOffline map[string]time.Time
 	refreshPolicy    RefreshPolicy
 	hidListener      *HIDEventListener
+	bleWatcher       *BLEAdvertWatcher
 	lastScan         time.Time
 	onUpdate         func([]DeviceBattery)
 	onLowAlert       func(DeviceBattery, AlertTier)
@@ -46,6 +48,7 @@ func NewManager(cfg *config.Store) *Manager {
 		stateFile:        loadStateFile(cfg.Dir()),
 		statusPath:       StatusSnapshotPath(),
 		alertLatches:     make(map[string]*AlertLatch),
+		snoozedUntil:     make(map[string]time.Time),
 		alertedFull:      make(map[string]bool),
 		wasCharging:      make(map[string]bool),
 		firstSeenOffline: make(map[string]time.Time),
@@ -100,6 +103,11 @@ func (m *Manager) Start() {
 			m.TriggerRefresh()
 		})
 		m.hidListener.Start()
+
+		m.bleWatcher = NewBLEAdvertWatcher(func() {
+			m.TriggerRefresh()
+		})
+		m.bleWatcher.Start()
 	}
 
 	go func() {
@@ -158,7 +166,36 @@ func (m *Manager) Stop() {
 	if m.hidListener != nil {
 		m.hidListener.Stop()
 	}
+	if m.bleWatcher != nil {
+		m.bleWatcher.Stop()
+	}
 	RemoveStatusSnapshot(m.statusPath)
+}
+
+// SnoozeDevice suppresses low-battery notifications for a device for the given duration.
+func (m *Manager) SnoozeDevice(id string, d time.Duration) {
+	if id == "" || d <= 0 {
+		return
+	}
+	cid := id
+	if m.cfg != nil {
+		cid = m.cfg.ResolveCanonicalID(id)
+	}
+	m.mu.Lock()
+	m.snoozedUntil[cid] = time.Now().Add(d)
+	m.mu.Unlock()
+}
+
+// IsDeviceSnoozed returns true if low-battery notifications for id are currently snoozed.
+func (m *Manager) IsDeviceSnoozed(id string) bool {
+	cid := id
+	if m.cfg != nil {
+		cid = m.cfg.ResolveCanonicalID(id)
+	}
+	m.mu.RLock()
+	until, ok := m.snoozedUntil[cid]
+	m.mu.RUnlock()
+	return ok && time.Now().Before(until)
 }
 
 func (m *Manager) Snapshot() ([]DeviceBattery, time.Time) {
@@ -221,21 +258,30 @@ func (m *Manager) Refresh() []DeviceBattery {
 
 		// Track names reported by non-BT drivers so a dual-mode peripheral doesn't duplicate
 		nonBTNames := make(map[string]bool)
+		nonBTNorm := make(map[string]bool)
 		for _, d := range found {
 			nonBTNames[strings.ToLower(strings.TrimSpace(d.Name))] = true
+			if norm := NormalizeDualModeName(d.Name); norm != "" {
+				nonBTNorm[norm] = true
+			}
 		}
 
-		// Merge Bluetooth PnP + BLE GATT (deduplicated by ContainerId / stable ID)
+		// Merge Bluetooth PnP + BLE GATT (deduplicated by ContainerId / stable ID / normalized dual-mode name)
 		seenBT := make(map[string]bool)
 		for _, bt := range scanBluetoothPnP() {
-			if nonBTNames[strings.ToLower(strings.TrimSpace(bt.Name))] {
+			low := strings.ToLower(strings.TrimSpace(bt.Name))
+			norm := NormalizeDualModeName(bt.Name)
+			// Only auto-deduplicate by name if not explicitly linked (explicit links are merged below)
+			if m.cfg.ResolveCanonicalID(bt.ID) == bt.ID && (nonBTNames[low] || (norm != "" && nonBTNorm[norm])) {
 				continue
 			}
 			seenBT[bt.ID] = true
 			found = append(found, bt)
 		}
 		for _, ble := range scanBLEGattBattery() {
-			if seenBT[ble.ID] || nonBTNames[strings.ToLower(strings.TrimSpace(ble.Name))] {
+			low := strings.ToLower(strings.TrimSpace(ble.Name))
+			norm := NormalizeDualModeName(ble.Name)
+			if seenBT[ble.ID] || (m.cfg.ResolveCanonicalID(ble.ID) == ble.ID && (nonBTNames[low] || (norm != "" && nonBTNorm[norm]))) {
 				continue
 			}
 			seenBT[ble.ID] = true
@@ -254,6 +300,9 @@ func (m *Manager) Refresh() []DeviceBattery {
 			found = append(found, scanSystemBattery()...)
 		}
 	}
+
+	// Merge explicitly linked dual-mode devices (2.4 GHz + BT / USB cable) into canonical entries
+	found = MergeDualModeDevices(found, m.cfg)
 
 	// If an XInput gamepad is active, hide idle 8BitDo dongle placeholder to avoid duplicates
 	hasActiveXInput := false
@@ -280,6 +329,9 @@ func (m *Manager) Refresh() []DeviceBattery {
 		if custom, ok := c.CustomNames[d.ID]; ok && strings.TrimSpace(custom) != "" {
 			d.Name = strings.TrimSpace(custom)
 		}
+		if iconOv := ParseDeviceType(m.cfg.CustomIcon(d.ID)); iconOv != "" {
+			d.Type = iconOv
+		}
 
 		// Persist last known battery across reboots & last charged time
 		sr := m.stateFile.recordSample(d.ID, d.Level, d.State, now)
@@ -291,6 +343,12 @@ func (m *Manager) Refresh() []DeviceBattery {
 		}
 		if d.EstMinutes <= 0 && sr.EstMinutes > 0 {
 			d.EstMinutes = sr.EstMinutes
+		}
+		if d.DrainPctPerHr <= 0 && sr.DrainPctPerHr > 0 {
+			d.DrainPctPerHr = sr.DrainPctPerHr
+		}
+		if len(d.DischargeTrace) == 0 && len(sr.DischargeTrace) > 0 {
+			d.DischargeTrace = sr.DischargeTrace
 		}
 		if !sr.LastChargedAt.IsZero() {
 			d.LastChargedAt = sr.LastChargedAt
@@ -321,8 +379,18 @@ func (m *Manager) Refresh() []DeviceBattery {
 			}
 		}
 
-		// Tiered low battery alerts (configured threshold -> 10% critical -> 5% emergency) with per-device override
+		// Tiered low battery alerts (configured threshold -> 10% critical -> 5% emergency) with per-device override & snooze
+		if d.State == StateCharging || d.State == StateFull {
+			delete(m.snoozedUntil, d.ID)
+		}
 		threshold := m.cfg.EffectiveAlertThreshold(d.ID)
+		if until, snoozed := m.snoozedUntil[d.ID]; snoozed {
+			if now.Before(until) {
+				threshold = -1
+			} else {
+				delete(m.snoozedUntil, d.ID)
+			}
+		}
 		latch, ok := m.alertLatches[d.ID]
 		if !ok {
 			latch = &AlertLatch{}

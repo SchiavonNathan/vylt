@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -18,14 +19,16 @@ import (
 )
 
 const (
-	wmTrayCallback    = wmApp + 1
-	wmAppRefreshUI    = wmApp + 2
-	wmAppLowAlert     = wmApp + 3
-	wmAppFullAlert    = wmApp + 4
-	wmAppUpdateStatus = wmApp + 5
-	wmSettingChange   = 0x001A
-	wmPowerBroadcast  = 0x0218
-	wmDwmColorChanged = 0x0320
+	wmTrayCallback      = wmApp + 1
+	wmAppRefreshUI      = wmApp + 2
+	wmAppLowAlert       = wmApp + 3
+	wmAppFullAlert      = wmApp + 4
+	wmAppUpdateStatus   = wmApp + 5
+	wmAppUpdateProgress = wmApp + 6
+	wmAppToastAction    = wmApp + 7
+	wmSettingChange     = 0x001A
+	wmPowerBroadcast    = 0x0218
+	wmDwmColorChanged   = 0x0320
 
 	pbtApmResumeSuspend   = 0x0007
 	pbtApmResumeAutomatic = 0x0012
@@ -71,6 +74,7 @@ const (
 	timerTrayRetry            = 2
 	timerMemoryTrim           = 3
 	timerUpdateCheck          = 4
+	timerDeferredAlerts       = 5
 	dbtDevnodesChanged        = 0x0007
 )
 
@@ -107,6 +111,11 @@ type msgStruct struct {
 	Pt      point
 }
 
+type toastActionMsg struct {
+	action   string
+	deviceID string
+}
+
 type App struct {
 	hwnd             uintptr
 	flyout           *Flyout
@@ -116,8 +125,16 @@ type App struct {
 	currentIcon      uintptr
 	trayAdded        bool
 	taskbarCreatedId uint32
-	pendingLowAlert  *battery.LowAlertEvent
-	pendingFullAlert *battery.DeviceBattery
+
+	alertMu         sync.Mutex
+	lowAlertQueue   []battery.LowAlertEvent
+	fullAlertQueue  []battery.DeviceBattery
+	deferredLow     []battery.LowAlertEvent
+	deferredFull    []battery.DeviceBattery
+	toastActionQ    []toastActionMsg
+	updPhase        string
+	updPct          int
+	updShouldQuit   bool
 	pendingUpdateRel *updater.ReleaseInfo
 	updateChecked    bool
 }
@@ -178,12 +195,28 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	}
 	flyout.onHide = app.scheduleMemoryTrim
 	flyout.onCheckUpdate = app.triggerUpdateCheck
+	flyout.onApplyUpdate = app.triggerApplyUpdate
+	flyout.onThemeChanged = func() {
+		if app.widget != nil {
+			app.widget.RefreshTheme()
+		}
+	}
 	app.flyout = flyout
 
 	widget, err := newTaskbarWidget(hInstance, mgr, cfg, app.flyout.Toggle, app.showContextMenu)
 	if err == nil {
+		widget.onToggleFlyOnMon = app.flyout.ToggleOnMonitor
 		app.widget = widget
 	}
+
+	SetToastActionHandler(func(action, deviceID string) {
+		app.alertMu.Lock()
+		app.toastActionQ = append(app.toastActionQ, toastActionMsg{action: action, deviceID: deviceID})
+		app.alertMu.Unlock()
+		if app.hwnd != 0 {
+			procPostMessageW.Call(app.hwnd, wmAppToastAction, 0, 0)
+		}
+	})
 
 	app.addTrayIcon()
 	defer app.removeTrayIcon()
@@ -193,13 +226,15 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			procPostMessageW.Call(app.hwnd, wmAppRefreshUI, 0, 0)
 		},
 		func(d battery.DeviceBattery, tier battery.AlertTier) {
-			ev := battery.LowAlertEvent{Device: d, Tier: tier}
-			app.pendingLowAlert = &ev
+			app.alertMu.Lock()
+			app.lowAlertQueue = append(app.lowAlertQueue, battery.LowAlertEvent{Device: d, Tier: tier})
+			app.alertMu.Unlock()
 			procPostMessageW.Call(app.hwnd, wmAppLowAlert, 0, 0)
 		},
 		func(d battery.DeviceBattery) {
-			cp := d
-			app.pendingFullAlert = &cp
+			app.alertMu.Lock()
+			app.fullAlertQueue = append(app.fullAlertQueue, d)
+			app.alertMu.Unlock()
 			procPostMessageW.Call(app.hwnd, wmAppFullAlert, 0, 0)
 		},
 	)
@@ -226,6 +261,7 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 }
 
 func (a *App) Quit() {
+	releaseAllRetainedToasts()
 	a.removeTrayIcon()
 	procPostQuitMessage.Call(0)
 }
@@ -356,6 +392,37 @@ func (a *App) triggerUpdateCheck() {
 	}()
 }
 
+func (a *App) triggerApplyUpdate() {
+	rel := a.pendingUpdateRel
+	if rel == nil || !rel.CanApplyInApp() {
+		return
+	}
+	a.postUpdateProgress("downloading", 0, false)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		err := updater.StageAndLaunchUpdate(ctx, rel, func(pct int) {
+			a.postUpdateProgress("downloading", pct, false)
+		})
+		if err != nil {
+			a.postUpdateProgress("error", 0, false)
+			return
+		}
+		a.postUpdateProgress("installing", 100, true)
+	}()
+}
+
+func (a *App) postUpdateProgress(phase string, pct int, quit bool) {
+	a.alertMu.Lock()
+	a.updPhase = phase
+	a.updPct = pct
+	a.updShouldQuit = quit
+	a.alertMu.Unlock()
+	if a.hwnd != 0 {
+		procPostMessageW.Call(a.hwnd, wmAppUpdateProgress, 0, 0)
+	}
+}
+
 // SendQuitToRunningInstance signals an existing Vylt instance to close cleanly (for `--quit`).
 func SendQuitToRunningInstance() bool {
 	cls, _ := syscall.UTF16PtrFromString("VyltTrayOwner")
@@ -368,6 +435,110 @@ func SendQuitToRunningInstance() bool {
 }
 
 func (a *App) showLowBatteryNotification(ev battery.LowAlertEvent) {
+	if a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode() {
+		a.deferLowAlert(ev)
+		return
+	}
+	a.deliverLowBatteryNotification(ev)
+}
+
+func (a *App) deferLowAlert(ev battery.LowAlertEvent) {
+	a.alertMu.Lock()
+	replaced := false
+	for i := range a.deferredLow {
+		if a.deferredLow[i].Device.ID == ev.Device.ID {
+			a.deferredLow[i] = ev
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.deferredLow = append(a.deferredLow, ev)
+	}
+	a.alertMu.Unlock()
+	procSetTimer.Call(a.hwnd, timerDeferredAlerts, 5000, 0)
+}
+
+func (a *App) deferFullAlert(dev battery.DeviceBattery) {
+	a.alertMu.Lock()
+	replaced := false
+	for i := range a.deferredFull {
+		if a.deferredFull[i].ID == dev.ID {
+			a.deferredFull[i] = dev
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.deferredFull = append(a.deferredFull, dev)
+	}
+	a.alertMu.Unlock()
+	procSetTimer.Call(a.hwnd, timerDeferredAlerts, 5000, 0)
+}
+
+func (a *App) flushDeferredAlerts() {
+	if a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode() {
+		return
+	}
+	a.alertMu.Lock()
+	lows := a.deferredLow
+	fulls := a.deferredFull
+	a.deferredLow = nil
+	a.deferredFull = nil
+	a.alertMu.Unlock()
+
+	procKillTimer.Call(a.hwnd, timerDeferredAlerts)
+
+	// Re-check live snapshot so we don't show stale low-battery alerts if the device was already plugged in
+	devices, _ := a.mgr.Snapshot()
+	byID := make(map[string]battery.DeviceBattery, len(devices))
+	for _, d := range devices {
+		byID[d.ID] = d
+	}
+
+	for _, ev := range lows {
+		if live, ok := byID[ev.Device.ID]; ok {
+			if live.State == battery.StateCharging || live.State == battery.StateFull {
+				continue
+			}
+			if live.Level >= 0 {
+				ev.Device = live
+			}
+		}
+		if a.cfg.IsAlertMuted(ev.Device.ID) || a.mgr.IsDeviceSnoozed(ev.Device.ID) {
+			continue
+		}
+		a.deliverLowBatteryNotification(ev)
+	}
+	for _, dev := range fulls {
+		a.deliverFullChargeNotification(dev)
+	}
+}
+
+func (a *App) deliverLowBatteryNotification(ev battery.LowAlertEvent) {
+	tr := i18n.T()
+	title := tr.NotifLowTitle
+	body := fmt.Sprintf(tr.NotifLowBody, ev.Device.Name, ev.Device.Level)
+	infoFlags := uint32(niifWarning)
+	switch ev.Tier {
+	case battery.TierCritical:
+		title = tr.NotifCritTitle
+		body = fmt.Sprintf(tr.NotifCritBody, ev.Device.Name, ev.Device.Level)
+	case battery.TierEmergency:
+		infoFlags = niifError
+		title = tr.NotifEmergTitle
+		body = fmt.Sprintf(tr.NotifEmergBody, ev.Device.Name, ev.Device.Level)
+	}
+
+	buttons := []toastButton{
+		{Label: tr.ToastSnooze1h, Arguments: "snooze:" + ev.Device.ID},
+		{Label: tr.ToastMute, Arguments: "mute:" + ev.Device.ID},
+	}
+	if showNativeWin11Toast("low_"+ev.Device.ID, title, body, buttons) {
+		return
+	}
+
+	// Fallback to classic tray balloon if WinRT Toast is unavailable
 	if !a.trayAdded {
 		return
 	}
@@ -376,20 +547,8 @@ func (a *App) showLowBatteryNotification(ev battery.LowAlertEvent) {
 	nid.Hwnd = a.hwnd
 	nid.UID = 1
 	nid.UFlags = nifInfo | nifGUID
-	nid.DwInfoFlags = niifWarning
+	nid.DwInfoFlags = infoFlags
 	nid.GuidItem = vyltTrayGUID
-	tr := i18n.T()
-	title := tr.NotifLowTitle
-	body := fmt.Sprintf(tr.NotifLowBody, ev.Device.Name, ev.Device.Level)
-	switch ev.Tier {
-	case battery.TierCritical:
-		title = tr.NotifCritTitle
-		body = fmt.Sprintf(tr.NotifCritBody, ev.Device.Name, ev.Device.Level)
-	case battery.TierEmergency:
-		nid.DwInfoFlags = niifError
-		title = tr.NotifEmergTitle
-		body = fmt.Sprintf(tr.NotifEmergBody, ev.Device.Name, ev.Device.Level)
-	}
 	copyUTF16(nid.SzInfoTitle[:], title)
 	copyUTF16(nid.SzInfo[:], body)
 	ret, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
@@ -400,6 +559,21 @@ func (a *App) showLowBatteryNotification(ev battery.LowAlertEvent) {
 }
 
 func (a *App) showFullChargeNotification(dev battery.DeviceBattery) {
+	if a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode() {
+		a.deferFullAlert(dev)
+		return
+	}
+	a.deliverFullChargeNotification(dev)
+}
+
+func (a *App) deliverFullChargeNotification(dev battery.DeviceBattery) {
+	tr := i18n.T()
+	title := tr.NotifFullTitle
+	body := fmt.Sprintf(tr.NotifFullBody, dev.Name)
+	if showNativeWin11Toast("full_"+dev.ID, title, body, nil) {
+		return
+	}
+
 	if !a.trayAdded {
 		return
 	}
@@ -410,13 +584,39 @@ func (a *App) showFullChargeNotification(dev battery.DeviceBattery) {
 	nid.UFlags = nifInfo | nifGUID
 	nid.DwInfoFlags = niifInfo
 	nid.GuidItem = vyltTrayGUID
-	tr := i18n.T()
-	copyUTF16(nid.SzInfoTitle[:], tr.NotifFullTitle)
-	copyUTF16(nid.SzInfo[:], fmt.Sprintf(tr.NotifFullBody, dev.Name))
+	copyUTF16(nid.SzInfoTitle[:], title)
+	copyUTF16(nid.SzInfo[:], body)
 	ret, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 	if ret == 0 {
 		nid.UFlags = nifInfo
 		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
+}
+
+func (a *App) handleToastActions() {
+	a.alertMu.Lock()
+	acts := a.toastActionQ
+	a.toastActionQ = nil
+	a.alertMu.Unlock()
+
+	for _, act := range acts {
+		switch act.action {
+		case "snooze":
+			if act.deviceID != "" {
+				a.mgr.SnoozeDevice(act.deviceID, time.Hour)
+			}
+		case "mute":
+			if act.deviceID != "" {
+				_ = a.cfg.SetAlertOverride(act.deviceID, -1)
+				if a.flyout != nil {
+					a.flyout.RefreshUI()
+				}
+			}
+		case "open":
+			if a.flyout != nil {
+				a.flyout.Show()
+			}
+		}
 	}
 }
 
@@ -578,21 +778,43 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		a.updateTrayFromSnapshot()
 		return 0
 	case wmAppLowAlert:
-		if a.pendingLowAlert != nil {
-			a.showLowBatteryNotification(*a.pendingLowAlert)
-			a.pendingLowAlert = nil
+		a.alertMu.Lock()
+		q := a.lowAlertQueue
+		a.lowAlertQueue = nil
+		a.alertMu.Unlock()
+		for _, ev := range q {
+			a.showLowBatteryNotification(ev)
 		}
 		return 0
 	case wmAppFullAlert:
-		if a.pendingFullAlert != nil {
-			a.showFullChargeNotification(*a.pendingFullAlert)
-			a.pendingFullAlert = nil
+		a.alertMu.Lock()
+		q := a.fullAlertQueue
+		a.fullAlertQueue = nil
+		a.alertMu.Unlock()
+		for _, dev := range q {
+			a.showFullChargeNotification(dev)
 		}
 		return 0
 	case wmAppUpdateStatus:
 		if a.flyout != nil {
 			a.flyout.SetUpdateState(false, a.updateChecked, a.pendingUpdateRel)
 		}
+		return 0
+	case wmAppUpdateProgress:
+		a.alertMu.Lock()
+		phase := a.updPhase
+		pct := a.updPct
+		quit := a.updShouldQuit
+		a.alertMu.Unlock()
+		if a.flyout != nil {
+			a.flyout.SetUpdateProgress(phase, pct)
+		}
+		if quit {
+			a.Quit()
+		}
+		return 0
+	case wmAppToastAction:
+		a.handleToastActions()
 		return 0
 	case wmSettingChange, wmDwmColorChanged:
 		// Windows Light/Dark theme or Accent Color switch broadcast
@@ -633,12 +855,15 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if a.cfg.Get().AutoCheckUpdates {
 				a.triggerUpdateCheck()
 			}
+		case timerDeferredAlerts:
+			a.flushDeferredAlerts()
 		}
 		return 0
 	case wmClose:
 		a.Quit()
 		return 0
 	case wmDestroy:
+		releaseAllRetainedToasts()
 		a.removeTrayIcon()
 		procPostQuitMessage.Call(0)
 		return 0

@@ -20,10 +20,12 @@ var CurrentVersion = "1.2.0"
 const LatestReleaseAPI = "https://api.github.com/repos/SchiavonNathan/vylt/releases/latest"
 
 type ReleaseInfo struct {
-	TagName     string
-	HTMLURL     string
-	ExeURL      string
-	ChecksumURL string
+	TagName        string
+	HTMLURL        string
+	ExeURL         string
+	ChecksumURL    string
+	MSIURL         string
+	MSIChecksumURL string
 }
 
 type ghReleasePayload struct {
@@ -78,6 +80,10 @@ func CheckLatestFromURL(ctx context.Context, apiURL, currentVer string) (*Releas
 			info.ExeURL = a.BrowserDownloadURL
 		case "vylt.exe.sha256":
 			info.ChecksumURL = a.BrowserDownloadURL
+		case "vylt-setup.msi":
+			info.MSIURL = a.BrowserDownloadURL
+		case "vylt-setup.msi.sha256":
+			info.MSIChecksumURL = a.BrowserDownloadURL
 		}
 	}
 
@@ -128,4 +134,92 @@ func VerifySHA256(data []byte, checksumContent string) error {
 		return fmt.Errorf("sha256 mismatch: expected %s, got %s", expected, actual)
 	}
 	return nil
+}
+
+const maxDownloadBytes = 64 * 1024 * 1024 // 64 MB safety cap
+
+// DownloadVerified downloads assetURL with progress reporting and verifies SHA-256 against checksumURL when provided.
+func DownloadVerified(ctx context.Context, assetURL, checksumURL string, onProgress func(pct int)) ([]byte, error) {
+	if assetURL == "" {
+		return nil, errors.New("empty asset url")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Vylt/"+CurrentVersion)
+
+	client := &http.Client{Timeout: 3 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download status %d", resp.StatusCode)
+	}
+
+	total := resp.ContentLength
+	var data []byte
+	if total > 0 && total <= maxDownloadBytes {
+		data = make([]byte, 0, total)
+	}
+
+	buf := make([]byte, 32*1024)
+	lastPct := -1
+	var readTotal int64
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			readTotal += int64(n)
+			if readTotal > maxDownloadBytes {
+				return nil, errors.New("download exceeds maximum size limit")
+			}
+			data = append(data, buf[:n]...)
+			if onProgress != nil && total > 0 {
+				pct := int((readTotal * 100) / total)
+				if pct > 100 {
+					pct = 100
+				}
+				if pct != lastPct {
+					lastPct = pct
+					onProgress(pct)
+				}
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	if onProgress != nil && lastPct < 100 {
+		onProgress(100)
+	}
+
+	if checksumURL != "" {
+		creq, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		creq.Header.Set("User-Agent", "Vylt/"+CurrentVersion)
+		cresp, err := client.Do(creq)
+		if err != nil {
+			return nil, fmt.Errorf("checksum download failed: %w", err)
+		}
+		defer cresp.Body.Close()
+		if cresp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("checksum status %d", cresp.StatusCode)
+		}
+		cbytes, err := io.ReadAll(io.LimitReader(cresp.Body, 4096))
+		if err != nil {
+			return nil, err
+		}
+		if err := VerifySHA256(data, string(cbytes)); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
 }

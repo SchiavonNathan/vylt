@@ -55,11 +55,22 @@ func saveStateFile(dir string, sf *StateFile) {
 }
 
 type sampleResult struct {
-	LastKnown     int
-	EstMinutes    int
-	LastChargedAt time.Time
-	LastActiveAt  time.Time
-	Dirty         bool
+	LastKnown      int
+	EstMinutes     int
+	DrainPctPerHr  float64
+	DischargeTrace []Sample
+	LastChargedAt  time.Time
+	LastActiveAt   time.Time
+	Dirty          bool
+}
+
+func cloneSamples(in []Sample) []Sample {
+	if len(in) == 0 {
+		return nil
+	}
+	cp := make([]Sample, len(in))
+	copy(cp, in)
+	return cp
 }
 
 // recordSample updates persistent battery cache, last charge timestamp, active timestamp, and EWMA discharge ETA.
@@ -72,11 +83,13 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 
 	if level < 0 {
 		return sampleResult{
-			LastKnown:     rec.LastKnown,
-			EstMinutes:    estimateRemainingMinutes(rec.LastKnown, rec.DrainPctPerHr),
-			LastChargedAt: rec.LastChargedAt,
-			LastActiveAt:  rec.LastActiveAt,
-			Dirty:         false,
+			LastKnown:      rec.LastKnown,
+			EstMinutes:     estimateRemainingMinutes(rec.LastKnown, rec.DrainPctPerHr),
+			DrainPctPerHr:  rec.DrainPctPerHr,
+			DischargeTrace: cloneSamples(rec.DischargeTrace),
+			LastChargedAt:  rec.LastChargedAt,
+			LastActiveAt:   rec.LastActiveAt,
+			Dirty:          false,
 		}
 	}
 
@@ -104,11 +117,13 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 			dirty = true
 		}
 		return sampleResult{
-			LastKnown:     rec.LastKnown,
-			EstMinutes:    -1,
-			LastChargedAt: rec.LastChargedAt,
-			LastActiveAt:  rec.LastActiveAt,
-			Dirty:         dirty,
+			LastKnown:      rec.LastKnown,
+			EstMinutes:     -1,
+			DrainPctPerHr:  rec.DrainPctPerHr,
+			DischargeTrace: nil,
+			LastChargedAt:  rec.LastChargedAt,
+			LastActiveAt:   rec.LastActiveAt,
+			Dirty:          dirty,
 		}
 	}
 
@@ -120,11 +135,13 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 
 	if state != StateDischarging {
 		return sampleResult{
-			LastKnown:     rec.LastKnown,
-			EstMinutes:    estimateRemainingMinutes(level, rec.DrainPctPerHr),
-			LastChargedAt: rec.LastChargedAt,
-			LastActiveAt:  rec.LastActiveAt,
-			Dirty:         dirty,
+			LastKnown:      rec.LastKnown,
+			EstMinutes:     estimateRemainingMinutes(level, rec.DrainPctPerHr),
+			DrainPctPerHr:  rec.DrainPctPerHr,
+			DischargeTrace: cloneSamples(rec.DischargeTrace),
+			LastChargedAt:  rec.LastChargedAt,
+			LastActiveAt:   rec.LastActiveAt,
+			Dirty:          dirty,
 		}
 	}
 
@@ -160,11 +177,13 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 	}
 
 	return sampleResult{
-		LastKnown:     rec.LastKnown,
-		EstMinutes:    estimateRemainingMinutes(level, rec.DrainPctPerHr),
-		LastChargedAt: rec.LastChargedAt,
-		LastActiveAt:  rec.LastActiveAt,
-		Dirty:         dirty,
+		LastKnown:      rec.LastKnown,
+		EstMinutes:     estimateRemainingMinutes(level, rec.DrainPctPerHr),
+		DrainPctPerHr:  rec.DrainPctPerHr,
+		DischargeTrace: cloneSamples(rec.DischargeTrace),
+		LastChargedAt:  rec.LastChargedAt,
+		LastActiveAt:   rec.LastActiveAt,
+		Dirty:          dirty,
 	}
 }
 

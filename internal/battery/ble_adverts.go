@@ -226,7 +226,7 @@ func scanBLEAdvertDevices(now time.Time) []DeviceBattery {
 			ID:           "bleadv:" + adv.ID,
 			Name:         name,
 			Vendor:       adv.Vendor,
-			Type:         TypeHeadset,
+			Type:         TypeEarbuds,
 			Connection:   "Bluetooth LE",
 			Protocol:     adv.Protocol,
 			Level:        minLvl,

@@ -14,12 +14,76 @@ import (
 	"vylt/internal/installer"
 )
 
-const settingsLogicalHeight = 626
+const settingsLogicalHeight = 708
 
 var (
 	pollSteps    = []int{5, 10, 15, 30, 60}
 	offlineSteps = []int{0, 5, 15, 30, 60}
 )
+
+func nextThemePref(cur string) string {
+	switch strings.ToLower(strings.TrimSpace(cur)) {
+	case "dark":
+		return "light"
+	case "light":
+		return "auto"
+	default:
+		return "dark"
+	}
+}
+
+func themeDisplay(pref string) string {
+	tr := i18n.T()
+	switch strings.ToLower(strings.TrimSpace(pref)) {
+	case "dark":
+		return tr.ThemeDark
+	case "light":
+		return tr.ThemeLight
+	default:
+		return tr.ThemeAuto
+	}
+}
+
+func nextMonitorPref(cur string, count int) string {
+	cur = strings.ToLower(strings.TrimSpace(cur))
+	if count <= 1 {
+		if cur == "all" {
+			return "primary"
+		}
+		return "all"
+	}
+	// Cycle: primary -> all -> monitor:2 -> ... -> monitor:N -> primary
+	if cur == "" || cur == "primary" {
+		return "all"
+	}
+	if cur == "all" {
+		return "monitor:2"
+	}
+	var idx int
+	if _, err := fmt.Sscanf(cur, "monitor:%d", &idx); err == nil {
+		if idx < count {
+			return fmt.Sprintf("monitor:%d", idx+1)
+		}
+	}
+	return "primary"
+}
+
+func monitorDisplay(pref string) string {
+	tr := i18n.T()
+	p := strings.ToLower(strings.TrimSpace(pref))
+	switch p {
+	case "", "primary":
+		return tr.MonitorPrimary
+	case "all":
+		return tr.MonitorAll
+	default:
+		var idx int
+		if _, err := fmt.Sscanf(p, "monitor:%d", &idx); err == nil && idx >= 1 {
+			return fmt.Sprintf(tr.MonitorNumFmt, idx)
+		}
+		return tr.MonitorPrimary
+	}
+}
 
 func nextInSteps(cur int, steps []int, delta int) int {
 	idx := 0
@@ -72,101 +136,95 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 	padX := 16 * s
 
-	// === COMPACT HEADER (42px): <- Settings ===
+	// === GROUPED SETTINGS ROWS (scrollable when viewport is constrained) ===
 	headerH := flyoutHeaderH * s
-	backR := rectF{X: padX - 6*s, Y: (headerH - 28*s) / 2, W: 164 * s, H: 28 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back", R: backR})
+	footerH := flyoutFooterH * s
+	footY := h - footerH
+	rowH := 29 * s
+	secH := 21 * s
+	curY := headerH + 6*s - f.scrollY
 
-	arrowCol := pal.muted
-	if f.hoverID == "cfg:back" {
-		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 5*s, pal.hoverBg)
-		arrowCol = pal.fg
+	inViewport := func(y, rh float32) bool {
+		return y+rh >= headerH && y <= footY
 	}
-	if !c.DrawFluentGlyph(glyphBack, padX-2*s, backR.Y, 16*s, backR.H, 12.5*s, arrowCol) {
-		ax := padX + 3*s
-		ay := headerH / 2
-		c.DrawLine(ax+4*s, ay-4*s, ax, ay, 1.4*s, arrowCol)
-		c.DrawLine(ax, ay, ax+4*s, ay+4*s, 1.4*s, arrowCol)
-	}
-
-	c.DrawTextAlpha("Segoe UI", tr.SettingsTitle, padX+20*s, 0, 160*s, headerH, 13*s, fwSemibold, pal.fg, dtLeft)
-	c.FillRect(0, headerH-1, w, 1, pal.hairline)
-
-	// === GROUPED SETTINGS ROWS ===
-	rowH := 30 * s
-	secH := 22 * s
-	curY := headerH + 6*s
 
 	drawSectionHeader := func(title string) {
-		c.DrawTextAlpha("Segoe UI", title, padX, curY+2*s, w-padX*2, secH-2*s, 11*s, fwSemibold, pal.muted, dtLeft)
+		if inViewport(curY, secH) {
+			c.DrawUIText(title, padX, curY+2*s, w-padX*2, secH-2*s, 11*s, fwSemibold, pal.muted, dtLeft)
+		}
 		curY += secH
 	}
 
 	drawToggleRow := func(id, label string, on bool) {
-		r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
-		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
-		if f.hoverID == id {
-			c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 5*s, pal.hoverBg)
-		}
-		c.DrawTextAlpha("Segoe UI", label, padX, curY, w-padX*2-46*s, rowH, 12.5*s, fwRegular, pal.fg, dtLeft)
-		f.drawWin11Switch(c, w-padX-34*s, curY+(rowH-18*s)/2, 34*s, 18*s, on, f.hoverID == id, pal)
-		curY += rowH
-	}
-
-	drawStepperRow := func(decID, incID, label, valTxt string, dimmed bool) {
-		labelCol := pal.fg
-		valCol := pal.fg
-		if dimmed {
-			labelCol = pal.muted
-			valCol = pal.muted
-		}
-		c.DrawTextAlpha("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.5*s, fwRegular, labelCol, dtLeft)
-
-		btnW := 22 * s
-		valW := 42 * s
-		incR := rectF{X: w - padX - btnW, Y: curY + (rowH-22*s)/2, W: btnW, H: 22 * s}
-		valX := incR.X - valW
-		decR := rectF{X: valX - btnW, Y: incR.Y, W: btnW, H: 22 * s}
-
-		f.hitAreas = append(f.hitAreas,
-			hitArea{ID: decID, R: decR},
-			hitArea{ID: incID, R: incR},
-		)
-
-		decBg := pal.subtleBtnBg
-		if f.hoverID == decID {
-			decBg = pal.hoverBg
-		}
-		incBg := pal.subtleBtnBg
-		if f.hoverID == incID {
-			incBg = pal.hoverBg
-		}
-
-		c.FillRoundedRect(decR.X, decR.Y, decR.W, decR.H, 4*s, decBg)
-		c.DrawTextAlpha("Segoe UI", "−", decR.X, decR.Y-0.5*s, decR.W, decR.H, 12.5*s, fwSemibold, pal.fg, dtCenter)
-
-		c.DrawTextAlpha("Segoe UI", valTxt, valX, curY, valW, rowH, 12*s, fwSemibold, valCol, dtCenter)
-
-		c.FillRoundedRect(incR.X, incR.Y, incR.W, incR.H, 4*s, incBg)
-		c.DrawTextAlpha("Segoe UI", "+", incR.X, incR.Y-0.5*s, incR.W, incR.H, 12.5*s, fwSemibold, pal.fg, dtCenter)
-
-		curY += rowH
-	}
-
-	drawActionRow := func(id, label, actionTxt string, enabled bool) {
-		if enabled {
+		if inViewport(curY, rowH) {
 			r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
 			f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
 			if f.hoverID == id {
 				c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 5*s, pal.hoverBg)
 			}
+			c.DrawUIText(label, padX, curY, w-padX*2-46*s, rowH, 12.2*s, fwRegular, pal.fg, dtLeft)
+			f.drawWin11Switch(c, w-padX-34*s, curY+(rowH-18*s)/2, 34*s, 18*s, on, f.hoverID == id, pal)
 		}
-		c.DrawTextAlpha("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.5*s, fwRegular, pal.fg, dtLeft)
-		actCol := pal.faint
-		if enabled {
-			actCol = pal.accent
+		curY += rowH
+	}
+
+	drawStepperRow := func(decID, incID, label, valTxt string, dimmed bool) {
+		if inViewport(curY, rowH) {
+			labelCol := pal.fg
+			valCol := pal.fg
+			if dimmed {
+				labelCol = pal.muted
+				valCol = pal.muted
+			}
+			c.DrawUIText(label, padX, curY, w-padX*2-96*s, rowH, 12.2*s, fwRegular, labelCol, dtLeft)
+
+			btnW := 22 * s
+			valW := 42 * s
+			incR := rectF{X: w - padX - btnW, Y: curY + (rowH-22*s)/2, W: btnW, H: 22 * s}
+			valX := incR.X - valW
+			decR := rectF{X: valX - btnW, Y: incR.Y, W: btnW, H: 22 * s}
+
+			f.hitAreas = append(f.hitAreas,
+				hitArea{ID: decID, R: decR},
+				hitArea{ID: incID, R: incR},
+			)
+
+			decBg := pal.subtleBtnBg
+			if f.hoverID == decID {
+				decBg = pal.hoverBg
+			}
+			incBg := pal.subtleBtnBg
+			if f.hoverID == incID {
+				incBg = pal.hoverBg
+			}
+
+			c.FillRoundedRect(decR.X, decR.Y, decR.W, decR.H, 4*s, decBg)
+			c.DrawUIText("−", decR.X, decR.Y-0.5*s, decR.W, decR.H, 12.5*s, fwSemibold, pal.fg, dtCenter)
+
+			c.DrawUIText(valTxt, valX, curY, valW, rowH, 12*s, fwSemibold, valCol, dtCenter)
+
+			c.FillRoundedRect(incR.X, incR.Y, incR.W, incR.H, 4*s, incBg)
+			c.DrawUIText("+", incR.X, incR.Y-0.5*s, incR.W, incR.H, 12.5*s, fwSemibold, pal.fg, dtCenter)
 		}
-		c.DrawTextAlpha("Segoe UI", actionTxt, w-padX-96*s, curY, 96*s, rowH, 12*s, fwSemibold, actCol, dtRight)
+		curY += rowH
+	}
+
+	drawActionRow := func(id, label, actionTxt string, enabled bool) {
+		if inViewport(curY, rowH) {
+			if enabled {
+				r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
+				f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
+				if f.hoverID == id {
+					c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 5*s, pal.hoverBg)
+				}
+			}
+			c.DrawUIText(label, padX, curY, w-padX*2-104*s, rowH, 12.2*s, fwRegular, pal.fg, dtLeft)
+			actCol := pal.faint
+			if enabled {
+				actCol = pal.accent
+			}
+			c.DrawUIText(actionTxt, w-padX-104*s, curY, 104*s, rowH, 12*s, fwSemibold, actCol, dtRight)
+		}
 		curY += rowH
 	}
 
@@ -174,10 +232,13 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	drawSectionHeader(tr.SecTaskbar)
 	drawToggleRow("cfg:bar", tr.TaskbarBar, cfg.TaskbarWidget)
 	drawToggleRow("cfg:compact", tr.UltraCompactMode, cfg.TaskbarCompact)
+	drawActionRow("cfg:monitor", tr.TaskbarMonitor, monitorDisplay(cfg.TaskbarMonitor), cfg.TaskbarWidget)
 	drawActionRow("cfg:resetbar", tr.BarPosition, tr.Reset, cfg.TaskbarWidgetX >= 0)
 
 	curY += 4 * s
-	c.FillRect(padX, curY, w-padX*2, 1, pal.hairline)
+	if inViewport(curY, 1) {
+		c.FillRect(padX, curY, w-padX*2, 1, pal.hairline)
+	}
 	curY += 5 * s
 
 	// Group 2: Notifications
@@ -185,9 +246,12 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	drawToggleRow("cfg:lowalert", tr.LowBattAlert, cfg.LowBatteryAlert)
 	drawStepperRow("cfg:lowdec", "cfg:lowinc", tr.AlertThreshold, fmt.Sprintf("%d%%", cfg.LowBatteryPercent), !cfg.LowBatteryAlert)
 	drawToggleRow("cfg:fullalert", tr.FullChargeAlert, cfg.FullChargeAlert)
+	drawToggleRow("cfg:gamemode", tr.GameModeSilence, cfg.GameModeSilence)
 
 	curY += 4 * s
-	c.FillRect(padX, curY, w-padX*2, 1, pal.hairline)
+	if inViewport(curY, 1) {
+		c.FillRect(padX, curY, w-padX*2, 1, pal.hairline)
+	}
 	curY += 5 * s
 
 	// Group 3: System
@@ -203,14 +267,32 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	drawToggleRow("cfg:autoupd", tr.AutoUpdates, cfg.AutoCheckUpdates)
 
 	updTxt := tr.CheckUpdates
-	if f.updateChecking {
+	updEnabled := true
+	switch f.updatePhase {
+	case "checking":
 		updTxt = tr.CheckingUpdates
-	} else if f.updateRelease != nil {
-		updTxt = fmt.Sprintf(tr.UpdateAvailFmt, f.updateRelease.TagName)
-	} else if f.updateChecked {
-		updTxt = tr.UpToDate
+		updEnabled = false
+	case "downloading":
+		updTxt = fmt.Sprintf(tr.UpdateDownloadFmt, f.updateProgress)
+		updEnabled = false
+	case "installing":
+		updTxt = tr.UpdateInstalling
+		updEnabled = false
+	case "error":
+		updTxt = tr.UpdateFailed
+		updEnabled = true
+	default:
+		if f.updateChecking {
+			updTxt = tr.CheckingUpdates
+			updEnabled = false
+		} else if f.updateRelease != nil {
+			updTxt = fmt.Sprintf(tr.UpdateAvailFmt, f.updateRelease.TagName)
+		} else if f.updateChecked {
+			updTxt = tr.UpToDate
+		}
 	}
-	drawActionRow("cfg:checkupd", tr.Updates, updTxt, !f.updateChecking)
+	drawActionRow("cfg:checkupd", tr.Updates, updTxt, updEnabled)
+	drawActionRow("cfg:theme", tr.ThemeLabel, themeDisplay(cfg.Theme), true)
 	drawActionRow("cfg:lang", tr.Language, i18n.LangDisplay(cfg.Language), true)
 
 	hiddenTxt := tr.None
@@ -231,9 +313,26 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	}
 	drawActionRow(installID, tr.Installation, installTxt, true)
 
+	// === COMPACT HEADER (42px, painted last to cleanly clip scrolled rows) ===
+	c.ClearRect(0, 0, w, headerH, pal.bg)
+	backR := rectF{X: padX - 6*s, Y: (headerH - 28*s) / 2, W: 164 * s, H: 28 * s}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back", R: backR})
+
+	arrowCol := pal.muted
+	if f.hoverID == "cfg:back" {
+		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 5*s, pal.hoverBg)
+		arrowCol = pal.fg
+	}
+	if !c.DrawFluentGlyph(glyphBack, padX-2*s, backR.Y, 16*s, backR.H, 12.5*s, arrowCol) {
+		ax := padX + 3*s
+		ay := headerH / 2
+		c.DrawLine(ax+4*s, ay-4*s, ax, ay, 1.4*s, arrowCol)
+		c.DrawLine(ax, ay, ax+4*s, ay+4*s, 1.4*s, arrowCol)
+	}
+	c.DrawUIText(tr.SettingsTitle, padX+20*s, 0, 160*s, headerH, 13*s, fwSemibold, pal.fg, dtLeft)
+	c.FillRect(0, headerH-1, w, 1, pal.hairline)
+
 	// === QUICK SETTINGS FOOTER (44px): Open JSON | Back ===
-	footerH := flyoutFooterH * s
-	footY := h - footerH
 	c.ClearRect(0, footY, w, footerH, pal.bg)
 	c.FillRect(0, footY, w, footerH, pal.footerBg)
 	c.FillRect(0, footY, w, 1, pal.hairline)
@@ -250,14 +349,14 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		c.FillRoundedRect(jsonR.X, jsonR.Y, jsonR.W, jsonR.H, 5*s, pal.hoverBg)
 		jsonCol = pal.fg
 	}
-	c.DrawTextAlpha("Segoe UI", tr.OpenJSON, padX, jsonR.Y, jsonR.W-12*s, jsonR.H, 12*s, fwRegular, jsonCol, dtLeft)
+	c.DrawUIText(tr.OpenJSON, padX, jsonR.Y, jsonR.W-12*s, jsonR.H, 12*s, fwRegular, jsonCol, dtLeft)
 
 	doneCol := pal.muted
 	if f.hoverID == "cfg:back" {
 		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 5*s, pal.hoverBg)
 		doneCol = pal.fg
 	}
-	c.DrawTextAlpha("Segoe UI", tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 12*s, fwSemibold, doneCol, dtRight)
+	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 12*s, fwSemibold, doneCol, dtRight)
 }
 
 // drawWin11Switch renders an authentic Windows 11 ToggleSwitch:
@@ -306,6 +405,15 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
+	case "cfg:monitor":
+		monCount := len(enumerateTaskbars())
+		next := nextMonitorPref(c.TaskbarMonitor, monCount)
+		_ = f.cfg.SetTaskbarMonitor(next)
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
 	case "cfg:resetbar":
 		_ = f.cfg.SetTaskbarWidgetX(-1)
 		if f.onWidgetRefresh != nil {
@@ -327,6 +435,10 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 	case "cfg:fullalert":
 		_ = f.cfg.SetFullChargeAlert(!c.FullChargeAlert)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:gamemode":
+		_ = f.cfg.SetGameModeSilence(!c.GameModeSilence)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:polldec":
@@ -363,12 +475,26 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:checkupd":
-		if f.updateRelease != nil && f.updateRelease.HTMLURL != "" {
-			openConfigFile(f.updateRelease.HTMLURL)
-			return true
+		if f.updateRelease != nil {
+			if f.updateRelease.CanApplyInApp() && f.onApplyUpdate != nil {
+				f.onApplyUpdate()
+				return true
+			}
+			if f.updateRelease.HTMLURL != "" {
+				openConfigFile(f.updateRelease.HTMLURL)
+				return true
+			}
 		}
 		if f.onCheckUpdate != nil {
 			f.onCheckUpdate()
+		}
+		return true
+	case "cfg:theme":
+		next := nextThemePref(c.Theme)
+		_ = f.cfg.SetTheme(next)
+		f.RefreshTheme()
+		if f.onThemeChanged != nil {
+			f.onThemeChanged()
 		}
 		return true
 	case "cfg:lang":

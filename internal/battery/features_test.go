@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vylt/internal/config"
 )
 
 func TestTieredLowBatteryAlertsWithHysteresis(t *testing.T) {
@@ -146,4 +148,38 @@ func TestFastPairAndAppleContinuityDecoders(t *testing.T) {
 	if !ok2 || model != "AirPods Pro (2nd Gen)" || al != 80 || ar != 90 || ac != 100 || alC || arC || !acC {
 		t.Fatalf("unexpected Apple parse: ok=%v model=%q L=%d(%v) R=%d(%v) C=%d(%v)", ok2, model, al, alC, ar, arC, ac, acC)
 	}
+}
+
+func TestDualModeNormalizationAndMerging(t *testing.T) {
+	if a, b := NormalizeDualModeName("ATK F1 Ultimate 2.4G"), NormalizeDualModeName("ATK F1 Ultimate BT 5.3"); a != b {
+		t.Fatalf("expected matching normalized dual-mode names, got %q vs %q", a, b)
+	}
+
+	tmpCfg := config.Load()
+	_ = tmpCfg.UnlinkDevice("hid:mouse")
+	_ = tmpCfg.LinkDevice("bt:mouse", "hid:mouse")
+	defer func() { _ = tmpCfg.UnlinkDevice("hid:mouse") }()
+
+	raw := []DeviceBattery{
+		{ID: "hid:mouse", Name: "ATK F1 Ultimate", Type: TypeMouse, Connection: "2.4 GHz", Level: -1, LastKnown: 55, State: StateSleeping},
+		{ID: "bt:mouse", Name: "ATK F1 BT", Type: TypeMouse, Connection: "Bluetooth", Level: 60, LastKnown: 60, State: StateCharging},
+	}
+	merged := MergeDualModeDevices(raw, tmpCfg)
+	if len(merged) != 1 {
+		t.Fatalf("expected 1 merged device, got %d", len(merged))
+	}
+	got := merged[0]
+	if got.ID != "hid:mouse" || got.Name != "ATK F1 Ultimate" || got.Level != 60 || got.State != StateCharging {
+		t.Fatalf("unexpected merged device: %+v", got)
+	}
+	if len(got.LinkedIDs) != 1 || got.LinkedIDs[0] != "bt:mouse" {
+		t.Fatalf("expected LinkedIDs=[bt:mouse], got %v", got.LinkedIDs)
+	}
+}
+
+func TestBLEAdvertWatcherLifecycle(t *testing.T) {
+	w := NewBLEAdvertWatcher(func() {})
+	w.Start()
+	time.Sleep(150 * time.Millisecond)
+	w.Stop()
 }

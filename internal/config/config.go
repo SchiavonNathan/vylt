@@ -9,18 +9,23 @@ import (
 
 type Config struct {
 	Language           string            `json:"language"` // "auto", "pt", "en"
+	Theme              string            `json:"theme"`    // "auto", "dark", "light"
 	PollIntervalSec    int               `json:"poll_interval_sec"`
 	LowBatteryAlert    bool              `json:"low_battery_alert"`
 	LowBatteryPercent  int               `json:"low_battery_percent"`
 	FullChargeAlert    bool              `json:"full_charge_alert"`
+	GameModeSilence    bool              `json:"game_mode_silence"` // silence/defer alerts in fullscreen apps/games
 	AutoCheckUpdates   bool              `json:"auto_check_updates"`
 	ShowSystemBattery  bool              `json:"show_system_battery"`
 	TaskbarWidget      bool              `json:"taskbar_widget"`
 	TaskbarCompact     bool              `json:"taskbar_compact"`
+	TaskbarMonitor     string            `json:"taskbar_monitor"` // "primary", "all", or "monitor:<idx>"
 	TaskbarWidgetX     int               `json:"taskbar_widget_x"`      // -1 = auto (left of tray)
 	AutoHideOfflineMin int               `json:"auto_hide_offline_min"` // 0 = disabled, >0 = hide offline/sleeping after N min
 	DeviceOrder        []string          `json:"device_order,omitempty"`
 	CustomNames        map[string]string `json:"custom_names"`
+	CustomIcons        map[string]string `json:"custom_icons,omitempty"` // device ID -> DeviceType override
+	DeviceLinks        map[string]string `json:"device_links,omitempty"` // alias ID -> canonical primary ID
 	HiddenIDs          map[string]bool   `json:"hidden_ids"`
 	BarExcludedIDs     map[string]bool   `json:"bar_excluded_ids"`
 	AlertOverrides     map[string]int    `json:"alert_overrides,omitempty"` // -1 = disabled for device, >0 = custom %
@@ -36,17 +41,22 @@ type Store struct {
 func Default() Config {
 	return Config{
 		Language:           "auto",
+		Theme:              "auto",
 		PollIntervalSec:    15,
 		LowBatteryAlert:    true,
 		LowBatteryPercent:  20,
 		FullChargeAlert:    true,
+		GameModeSilence:    true,
 		AutoCheckUpdates:   true,
 		ShowSystemBattery:  true,
 		TaskbarWidget:      true,
 		TaskbarCompact:     false,
+		TaskbarMonitor:     "primary",
 		TaskbarWidgetX:     -1,
 		AutoHideOfflineMin: 15,
 		CustomNames:        map[string]string{},
+		CustomIcons:        map[string]string{},
+		DeviceLinks:        map[string]string{},
 		HiddenIDs:          map[string]bool{},
 		BarExcludedIDs:     map[string]bool{},
 		AlertOverrides:     map[string]int{},
@@ -77,8 +87,20 @@ func Load() *Store {
 			if loaded.LowBatteryPercent <= 0 || loaded.LowBatteryPercent > 50 {
 				loaded.LowBatteryPercent = 20
 			}
+			if loaded.Theme == "" {
+				loaded.Theme = "auto"
+			}
+			if loaded.TaskbarMonitor == "" {
+				loaded.TaskbarMonitor = "primary"
+			}
 			if loaded.CustomNames == nil {
 				loaded.CustomNames = map[string]string{}
+			}
+			if loaded.CustomIcons == nil {
+				loaded.CustomIcons = map[string]string{}
+			}
+			if loaded.DeviceLinks == nil {
+				loaded.DeviceLinks = map[string]string{}
 			}
 			if loaded.HiddenIDs == nil {
 				loaded.HiddenIDs = map[string]bool{}
@@ -296,6 +318,129 @@ func (s *Store) SetAlertOverride(id string, threshold int) error {
 	}
 	s.mu.Unlock()
 	return s.Save()
+}
+
+func (s *Store) SetTheme(theme string) error {
+	switch theme {
+	case "dark", "light", "auto":
+	default:
+		theme = "auto"
+	}
+	s.mu.Lock()
+	s.cfg.Theme = theme
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetTaskbarMonitor(mon string) error {
+	if mon == "" {
+		mon = "primary"
+	}
+	s.mu.Lock()
+	s.cfg.TaskbarMonitor = mon
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGameModeSilence(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.GameModeSilence = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) CustomIcon(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.CustomIcons[id]
+}
+
+func (s *Store) SetCustomIcon(id, iconType string) error {
+	s.mu.Lock()
+	if s.cfg.CustomIcons == nil {
+		s.cfg.CustomIcons = map[string]string{}
+	}
+	if iconType == "" {
+		delete(s.cfg.CustomIcons, id)
+	} else {
+		s.cfg.CustomIcons[id] = iconType
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// ResolveCanonicalID follows DeviceLinks to map a secondary transport ID (e.g., Bluetooth)
+// to its linked primary physical device ID (e.g., 2.4 GHz dongle).
+func (s *Store) ResolveCanonicalID(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cur := id
+	for i := 0; i < 8; i++ {
+		next, ok := s.cfg.DeviceLinks[cur]
+		if !ok || next == "" || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
+// LinkDevice binds aliasID to primaryID so both transports merge into one physical device.
+func (s *Store) LinkDevice(aliasID, primaryID string) error {
+	if aliasID == "" || primaryID == "" || aliasID == primaryID {
+		return nil
+	}
+	s.mu.Lock()
+	if s.cfg.DeviceLinks == nil {
+		s.cfg.DeviceLinks = map[string]string{}
+	}
+	// Resolve primaryID to root so we don't create chains or cycles
+	root := primaryID
+	for i := 0; i < 8; i++ {
+		next, ok := s.cfg.DeviceLinks[root]
+		if !ok || next == "" || next == root {
+			break
+		}
+		root = next
+	}
+	if root == aliasID {
+		s.mu.Unlock()
+		return nil
+	}
+	s.cfg.DeviceLinks[aliasID] = root
+	// Re-point any existing aliases that pointed to aliasID directly to root
+	for k, v := range s.cfg.DeviceLinks {
+		if v == aliasID {
+			s.cfg.DeviceLinks[k] = root
+		}
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// UnlinkDevice removes all dual-mode links associated with canonicalID.
+func (s *Store) UnlinkDevice(canonicalID string) error {
+	s.mu.Lock()
+	for k, v := range s.cfg.DeviceLinks {
+		if k == canonicalID || v == canonicalID {
+			delete(s.cfg.DeviceLinks, k)
+		}
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// LinkedAliases returns all secondary IDs currently linked to canonicalID.
+func (s *Store) LinkedAliases(canonicalID string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for k, v := range s.cfg.DeviceLinks {
+		if v == canonicalID {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func (s *Store) Save() error {

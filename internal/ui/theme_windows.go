@@ -4,8 +4,11 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"syscall"
 	"unsafe"
+
+	"vylt/internal/config"
 )
 
 var (
@@ -58,6 +61,34 @@ func isAppsLightTheme() bool {
 // isTaskbarLightTheme returns true if the Windows Taskbar / System UI is set to Light theme.
 func isTaskbarLightTheme() bool {
 	return readRegistryDWORD(personalizeKey, "SystemUsesLightTheme", 0) != 0
+}
+
+// resolveLightTheme resolves a user theme preference ("auto", "dark", "light") against the OS theme.
+func resolveLightTheme(pref string, sysLight bool) bool {
+	switch strings.ToLower(strings.TrimSpace(pref)) {
+	case "light":
+		return true
+	case "dark":
+		return false
+	default:
+		return sysLight
+	}
+}
+
+func isEffectiveAppsLightTheme(cfg *config.Store) bool {
+	pref := "auto"
+	if cfg != nil {
+		pref = cfg.Get().Theme
+	}
+	return resolveLightTheme(pref, isAppsLightTheme())
+}
+
+func isEffectiveTaskbarLightTheme(cfg *config.Store) bool {
+	pref := "auto"
+	if cfg != nil {
+		pref = cfg.Get().Theme
+	}
+	return resolveLightTheme(pref, isTaskbarLightTheme())
 }
 
 // readWindowsAccentColor reads the user's real Windows Accent Color from HKCU\Software\Microsoft\Windows\DWM\AccentColor.
@@ -121,6 +152,19 @@ type uiPalette struct {
 	light        bool
 	acrylic      bool
 	bg           rgba
+	cardBg       rgba
+	cardBorder   rgba
+	iconBoxBg    rgba
+	chipBg       rgba
+	chipFg       rgba
+	heroBg       rgba
+	heroBorder   rgba
+	heroFg       rgba
+	heroMuted    rgba
+	heroTrack    rgba
+	heroPillBg   rgba
+	heroPillFg   rgba
+	spark        rgba
 	footerBg     rgba
 	hoverBg      rgba
 	subtleBtnBg  rgba
@@ -141,80 +185,84 @@ type uiPalette struct {
 	dwmDark      int32
 }
 
-// flyoutPalette builds an authentic Windows 11 Fluent palette:
-// pure neutral grays (no blue-slate AI cast), user's real Windows Accent Color,
-// WinUI 3 semantic status colors, and translucent layers when Acrylic is active.
+// flyoutPalette builds the Nordic Bento palette (Warm Ceramic Light & Charcoal Dark)
+// with crisp surface elevation, high-contrast ink typography, and restrained semantic accents.
 func flyoutPalette(light bool, acrylic bool) uiPalette {
-	winAccent := readWindowsAccentColor()
-	accent, onAccent := tuneAccentForTheme(winAccent, light)
-
 	if light {
-		bg := rgb(243, 243, 243)
-		footerBg := rgb(235, 235, 235)
-		hoverBg := rgbaCol(0, 0, 0, 11)
-		subtleBtnBg := rgbaCol(0, 0, 0, 8)
-		hairline := rgbaCol(0, 0, 0, 18)
-		track := rgbaCol(0, 0, 0, 22)
-		if acrylic {
-			bg = rgbaCol(243, 243, 243, 24) // subtle light veil over live Windows 11 Acrylic
-			footerBg = rgbaCol(0, 0, 0, 12)
-		}
+		accent := rgb(2, 132, 199) // Nordic sky blue (#0284C7)
 		return uiPalette{
 			light:        true,
-			acrylic:      acrylic,
-			bg:           bg,
-			footerBg:     footerBg,
-			hoverBg:      hoverBg,
-			subtleBtnBg:  subtleBtnBg,
-			dangerBg:     rgbaCol(196, 43, 28, 22),
-			hairline:     hairline,
-			track:        track,
-			neutralBar:   rgbaCol(0, 0, 0, 148),
-			sleepBar:     rgbaCol(0, 0, 0, 62),
-			fg:           rgb(24, 24, 24),
-			muted:        rgb(96, 96, 96),
-			faint:        rgb(132, 132, 132),
+			acrylic:      false,
+			bg:           rgb(245, 244, 240), // #F5F4F0 warm ceramic
+			cardBg:       rgb(255, 255, 255), // #FFFFFF crisp tile
+			cardBorder:   rgb(231, 229, 223), // #E7E5DF
+			iconBoxBg:    rgb(243, 242, 238), // #F3F2EE
+			chipBg:       rgb(244, 244, 245), // #F4F4F5
+			chipFg:       rgb(63, 63, 70),    // #3F3F46
+			heroBg:       rgb(24, 24, 27),    // #18181B contrast hero
+			heroBorder:   rgb(39, 39, 42),    // #27272A
+			heroFg:       rgb(255, 255, 255),
+			heroMuted:    rgb(161, 161, 170), // #A1A1AA
+			heroTrack:    rgbaCol(255, 255, 255, 34),
+			heroPillBg:   rgbaCol(255, 255, 255, 28),
+			heroPillFg:   rgb(228, 228, 231),
+			spark:        rgb(52, 211, 153),  // #34D399 emerald
+			footerBg:     rgb(240, 238, 233),
+			hoverBg:      rgbaCol(24, 24, 27, 11),
+			subtleBtnBg:  rgb(236, 234, 228),
+			dangerBg:     rgbaCol(220, 38, 38, 20),
+			hairline:     rgb(229, 227, 220),
+			track:        rgb(236, 234, 228), // #ECEAE4
+			neutralBar:   rgb(24, 24, 27),
+			sleepBar:     rgb(161, 161, 170),
+			fg:           rgb(24, 24, 27),    // #18181B
+			muted:        rgb(113, 113, 122), // #71717A
+			faint:        rgb(148, 148, 156),
 			accent:       accent,
-			onAccent:     onAccent,
-			success:      rgb(15, 123, 15),   // WinUI 3 SystemFillColorSuccess
-			caution:      rgb(157, 93, 0),    // WinUI 3 SystemFillColorCaution
-			critical:     rgb(196, 43, 28),   // WinUI 3 SystemFillColorCritical
-			switchBorder: rgbaCol(0, 0, 0, 140),
+			onAccent:     rgb(255, 255, 255),
+			success:      rgb(16, 185, 129),  // #10B981
+			caution:      rgb(217, 119, 6),   // #D97706
+			critical:     rgb(220, 38, 38),   // #DC2626
+			switchBorder: rgbaCol(24, 24, 27, 125),
 			dwmDark:      0,
 		}
 	}
 
-	bg := rgb(32, 32, 32)
-	footerBg := rgb(24, 24, 24)
-	hoverBg := rgbaCol(255, 255, 255, 15)
-	subtleBtnBg := rgbaCol(255, 255, 255, 11)
-	hairline := rgbaCol(255, 255, 255, 18)
-	track := rgbaCol(255, 255, 255, 24)
-	if acrylic {
-		bg = rgbaCol(0, 0, 0, 0) // pure live Windows 11 dark Acrylic backdrop
-		footerBg = rgbaCol(0, 0, 0, 62)
-	}
+	accent := rgb(56, 189, 248) // #38BDF8
 	return uiPalette{
 		light:        false,
-		acrylic:      acrylic,
-		bg:           bg,
-		footerBg:     footerBg,
-		hoverBg:      hoverBg,
-		subtleBtnBg:  subtleBtnBg,
-		dangerBg:     rgbaCol(242, 108, 108, 30),
-		hairline:     hairline,
-		track:        track,
-		neutralBar:   rgbaCol(255, 255, 255, 186),
-		sleepBar:     rgbaCol(255, 255, 255, 72),
-		fg:           rgb(245, 245, 245),
-		muted:        rgb(166, 166, 166),
-		faint:        rgb(122, 122, 122),
+		acrylic:      false,
+		bg:           rgb(19, 20, 22),    // #131416 warm charcoal
+		cardBg:       rgb(27, 29, 33),    // #1B1D21 elevated tile
+		cardBorder:   rgb(40, 43, 50),    // #282B32
+		iconBoxBg:    rgb(36, 39, 45),    // #24272D
+		chipBg:       rgb(37, 40, 48),    // #252830
+		chipFg:       rgb(203, 213, 225), // #CBD5E1
+		heroBg:       rgb(33, 36, 43),    // #21242B
+		heroBorder:   rgbaCol(255, 255, 255, 24),
+		heroFg:       rgb(248, 250, 252),
+		heroMuted:    rgb(148, 163, 184), // #94A3B8
+		heroTrack:    rgbaCol(255, 255, 255, 32),
+		heroPillBg:   rgbaCol(255, 255, 255, 22),
+		heroPillFg:   rgb(226, 232, 240),
+		spark:        rgb(52, 211, 153),  // #34D399
+		footerBg:     rgb(16, 17, 20),
+		hoverBg:      rgbaCol(255, 255, 255, 14),
+		subtleBtnBg:  rgb(34, 37, 43),
+		dangerBg:     rgbaCol(248, 113, 113, 28),
+		hairline:     rgbaCol(255, 255, 255, 20),
+		track:        rgb(42, 45, 53),    // #2A2D35
+		neutralBar:   rgb(228, 228, 231),
+		sleepBar:     rgb(100, 116, 139),
+		fg:           rgb(244, 244, 245), // #F4F4F5
+		muted:        rgb(142, 147, 158), // #8E939E
+		faint:        rgb(100, 116, 139),
 		accent:       accent,
-		onAccent:     onAccent,
-		success:      rgb(108, 203, 95),  // WinUI 3 SystemFillColorSuccess (dark)
-		caution:      rgb(245, 194, 66),  // Refined warm amber (dark)
-		critical:     rgb(242, 108, 108), // Refined coral critical (dark)
-		switchBorder: rgbaCol(255, 255, 255, 145),
+		onAccent:     rgb(15, 23, 42),
+		success:      rgb(52, 211, 153),  // #34D399
+		caution:      rgb(245, 158, 11),  // #F59E0B
+		critical:     rgb(248, 113, 113), // #F87171
+		switchBorder: rgbaCol(255, 255, 255, 130),
 		dwmDark:      1,
 	}
 }

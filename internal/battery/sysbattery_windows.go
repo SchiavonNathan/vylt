@@ -76,7 +76,7 @@ func scanSystemBattery() []DeviceBattery {
 			ID:          "sys:battery",
 			Name:        "Notebook",
 			Vendor:      "Sistema",
-			Type:        TypeOther,
+			Type:        TypeLaptop,
 			Connection:  "Interna",
 			Level:       lvl,
 			LastKnown:   lvl,
