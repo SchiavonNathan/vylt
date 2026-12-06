@@ -41,7 +41,8 @@ const (
 	swpNoSize = 0x0001
 	swpNoMove = 0x0002
 
-	timerWidgetSync = 10
+	timerWidgetSync   = 10
+	timerTooltipDwell = 11
 
 	// SHQueryUserNotificationState values
 	qunsBusy                 = 2
@@ -173,9 +174,10 @@ type TaskbarWidget struct {
 	className        *uint16
 	mgr              *battery.Manager
 	cfg              *config.Store
-	onToggleFly      func()
-	onToggleFlyOnMon func(uintptr)
-	onMenu           func()
+	onToggleFly       func()
+	onToggleFlyOnMon  func(uintptr)
+	onOpenDeviceOnMon func(uintptr, string)
+	onMenu            func()
 	scale            float32
 	hovered          bool
 	tracking         bool
@@ -185,6 +187,15 @@ type TaskbarWidget struct {
 
 	// Additional layered windows for secondary monitors when TaskbarMonitor == "all"
 	peers []*widgetPeer
+
+	// Per-item floating Nordic Bento hover tooltip
+	tooltip        *TaskbarTooltip
+	hoverDevID     string
+	hoverAnchorX   int32
+	hoverAnchorY   int32
+	hoverMonH      uintptr
+	hoverScale     float32
+	hoverDwellArmd bool
 
 	// Drag state for sliding horizontally along the taskbar
 	dragging     bool
@@ -239,6 +250,9 @@ func newTaskbarWidget(hInstance uintptr, mgr *battery.Manager, cfg *config.Store
 	}
 	w.hwnd = hwnd
 	w.applyStyling()
+	if tip, err := newTaskbarTooltip(hInstance, cfg); err == nil {
+		w.tooltip = tip
+	}
 
 	// Sync position / fullscreen state every 600ms
 	procSetTimer.Call(w.hwnd, timerWidgetSync, 600, 0)
@@ -275,9 +289,104 @@ func (w *TaskbarWidget) applyStyling() {
 
 func (w *TaskbarWidget) RefreshTheme() {
 	w.applyStyling()
+	if w.tooltip != nil {
+		w.tooltip.RefreshTheme()
+	}
 	if w.enabled {
 		w.updateLayeredSurface()
 		w.updatePeerSurfaces()
+	}
+}
+
+// HideTooltip immediately dismisses any visible hover tooltip and cancels pending dwell timers.
+func (w *TaskbarWidget) HideTooltip() {
+	if w == nil {
+		return
+	}
+	w.hoverDevID = ""
+	if w.hoverDwellArmd {
+		w.hoverDwellArmd = false
+		if w.hwnd != 0 {
+			procKillTimer.Call(w.hwnd, timerTooltipDwell)
+		}
+	}
+	if w.tooltip != nil {
+		w.tooltip.Hide()
+	}
+}
+
+// hitTestDeviceItem returns the hovered device and its slot center X in client pixels.
+func (w *TaskbarWidget) hitTestDeviceItem(clickX float32, s float32) (battery.DeviceBattery, float32, bool) {
+	if w.isCompact() || w.mgr == nil {
+		return battery.DeviceBattery{}, 0, false
+	}
+	if s <= 0 {
+		s = 1.0
+	}
+	devices, _ := w.mgr.Snapshot()
+	items := w.taskbarDevicesToShow(devices)
+	if len(items) == 0 {
+		return battery.DeviceBattery{}, 0, false
+	}
+	padX := 6 * s
+	logoSz := 20 * s
+	curX := padX + logoSz + 10*s
+	if clickX < curX-4*s {
+		return battery.DeviceBattery{}, 0, false
+	}
+	itemW := 58 * s
+	gap := 8 * s
+	for _, dev := range items {
+		if clickX >= curX-4*s && clickX <= curX+itemW+4*s {
+			return dev, curX + itemW/2, true
+		}
+		curX += itemW + gap
+	}
+	return battery.DeviceBattery{}, 0, false
+}
+
+func (w *TaskbarWidget) updateHoverTooltip(clientX float32, winX, winY int32, monH uintptr, s float32) {
+	if w.tooltip == nil || w.dragging || (activeFlyout != nil && activeFlyout.IsVisible()) {
+		w.HideTooltip()
+		return
+	}
+	dev, centerRelX, ok := w.hitTestDeviceItem(clientX, s)
+	if !ok {
+		w.HideTooltip()
+		return
+	}
+	anchorX := winX + int32(centerRelX)
+	anchorY := winY
+	if dev.ID == w.hoverDevID {
+		return
+	}
+	w.hoverDevID = dev.ID
+	w.hoverAnchorX = anchorX
+	w.hoverAnchorY = anchorY
+	w.hoverMonH = monH
+	w.hoverScale = s
+
+	if w.tooltip.IsVisible() {
+		// Already showing a tooltip: switch immediately to the newly hovered device
+		w.tooltip.ShowForDevice(dev, anchorX, anchorY, monH, s)
+		return
+	}
+	w.hoverDwellArmd = true
+	procSetTimer.Call(w.hwnd, timerTooltipDwell, 320, 0)
+}
+
+func (w *TaskbarWidget) fireHoverTooltip() {
+	w.hoverDwellArmd = false
+	procKillTimer.Call(w.hwnd, timerTooltipDwell)
+	if w.tooltip == nil || w.hoverDevID == "" || w.dragging || (activeFlyout != nil && activeFlyout.IsVisible()) {
+		return
+	}
+	devices, _ := w.mgr.Snapshot()
+	for _, dev := range devices {
+		if dev.ID == w.hoverDevID {
+			w.tooltip.ShowForDevice(dev, w.hoverAnchorX, w.hoverAnchorY, w.hoverMonH, w.hoverScale)
+			return
+		}
 	}
 }
 
@@ -285,6 +394,7 @@ func (w *TaskbarWidget) SetEnabled(enabled bool) {
 	w.enabled = enabled
 	_ = w.cfg.SetTaskbarWidget(enabled)
 	if !enabled {
+		w.HideTooltip()
 		procShowWindow.Call(w.hwnd, swHide)
 		w.hidePeersFrom(0)
 		return
@@ -387,6 +497,37 @@ func (w *TaskbarWidget) taskbarDevicesToShow(devices []battery.DeviceBattery) []
 		}
 	}
 	return items
+}
+
+// hitTestDeviceAt maps a client-space X click inside the taskbar widget to the clicked device ID,
+// or "" if the click landed on the Vylt logo or in ultra-compact mode (which opens the Home view).
+func (w *TaskbarWidget) hitTestDeviceAt(clickX float32, s float32) string {
+	if w.isCompact() || w.mgr == nil {
+		return ""
+	}
+	if s <= 0 {
+		s = 1.0
+	}
+	devices, _ := w.mgr.Snapshot()
+	items := w.taskbarDevicesToShow(devices)
+	if len(items) == 0 {
+		return ""
+	}
+	padX := 6 * s
+	logoSz := 20 * s
+	curX := padX + logoSz + 10*s
+	if clickX < curX-4*s {
+		return ""
+	}
+	itemW := 58 * s
+	gap := 8 * s
+	for _, dev := range items {
+		if clickX >= curX-4*s && clickX <= curX+itemW+4*s {
+			return dev.ID
+		}
+		curX += itemW + gap
+	}
+	return ""
 }
 
 func (w *TaskbarWidget) isCompact() bool {
@@ -494,6 +635,7 @@ func (w *TaskbarWidget) SyncAndShow() {
 	if isFullscreenActive() {
 		if !w.hiddenFS {
 			w.hiddenFS = true
+			w.HideTooltip()
 			procShowWindow.Call(w.hwnd, swHide)
 			w.hidePeersFrom(0)
 		}
@@ -804,15 +946,22 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				devices, _ := w.mgr.Snapshot()
 				w.updatePeerSurface(peer, devices)
 			}
+			mx := float32(int16(lParam & 0xFFFF))
+			w.updateHoverTooltip(mx, peer.curX, peer.curY, peer.monitorH, peer.scale)
 			return 0
 		case wmMouseLeave:
 			peer.tracking = false
 			peer.hovered = false
+			w.HideTooltip()
 			devices, _ := w.mgr.Snapshot()
 			w.updatePeerSurface(peer, devices)
 			return 0
 		case wmLButtonUp:
-			if w.onToggleFlyOnMon != nil {
+			w.HideTooltip()
+			clickX := float32(int16(lParam & 0xFFFF))
+			if devID := w.hitTestDeviceAt(clickX, peer.scale); devID != "" && w.onOpenDeviceOnMon != nil {
+				w.onOpenDeviceOnMon(peer.monitorH, devID)
+			} else if w.onToggleFlyOnMon != nil {
 				w.onToggleFlyOnMon(peer.monitorH)
 			} else if w.onToggleFly != nil {
 				w.onToggleFly()
@@ -861,14 +1010,19 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				w.curX = newX
 				procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
 			}
+		} else {
+			mx := float32(int16(lParam & 0xFFFF))
+			w.updateHoverTooltip(mx, w.curX, w.curY, w.monitorH, w.scale)
 		}
 		return 0
 	case wmMouseLeave:
 		w.tracking = false
 		w.hovered = false
+		w.HideTooltip()
 		w.updateLayeredSurface()
 		return 0
 	case wmLButtonDown:
+		w.HideTooltip()
 		var pt point
 		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 		w.dragging = true
@@ -878,6 +1032,7 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procSetCapture.Call(hwnd)
 		return 0
 	case wmLButtonUp:
+		w.HideTooltip()
 		if w.dragging {
 			procReleaseCapture.Call()
 			w.dragging = false
@@ -886,7 +1041,10 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				return 0
 			}
 		}
-		if w.onToggleFlyOnMon != nil {
+		clickX := float32(int16(lParam & 0xFFFF))
+		if devID := w.hitTestDeviceAt(clickX, w.scale); devID != "" && w.onOpenDeviceOnMon != nil {
+			w.onOpenDeviceOnMon(w.monitorH, devID)
+		} else if w.onToggleFlyOnMon != nil {
 			w.onToggleFlyOnMon(w.monitorH)
 		} else if w.onToggleFly != nil {
 			w.onToggleFly()
@@ -904,6 +1062,8 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmTimer:
 		if wParam == timerWidgetSync && !w.dragging {
 			w.SyncAndShow()
+		} else if wParam == timerTooltipDwell {
+			w.fireHoverTooltip()
 		}
 		return 0
 	}

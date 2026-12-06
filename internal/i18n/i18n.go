@@ -48,6 +48,10 @@ type Strings struct {
 	AlertMuted       string
 	ChangeIcon       string
 	IconAuto         string
+	ChangeBrand      string
+	BrandAuto        string
+	BrandNone        string
+	DetailBrand      string
 	LinkWith         string
 	UnlinkDevices    string
 	LinkedBadge      string
@@ -64,6 +68,7 @@ type Strings struct {
 	DetailUpdatedMin string // fmt %d
 	DetailUpdatedHr      string // fmt %d
 	DetailDrainFmt       string // fmt %.1f
+	DetailCalibrating    string
 	DetailCurveTitle     string
 	DetailConsumptionLbl string
 	DetailLastChargeLbl  string
@@ -89,11 +94,20 @@ type Strings struct {
 
 	// Settings view
 	SettingsTitle     string
+	TabGeneral        string
+	TabAlerts         string
+	TabSystem         string
 	SecTaskbar        string
+	SecAppearance     string
 	SecNotifications  string
+	SecBattAlerts     string
+	SecFocusGames     string
 	SecSystem         string
+	SecMonitoring     string
+	SecDevicesUpd     string
 	TaskbarBar        string
 	UltraCompactMode  string
+	SubCompactMode    string
 	TaskbarMonitor    string
 	MonitorPrimary    string
 	MonitorAll        string
@@ -101,9 +115,13 @@ type Strings struct {
 	BarPosition       string
 	Reset             string
 	LowBattAlert      string
+	SubLowBattAlert   string
 	AlertThreshold    string
 	FullChargeAlert   string
+	SubFullCharge     string
 	GameModeSilence   string
+	SubGameMode       string
+	GameModeNote      string
 	ThemeLabel        string
 	ThemeAuto         string
 	ThemeDark         string
@@ -114,6 +132,8 @@ type Strings struct {
 	CheckingUpdates   string
 	UpToDate          string
 	UpdateAvailFmt    string // fmt %s
+	UpdateReadyFmt    string // fmt %s
+	UpdateClickCheck  string
 	UpdateDownloadFmt string // fmt %d
 	UpdateInstalling  string
 	UpdateFailed      string
@@ -122,6 +142,17 @@ type Strings struct {
 	LaptopBattery     string
 	StartWithWindows  string
 	HiddenDevices     string
+	HiddenCountFmt    string // fmt %d
+	HiddenCountOne    string
+	HiddenItemsFmt    string // fmt %d
+	HiddenItemsOne    string
+	HiddenByYou       string
+	RestoreAll        string
+	ShowDevice        string
+	HiddenStatus      string
+	HiddenEmpty       string
+	HiddenNote        string
+	HiddenBreadcrumb  string
 	None              string
 	RestoreCount      string // fmt %d
 	Installation      string
@@ -131,6 +162,7 @@ type Strings struct {
 	Language          string
 	LangAuto          string
 	OpenJSON          string
+	Diagnostics       string
 	Back              string
 
 	// Toast action buttons
@@ -209,6 +241,10 @@ var ptStrings = Strings{
 	AlertMuted:       "Silenciado",
 	ChangeIcon:       "Alterar ícone",
 	IconAuto:         "Automático",
+	ChangeBrand:      "Alterar marca",
+	BrandAuto:        "Automático",
+	BrandNone:        "Sem marca",
+	DetailBrand:      "Marca",
 	LinkWith:         "Vincular com…",
 	UnlinkDevices:    "Desvincular dual-mode",
 	LinkedBadge:      "Dual-mode",
@@ -225,6 +261,7 @@ var ptStrings = Strings{
 	DetailUpdatedMin: "Há %dm",
 	DetailUpdatedHr:      "Há %dh",
 	DetailDrainFmt:       "%.1f%%/h",
+	DetailCalibrating:    "Calibrando…",
 	DetailCurveTitle:     "Curva de descarga",
 	DetailConsumptionLbl: "Consumo",
 	DetailLastChargeLbl:  "Última carga",
@@ -247,21 +284,34 @@ var ptStrings = Strings{
 	Cancel:      "Cancelar",
 
 	SettingsTitle:     "Configurações",
+	TabGeneral:        "Geral",
+	TabAlerts:         "Alertas",
+	TabSystem:         "Sistema",
 	SecTaskbar:        "Barra de tarefas",
+	SecAppearance:     "Aparência e idioma",
 	SecNotifications:  "Notificações",
+	SecBattAlerts:     "Notificações de bateria",
+	SecFocusGames:     "Foco e jogos",
 	SecSystem:         "Sistema",
-	TaskbarBar:        "Barra na taskbar",
-	UltraCompactMode:  "Modo ultra-compacto",
-	TaskbarMonitor:    "Monitor da barra",
+	SecMonitoring:     "Monitoramento",
+	SecDevicesUpd:     "Dispositivos e atualizações",
+	TaskbarBar:        "Widget na barra",
+	UltraCompactMode:  "Modo compacto",
+	SubCompactMode:    "Apenas ícone e porcentagem",
+	TaskbarMonitor:    "Monitor",
 	MonitorPrimary:    "Principal",
 	MonitorAll:        "Todos",
 	MonitorNumFmt:     "Monitor %d",
-	BarPosition:       "Posição da barra",
+	BarPosition:       "Posição na barra",
 	Reset:             "Redefinir",
 	LowBattAlert:      "Alerta de bateria baixa",
-	AlertThreshold:    "Limite do alerta",
-	FullChargeAlert:   "Avisar carga completa (100%)",
-	GameModeSilence:   "Modo Jogo (silenciar em tela cheia)",
+	SubLowBattAlert:   "Notificação nativa com adiar 1h",
+	AlertThreshold:    "Limite de aviso",
+	FullChargeAlert:   "Aviso de carga completa",
+	SubFullCharge:     "Notificar ao atingir 100%",
+	GameModeSilence:   "Modo Jogo",
+	SubGameMode:       "Adia alertas em tela cheia",
+	GameModeNote:      "Alertas silenciados no Modo Jogo são entregues ao sair do aplicativo em tela cheia.",
 	ThemeLabel:        "Tema",
 	ThemeAuto:         "Auto",
 	ThemeDark:         "Escuro",
@@ -272,6 +322,8 @@ var ptStrings = Strings{
 	CheckingUpdates:   "Verificando…",
 	UpToDate:          "Atualizado",
 	UpdateAvailFmt:    "Instalar %s",
+	UpdateReadyFmt:    "%s disponível para instalar",
+	UpdateClickCheck:  "Clique para verificar atualizações",
 	UpdateDownloadFmt: "Baixando %d%%…",
 	UpdateInstalling:  "Instalando…",
 	UpdateFailed:      "Falhou · tentar",
@@ -280,6 +332,17 @@ var ptStrings = Strings{
 	LaptopBattery:     "Bateria do notebook",
 	StartWithWindows:  "Iniciar com o Windows",
 	HiddenDevices:     "Dispositivos ocultos",
+	HiddenCountFmt:    "%d ocultos",
+	HiddenCountOne:    "1 oculto",
+	HiddenItemsFmt:    "%d itens",
+	HiddenItemsOne:    "1 item",
+	HiddenByYou:       "Ocultados por você",
+	RestoreAll:        "Restaurar todos",
+	ShowDevice:        "Exibir",
+	HiddenStatus:      "Oculto",
+	HiddenEmpty:       "Nenhum dispositivo oculto.",
+	HiddenNote:        "Ao exibir um dispositivo, ele volta imediatamente para a tela inicial.",
+	HiddenBreadcrumb:  "Sistema › Ocultos",
 	None:              "Nenhum",
 	RestoreCount:      "Restaurar (%d)",
 	Installation:      "Instalação",
@@ -289,6 +352,7 @@ var ptStrings = Strings{
 	Language:          "Idioma",
 	LangAuto:          "Auto",
 	OpenJSON:          "Abrir JSON",
+	Diagnostics:       "Diagnóstico",
 	Back:              "Voltar",
 
 	ToastSnooze1h: "Adiar 1h",
@@ -364,6 +428,10 @@ var enStrings = Strings{
 	AlertMuted:       "Muted",
 	ChangeIcon:       "Change icon",
 	IconAuto:         "Automatic",
+	ChangeBrand:      "Change brand",
+	BrandAuto:        "Automatic",
+	BrandNone:        "No brand",
+	DetailBrand:      "Brand",
 	LinkWith:         "Link with…",
 	UnlinkDevices:    "Unlink dual-mode",
 	LinkedBadge:      "Dual-mode",
@@ -380,6 +448,7 @@ var enStrings = Strings{
 	DetailUpdatedMin: "%dm ago",
 	DetailUpdatedHr:      "%dh ago",
 	DetailDrainFmt:       "%.1f%%/h",
+	DetailCalibrating:    "Calibrating…",
 	DetailCurveTitle:     "Discharge curve",
 	DetailConsumptionLbl: "Drain",
 	DetailLastChargeLbl:  "Last charge",
@@ -402,31 +471,46 @@ var enStrings = Strings{
 	Cancel:      "Cancel",
 
 	SettingsTitle:     "Settings",
+	TabGeneral:        "General",
+	TabAlerts:         "Alerts",
+	TabSystem:         "System",
 	SecTaskbar:        "Taskbar",
+	SecAppearance:     "Appearance & language",
 	SecNotifications:  "Notifications",
+	SecBattAlerts:     "Battery notifications",
+	SecFocusGames:     "Focus & gaming",
 	SecSystem:         "System",
-	TaskbarBar:        "Taskbar bar",
-	UltraCompactMode:  "Ultra-compact mode",
-	TaskbarMonitor:    "Taskbar monitor",
+	SecMonitoring:     "Monitoring",
+	SecDevicesUpd:     "Devices & updates",
+	TaskbarBar:        "Taskbar widget",
+	UltraCompactMode:  "Compact mode",
+	SubCompactMode:    "Icon and percentage only",
+	TaskbarMonitor:    "Monitor",
 	MonitorPrimary:    "Primary",
 	MonitorAll:        "All",
 	MonitorNumFmt:     "Monitor %d",
 	BarPosition:       "Bar position",
 	Reset:             "Reset",
 	LowBattAlert:      "Low battery alert",
+	SubLowBattAlert:   "Native toast with 1h snooze",
 	AlertThreshold:    "Alert threshold",
-	FullChargeAlert:   "Full charge alert (100%)",
-	GameModeSilence:   "Game Mode (silence in fullscreen)",
+	FullChargeAlert:   "Full charge alert",
+	SubFullCharge:     "Notify when reaching 100%",
+	GameModeSilence:   "Game Mode",
+	SubGameMode:       "Defers alerts in fullscreen",
+	GameModeNote:      "Alerts silenced in Game Mode are delivered once you exit the fullscreen app.",
 	ThemeLabel:        "Theme",
 	ThemeAuto:         "Auto",
 	ThemeDark:         "Dark",
 	ThemeLight:        "Light",
 	AutoUpdates:       "Check for updates",
 	Updates:           "Updates",
-	CheckUpdates:      "Check now",
+	CheckUpdates:      "Check",
 	CheckingUpdates:   "Checking…",
 	UpToDate:          "Up to date",
 	UpdateAvailFmt:    "Install %s",
+	UpdateReadyFmt:    "%s available to install",
+	UpdateClickCheck:  "Click to check for updates",
 	UpdateDownloadFmt: "Downloading %d%%…",
 	UpdateInstalling:  "Installing…",
 	UpdateFailed:      "Failed · retry",
@@ -435,6 +519,17 @@ var enStrings = Strings{
 	LaptopBattery:     "Laptop battery",
 	StartWithWindows:  "Start with Windows",
 	HiddenDevices:     "Hidden devices",
+	HiddenCountFmt:    "%d hidden",
+	HiddenCountOne:    "1 hidden",
+	HiddenItemsFmt:    "%d items",
+	HiddenItemsOne:    "1 item",
+	HiddenByYou:       "Hidden by you",
+	RestoreAll:        "Restore all",
+	ShowDevice:        "Show",
+	HiddenStatus:      "Hidden",
+	HiddenEmpty:       "No hidden devices.",
+	HiddenNote:        "Showing a device restores it immediately to the home screen.",
+	HiddenBreadcrumb:  "System › Hidden",
 	None:              "None",
 	RestoreCount:      "Restore (%d)",
 	Installation:      "Installation",
@@ -444,6 +539,7 @@ var enStrings = Strings{
 	Language:          "Language",
 	LangAuto:          "Auto",
 	OpenJSON:          "Open JSON",
+	Diagnostics:       "Diagnostics",
 	Back:              "Back",
 
 	ToastSnooze1h: "Snooze 1h",

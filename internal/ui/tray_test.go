@@ -15,6 +15,7 @@ import (
 	"vylt/internal/battery"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
+	"vylt/internal/updater"
 )
 
 func TestFlyoutQuietMetaNoETAAndCapitalized(t *testing.T) {
@@ -227,28 +228,271 @@ func TestTrayIconAndFlyoutRender(t *testing.T) {
 	tw.renderToCanvas(compactCanvas, sample, false, true)
 	savePNG(t, filepath.Join(previewDir, "taskbar_compact.png"), compactCanvas)
 
-	// 4) In-panel native Settings previews (PT-BR dark & EN dark)
-	setCanvas := newCanvas(0, int(flyoutWidth*f.scale), int(settingsLogicalHeight*f.scale))
-	if setCanvas == nil {
-		t.Fatal("newCanvas failed for settings")
-	}
-	defer setCanvas.Close()
+	// 4) In-panel Nordic Bento Settings previews (Geral, Alertas, Sistema, Dispositivos ocultos, Light, EN)
 	sampleCfg := config.Default()
 	sampleCfg.TaskbarWidgetX = 1200
+	sampleCfg.Theme = "dark"
+	sampleHidden := []battery.HiddenDeviceInfo{
+		{ID: "bt:buds2", Name: "Galaxy Buds2 Pro", Type: battery.TypeEarbuds, Connection: "Bluetooth"},
+		{ID: "bt:xbox", Name: "Xbox Wireless Controller", Type: battery.TypeGamepad, Connection: "Bluetooth"},
+		{ID: "hid:k3", Name: "Keychron K3 Pro", Type: battery.TypeKeyboard, Connection: "2.4 GHz"},
+	}
+
+	renderSettingsPreview := func(name string, tab int, hiddenView, light bool, cfg config.Config, rel *updater.ReleaseInfo) {
+		f.settingsTab = tab
+		f.settingsHiddenView = hiddenView
+		f.updateRelease = rel
+		shLog, _ := settingsDesiredHeight(tab, hiddenView, len(sampleHidden))
+		sc := newCanvas(0, int(flyoutWidth*f.scale), int(shLog*f.scale))
+		if sc == nil {
+			t.Fatalf("newCanvas failed for %s", name)
+		}
+		defer sc.Close()
+		f.renderSettingsToCanvas(sc, cfg, true, sampleHidden, light)
+		savePNG(t, filepath.Join(previewDir, name), sc)
+	}
 
 	i18n.Apply("pt")
-	f.renderSettingsToCanvas(setCanvas, sampleCfg, true, 1, false)
-	savePNG(t, filepath.Join(previewDir, "settings_pt.png"), setCanvas)
+	renderSettingsPreview("settings_geral_dark.png", settingsTabGeneral, false, false, sampleCfg, nil)
+	renderSettingsPreview("settings_alertas_dark.png", settingsTabAlerts, false, false, sampleCfg, nil)
+	renderSettingsPreview("settings_sistema_dark.png", settingsTabSystem, false, false, sampleCfg, &updater.ReleaseInfo{TagName: "v1.4.0"})
+	renderSettingsPreview("settings_hidden_dark.png", settingsTabSystem, true, false, sampleCfg, nil)
+	lightCfg := sampleCfg
+	lightCfg.Theme = "light"
+	renderSettingsPreview("settings_geral_light.png", settingsTabGeneral, false, true, lightCfg, nil)
 
 	i18n.Apply("en")
 	sampleCfg.Language = "en"
-	f.renderSettingsToCanvas(setCanvas, sampleCfg, true, 1, false)
-	savePNG(t, filepath.Join(previewDir, "settings_en.png"), setCanvas)
+	renderSettingsPreview("settings_en.png", settingsTabGeneral, false, false, sampleCfg, nil)
 
 	f.renderToCanvas(flyCanvas, sample, nowRef, false)
 	savePNG(t, filepath.Join(previewDir, "flyout_en.png"), flyCanvas)
 
 	i18n.Apply("auto")
+}
+
+func TestSettingsTabsAndPerDeviceUnhideHitAreas(t *testing.T) {
+	i18n.Apply("pt")
+	defer i18n.Apply("auto")
+
+	cfg := config.Default()
+	cfg.TaskbarWidgetX = 1200
+	hidden := []battery.HiddenDeviceInfo{
+		{ID: "bt:buds2", Name: "Galaxy Buds2 Pro", Type: battery.TypeEarbuds, Connection: "Bluetooth"},
+		{ID: "bt:xbox", Name: "Xbox Wireless Controller", Type: battery.TypeGamepad, Connection: "Bluetooth"},
+	}
+
+	f := &Flyout{scale: 1.0, settingsMode: true, settingsTab: settingsTabGeneral}
+	hLog, _ := settingsDesiredHeight(settingsTabGeneral, false, len(hidden))
+	c := newCanvas(0, int(flyoutWidth), int(hLog))
+	if c == nil {
+		t.Fatal("newCanvas failed")
+	}
+	defer c.Close()
+
+	f.renderSettingsToCanvas(c, cfg, true, hidden, false)
+	seen := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seen[ha.ID] = true
+	}
+	for _, want := range []string{"cfg:tab:0", "cfg:tab:1", "cfg:tab:2", "cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light", "cfg:lang:auto", "cfg:lang:pt", "cfg:lang:en", "cfg:mon:primary", "cfg:mon:all", "cfg:diag", "cfg:json", "cfg:back"} {
+		if !seen[want] {
+			t.Fatalf("General tab missing expected hitArea %q", want)
+		}
+	}
+
+	// System tab exposes openhidden trigger
+	f.settingsTab = settingsTabSystem
+	hSys, _ := settingsDesiredHeight(settingsTabSystem, false, len(hidden))
+	cSys := newCanvas(0, int(flyoutWidth), int(hSys))
+	defer cSys.Close()
+	f.renderSettingsToCanvas(cSys, cfg, true, hidden, false)
+	seenSys := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seenSys[ha.ID] = true
+	}
+	if !seenSys["cfg:openhidden"] {
+		t.Fatalf("System tab missing cfg:openhidden trigger")
+	}
+
+	// Hidden devices sub-view exposes per-device unhide buttons + restore all
+	f.settingsHiddenView = true
+	hHid, _ := settingsDesiredHeight(settingsTabSystem, true, len(hidden))
+	cHid := newCanvas(0, int(flyoutWidth), int(hHid))
+	defer cHid.Close()
+	f.renderSettingsToCanvas(cHid, cfg, true, hidden, false)
+	seenHid := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seenHid[ha.ID] = true
+	}
+	for _, want := range []string{"cfg:unhideone:0", "cfg:unhideone:1", "cfg:unhideall", "cfg:hiddenback"} {
+		if !seenHid[want] {
+			t.Fatalf("Hidden devices sub-view missing expected hitArea %q", want)
+		}
+	}
+}
+
+func TestAllEmbeddedBrandLogosRenderCleanly(t *testing.T) {
+	brands := battery.AllBrands()
+	if len(brands) != 35 {
+		t.Fatalf("expected 35 embedded brands, got %d", len(brands))
+	}
+	for _, b := range brands {
+		m := loadBrandMask(b.ID)
+		if m == nil || m.w <= 0 || m.h <= 0 {
+			t.Fatalf("missing or invalid embedded brand mask for %q", b.ID)
+		}
+		nonZero := 0
+		for _, a := range m.alpha {
+			if a > 128 {
+				nonZero++
+			}
+		}
+		if nonZero < 20 {
+			t.Fatalf("brand mask %q has too few opaque pixels (%d)", b.ID, nonZero)
+		}
+	}
+
+	previewDir := os.Getenv("PREVIEW_DIR")
+	if previewDir == "" {
+		return
+	}
+	_ = os.MkdirAll(previewDir, 0o755)
+
+	// Render a clean 7-column dark catalog sheet of all 35 official logos rendered by Vylt itself
+	s := float32(1.5)
+	cols := 7
+	rows := (len(brands) + cols - 1) / cols
+	pad := 18 * s
+	gap := 10 * s
+	tileW := 124 * s
+	tileH := 82 * s
+	hdrH := 42 * s
+	w := int(pad*2 + float32(cols)*tileW + float32(cols-1)*gap)
+	h := int(pad*2 + hdrH + float32(rows)*tileH + float32(rows-1)*gap)
+
+	c := newCanvas(0, w, h)
+	if c == nil {
+		t.Fatal("newCanvas failed for brand catalog")
+	}
+	defer c.Close()
+
+	pal := flyoutPalette(false, false)
+	c.Clear(pal.bg)
+	c.DrawUIText("Vylt — Catálogo Oficial de Logos Monocromáticas (35 marcas)", pad, pad, float32(w)-pad*2, 24*s, 14*s, fwBold, pal.fg, dtLeft)
+	c.DrawUIText("Renderizadas nativamente pelo motor gráfico do Vylt (64px alpha-mask + area-box downsampling)", pad, pad+22*s, float32(w)-pad*2, 16*s, 10*s, fwRegular, pal.muted, dtLeft)
+
+	for i, b := range brands {
+		row := i / cols
+		col := i % cols
+		tx := pad + float32(col)*(tileW+gap)
+		ty := pad + hdrH + float32(row)*(tileH+gap)
+		c.FillRoundedRect(tx, ty, tileW, tileH, 12*s, pal.cardBg)
+		c.StrokeRoundedRect(tx, ty, tileW, tileH, 12*s, 1*s, pal.cardBorder)
+		c.DrawBrandIcon(b.ID, tx+14*s, ty+11*s, tileW-28*s, 34*s, pal.fg)
+		c.DrawUIText(b.Label, tx+6*s, ty+53*s, tileW-12*s, 18*s, 10*s, fwSemibold, pal.muted, dtCenter)
+	}
+
+	savePNG(t, filepath.Join(previewDir, "brands_catalog_dark.png"), c)
+}
+
+func TestInlineRenameBrandPickerAnd2DDrag(t *testing.T) {
+	i18n.Apply("pt")
+	defer i18n.Apply("auto")
+
+	nowRef := time.Date(2026, 12, 6, 12, 0, 0, 0, time.Local)
+	devs := battery.DemoDevices(nowRef)
+
+	// Verify ResolveBrand manual overrides (force brand & hide brand)
+	if b := battery.ResolveBrand(devs[0], "wooting"); b.ID != battery.BrandWooting {
+		t.Fatalf("expected manual brand override wooting, got %+v", b)
+	}
+	if b := battery.ResolveBrand(devs[0], "none"); b.ID != battery.BrandUnknown {
+		t.Fatalf("expected manual brand override none -> unknown, got %+v", b)
+	}
+
+	// Verify 2D drag hit-test maps exact & gap coordinates to nearest tile
+	f := &Flyout{
+		scale:      1.5,
+		dragRow:    0,
+		dragTarget: 0,
+		expandedID: devs[0].ID,
+		tileRects: map[int]rectF{
+			0: {X: 14, Y: 52, W: 336, H: 90},
+			1: {X: 14, Y: 152, W: 163, H: 110},
+			2: {X: 187, Y: 152, W: 163, H: 110},
+		},
+	}
+	if got := f.findDragTarget2D(250, 200); got != 2 {
+		t.Fatalf("expected 2D drag target 2 (right tile), got %d", got)
+	}
+	if got := f.findDragTarget2D(80, 200); got != 1 {
+		t.Fatalf("expected 2D drag target 1 (left tile), got %d", got)
+	}
+
+	// Verify inline rename UI exposes ren:save, ren:cancel, and det:brand
+	f.renamingID = devs[0].ID
+	f.renameBuf = []rune("ATK A9 Pro")
+	f.renameCursor = len(f.renameBuf)
+	f.renameBlink = true
+
+	hLog, _ := flyoutDesiredHeightEx(len(devs), true)
+	c := newCanvas(0, int(flyoutWidth*f.scale), int(hLog*f.scale))
+	if c == nil {
+		t.Fatal("newCanvas failed")
+	}
+	defer c.Close()
+
+	f.renderToCanvas(c, devs, nowRef, false)
+	seen := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seen[ha.ID] = true
+	}
+	for _, want := range []string{"ren:save", "ren:cancel", "det:brand", "det:back"} {
+		if !seen[want] {
+			t.Fatalf("inline rename detail screen missing hitArea %q", want)
+		}
+	}
+
+	if previewDir := os.Getenv("PREVIEW_DIR"); previewDir != "" {
+		_ = os.MkdirAll(previewDir, 0o755)
+		savePNG(t, filepath.Join(previewDir, "flyout_rename_dark.png"), c)
+	}
+}
+
+func TestTaskbarTooltipRender(t *testing.T) {
+	i18n.Apply("pt")
+	defer i18n.Apply("auto")
+
+	dev := battery.DeviceBattery{
+		ID:         "hid:291D:385D",
+		Name:       "MCHOSE V9 PRO",
+		Type:       battery.TypeHeadset,
+		Connection: "2.4 GHz",
+		Protocol:   "MCHOSE BLK",
+		Level:      20,
+		LastKnown:  20,
+		State:      battery.StateDischarging,
+	}
+	tip := &TaskbarTooltip{scale: 1.5}
+	w := int(tip.measureWidth(dev, 1.5))
+	h := int(tooltipHeightLog * 1.5)
+	if w < int(tooltipMinWLog*1.5) || w > int(tooltipMaxWLog*1.5) {
+		t.Fatalf("unexpected tooltip width %d", w)
+	}
+	c := newCanvas(0, w, h)
+	if c == nil {
+		t.Fatal("newCanvas failed for tooltip")
+	}
+	defer c.Close()
+
+	tip.renderToCanvas(c, dev, false)
+	if previewDir := os.Getenv("PREVIEW_DIR"); previewDir != "" {
+		_ = os.MkdirAll(previewDir, 0o755)
+		savePNG(t, filepath.Join(previewDir, "taskbar_tooltip_dark.png"), c)
+		tip.renderToCanvas(c, dev, true)
+		savePNG(t, filepath.Join(previewDir, "taskbar_tooltip_light.png"), c)
+	}
 }
 
 func TestExpandedDetailDrawerAndSparklineHitAreas(t *testing.T) {

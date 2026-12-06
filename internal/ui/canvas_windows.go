@@ -16,13 +16,14 @@ import (
 )
 
 var (
-	procCreateDIBSection  = modGdi32.NewProc("CreateDIBSection")
-	procCreateBitmap      = modGdi32.NewProc("CreateBitmap")
-	procCreateFontW       = modGdi32.NewProc("CreateFontW")
-	procSetBkMode         = modGdi32.NewProc("SetBkMode")
-	procSetTextColor      = modGdi32.NewProc("SetTextColor")
-	procDrawTextW         = modUser32.NewProc("DrawTextW")
-	procCreateIconIndirect = modUser32.NewProc("CreateIconIndirect")
+	procCreateDIBSection      = modGdi32.NewProc("CreateDIBSection")
+	procCreateBitmap          = modGdi32.NewProc("CreateBitmap")
+	procCreateFontW           = modGdi32.NewProc("CreateFontW")
+	procSetBkMode             = modGdi32.NewProc("SetBkMode")
+	procSetTextColor          = modGdi32.NewProc("SetTextColor")
+	procGetTextExtentPoint32W = modGdi32.NewProc("GetTextExtentPoint32W")
+	procDrawTextW             = modUser32.NewProc("DrawTextW")
+	procCreateIconIndirect    = modUser32.NewProc("CreateIconIndirect")
 )
 
 const (
@@ -40,6 +41,7 @@ const (
 	dtCenter       = 0x00000001
 	dtRight        = 0x00000002
 	dtVCenter      = 0x00000004
+	dtWordBreak    = 0x00000010
 	dtSingleLine   = 0x00000020
 	dtNoPrefix     = 0x00000800
 	dtEndEllipsis  = 0x00008000
@@ -490,11 +492,190 @@ func (c *canvas) DrawSparkline(x, y, w, h float32, samples []battery.Sample, lin
 		py[i] = y + padY + (1.0-ty)*innerH
 	}
 
+	c.fillSparklineArea(px, py, y+h, lineCol, 0.20)
 	for i := 0; i < len(samples)-1; i++ {
 		c.DrawLine(px[i], py[i], px[i+1], py[i+1], strokeW, lineCol)
 	}
 	// Crisp end-point indicator dot
 	c.FillCircle(px[len(samples)-1], py[len(samples)-1], strokeW*1.45, lineCol)
+}
+
+// fillSparklineArea paints a smooth vertical gradient fill under a polyline (px, py) down to yBottom.
+func (c *canvas) fillSparklineArea(px, py []float32, yBottom float32, col rgba, maxAlpha float32) {
+	if len(px) < 2 {
+		return
+	}
+	minX := int(math.Floor(float64(px[0])))
+	maxX := int(math.Ceil(float64(px[len(px)-1])))
+	if minX < 0 {
+		minX = 0
+	}
+	if maxX > c.w-1 {
+		maxX = c.w - 1
+	}
+	botY := int(math.Ceil(float64(yBottom)))
+	if botY > c.h {
+		botY = c.h
+	}
+	seg := 0
+	for xi := minX; xi <= maxX; xi++ {
+		fx := float32(xi) + 0.5
+		for seg < len(px)-2 && fx > px[seg+1] {
+			seg++
+		}
+		x0, x1 := px[seg], px[seg+1]
+		y0, y1 := py[seg], py[seg+1]
+		var yc float32
+		if x1 > x0 {
+			t := clamp01((fx - x0) / (x1 - x0))
+			yc = y0 + t*(y1-y0)
+		} else {
+			yc = y1
+		}
+		startY := int(math.Floor(float64(yc)))
+		if startY < 0 {
+			startY = 0
+		}
+		span := yBottom - yc
+		if span < 1 {
+			span = 1
+		}
+		for yi := startY; yi < botY; yi++ {
+			fy := float32(yi) + 0.5
+			if fy < yc {
+				continue
+			}
+			v := clamp01(1.0 - (fy-yc)/span)
+			cov := maxAlpha * v * v
+			if cov > 0.004 {
+				c.blendPixel(xi, yi, col, cov)
+			}
+		}
+	}
+}
+
+// DrawHeroSparkline renders the compact Nordic Bento discharge curve with translucent vertical
+// gradient fill and glowing endpoint dot on the right side of the Hero Card.
+func (c *canvas) DrawHeroSparkline(samples []battery.Sample, effLvl int, charging bool, x, y, w, h, strokeW float32, lineCol rgba) {
+	if effLvl < 0 || w <= 8 || h <= 6 {
+		return
+	}
+	padR := strokeW * 1.9
+	plotW := w - padR
+	padT := float32(4)
+	padB := float32(5)
+	innerH := h - padT - padB
+	if innerH < 4 {
+		innerH = h
+	}
+
+	var px, py []float32
+	if len(samples) >= 2 {
+		minV := samples[0].Level
+		maxV := samples[0].Level
+		for _, sm := range samples[1:] {
+			if sm.Level < minV {
+				minV = sm.Level
+			}
+			if sm.Level > maxV {
+				maxV = sm.Level
+			}
+		}
+		if maxV-minV < 12 {
+			pad := (12 - (maxV - minV)) / 2
+			minV -= pad
+			maxV += pad + (12-(maxV-minV))%2
+			if minV < 0 {
+				minV = 0
+			}
+			if maxV > 100 {
+				maxV = 100
+			}
+		}
+		spanV := float32(maxV - minV)
+		if spanV <= 0 {
+			spanV = 1
+		}
+		t0 := samples[0].Time
+		tSpan := samples[len(samples)-1].Time.Sub(t0).Seconds()
+		useTime := tSpan > 1
+
+		px = make([]float32, len(samples))
+		py = make([]float32, len(samples))
+		for i, sm := range samples {
+			var tx float32
+			if useTime {
+				tx = clamp01(float32(sm.Time.Sub(t0).Seconds() / tSpan))
+			} else {
+				tx = float32(i) / float32(len(samples)-1)
+			}
+			ty := clamp01(float32(sm.Level-minV) / spanV)
+			px[i] = x + tx*plotW
+			py[i] = y + padT + (1.0-ty)*innerH
+		}
+	} else {
+		// Smooth visual curve when only a single reading exists so far (matches 05A/05C mockup)
+		const steps = 10
+		px = make([]float32, steps)
+		py = make([]float32, steps)
+		lvlNorm := clamp01(float32(effLvl) / 100.0)
+		var startY, endY float32
+		if charging {
+			startY = y + padT + innerH*(0.78-0.20*lvlNorm)
+			endY = y + padT + innerH*(0.20+0.25*(1.0-lvlNorm))
+		} else {
+			startY = y + padT + innerH*0.16
+			endY = y + padT + innerH*(0.42+0.44*(1.0-lvlNorm))
+		}
+		for i := 0; i < steps; i++ {
+			t := float32(i) / float32(steps-1)
+			// Gentle convex discharge ease (matches Figma bezier arc)
+			ease := t * t * (0.45 + 0.55*t)
+			ease = 0.45*t + 0.55*ease
+			px[i] = x + t*plotW
+			py[i] = startY + ease*(endY-startY)
+		}
+	}
+
+	c.fillSparklineArea(px, py, y+h, lineCol, 0.28)
+	for i := 0; i < len(px)-1; i++ {
+		c.DrawLine(px[i], py[i], px[i+1], py[i+1], strokeW, lineCol)
+	}
+	ex, ey := px[len(px)-1], py[len(py)-1]
+	// Soft outer halo + crisp bright dot
+	c.FillCircle(ex, ey, strokeW*2.2, rgbaCol(lineCol.R, lineCol.G, lineCol.B, 52))
+	c.FillCircle(ex, ey, strokeW*1.55, lineCol)
+}
+
+// MeasureUIText returns the horizontal advance width in pixels of text in Plus Jakarta Sans.
+func (c *canvas) MeasureUIText(text string, sizePx float32, weight int32) float32 {
+	if text == "" {
+		return 0
+	}
+	family, gdiWeight := resolveUIFont(weight)
+	face, _ := syscall.UTF16PtrFromString(family)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(gdiWeight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(c.hdc, hFont)
+	defer procSelectObject.Call(c.hdc, oldFont)
+
+	u16, _ := syscall.UTF16FromString(text)
+	var sz struct{ cx, cy int32 }
+	procGetTextExtentPoint32W.Call(c.hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&sz)))
+	return float32(sz.cx)
 }
 
 // DrawArc draws a smooth circular arc centered at (cx, cy) with radius r. Angles in degrees (0 = right, clockwise).
@@ -565,6 +746,52 @@ func (c *canvas) DrawTextFace(fontName, text string, x, y, w, h float32, sizePx 
 	}
 	u16, _ := syscall.UTF16FromString(text)
 	flags := align | dtVCenter | dtSingleLine | dtNoPrefix | dtEndEllipsis
+	procDrawTextW.Call(
+		c.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+}
+
+// DrawUITextWrap renders multi-line word-wrapped native ClearType text in Plus Jakarta Sans.
+func (c *canvas) DrawUITextWrap(text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	if text == "" || w <= 0 || h <= 0 {
+		return
+	}
+	family, gdiWeight := resolveUIFont(weight)
+	face, _ := syscall.UTF16PtrFromString(family)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(gdiWeight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(c.hdc, hFont)
+	defer procSelectObject.Call(c.hdc, oldFont)
+
+	procSetBkMode.Call(c.hdc, transparentBkMode)
+	colorRef := uint32(col.R) | uint32(col.G)<<8 | uint32(col.B)<<16
+	procSetTextColor.Call(c.hdc, uintptr(colorRef))
+
+	rc := rect{
+		Left:   int32(math.Round(float64(x))),
+		Top:    int32(math.Round(float64(y))),
+		Right:  int32(math.Round(float64(x + w))),
+		Bottom: int32(math.Round(float64(y + h))),
+	}
+	u16, _ := syscall.UTF16FromString(text)
+	flags := align | dtWordBreak | dtNoPrefix
 	procDrawTextW.Call(
 		c.hdc,
 		uintptr(unsafe.Pointer(&u16[0])),

@@ -206,6 +206,7 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	widget, err := newTaskbarWidget(hInstance, mgr, cfg, app.flyout.Toggle, app.showContextMenu)
 	if err == nil {
 		widget.onToggleFlyOnMon = app.flyout.ToggleOnMonitor
+		widget.onOpenDeviceOnMon = app.flyout.ShowDeviceOnMonitor
 		app.widget = widget
 	}
 

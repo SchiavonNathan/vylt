@@ -17,12 +17,16 @@ type Sample struct {
 }
 
 type PersistedDevice struct {
-	LastKnown      int       `json:"last_known"`
-	LastSeenAt     time.Time `json:"last_seen_at"`
-	LastActiveAt   time.Time `json:"last_active_at,omitempty"`
-	LastChargedAt  time.Time `json:"last_charged_at,omitempty"`
-	DrainPctPerHr  float64   `json:"drain_pct_per_hr,omitempty"` // EWMA %/hour discharge rate
-	DischargeTrace []Sample  `json:"trace,omitempty"`
+	Name            string     `json:"name,omitempty"`
+	Type            DeviceType `json:"type,omitempty"`
+	Connection      string     `json:"connection,omitempty"`
+	LastKnown       int        `json:"last_known"`
+	LastSeenAt      time.Time  `json:"last_seen_at"`
+	LastActiveAt    time.Time  `json:"last_active_at,omitempty"`
+	LastChargedAt   time.Time  `json:"last_charged_at,omitempty"`
+	CycleFromCharge bool       `json:"cycle_from_charge,omitempty"`
+	DrainPctPerHr   float64    `json:"drain_pct_per_hr,omitempty"` // EWMA %/hour discharge rate
+	DischargeTrace  []Sample   `json:"trace,omitempty"`
 }
 
 type StateFile struct {
@@ -73,6 +77,33 @@ func cloneSamples(in []Sample) []Sample {
 	return cp
 }
 
+// recordMeta persists a device's last seen name, type, and connection so hidden or offline
+// devices can still be displayed cleanly in the Hidden Devices management screen.
+func (sf *StateFile) recordMeta(id, name string, typ DeviceType, conn string) bool {
+	if sf == nil || id == "" {
+		return false
+	}
+	rec, ok := sf.Devices[id]
+	if !ok {
+		rec = &PersistedDevice{LastKnown: -1}
+		sf.Devices[id] = rec
+	}
+	dirty := false
+	if name != "" && rec.Name != name {
+		rec.Name = name
+		dirty = true
+	}
+	if typ != "" && rec.Type != typ {
+		rec.Type = typ
+		dirty = true
+	}
+	if conn != "" && rec.Connection != conn {
+		rec.Connection = conn
+		dirty = true
+	}
+	return dirty
+}
+
 // recordSample updates persistent battery cache, last charge timestamp, active timestamp, and EWMA discharge ETA.
 func (sf *StateFile) recordSample(id string, level int, state ChargeState, now time.Time) sampleResult {
 	rec, ok := sf.Devices[id]
@@ -106,10 +137,14 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 		dirty = true
 	}
 
-	// Detect charging or significant offline recharge jump (+8% or higher)
+	// Detect genuine charging or full charge reported by hardware
 	if state == StateCharging || state == StateFull {
 		if rec.LastChargedAt.IsZero() || now.Sub(rec.LastChargedAt) >= 5*time.Minute {
 			rec.LastChargedAt = now
+			dirty = true
+		}
+		if !rec.CycleFromCharge {
+			rec.CycleFromCharge = true
 			dirty = true
 		}
 		if len(rec.DischargeTrace) > 0 {
@@ -127,9 +162,24 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 		}
 	}
 
-	if prevKnown >= 0 && level >= prevKnown+8 {
-		// Device came back with significantly more charge than before -> was recharged offline
+	// Peak level seen in current discharge trace (or previous reading) to distinguish real offline
+	// recharges (+25% above peak) from coarse 10% voltage-step bounces (e.g., 30% -> 20% -> 30%).
+	peakLevel := prevKnown
+	prevMinLevel := prevKnown
+	for _, sm := range rec.DischargeTrace {
+		if sm.Level > peakLevel {
+			peakLevel = sm.Level
+		}
+		if prevMinLevel < 0 || sm.Level < prevMinLevel {
+			prevMinLevel = sm.Level
+		}
+	}
+
+	rechargedOffline := peakLevel >= 0 && level >= peakLevel+25
+	if rechargedOffline {
 		rec.LastChargedAt = now
+		rec.CycleFromCharge = true
+		rec.DischargeTrace = []Sample{{Time: now, Level: level}}
 		dirty = true
 	}
 
@@ -145,34 +195,77 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 		}
 	}
 
-	// Append sample when percentage drops (or restart trace if level jumped upward)
+	// Record discharge curve samples:
+	// - Always capture level changes (including temporary coarse-step bounces without wiping history)
+	// - Also capture periodic samples every 10 minutes so steady coarse-step devices still show a timeline
 	if len(rec.DischargeTrace) == 0 {
 		rec.DischargeTrace = []Sample{{Time: now, Level: level}}
 		dirty = true
-	} else {
+	} else if !rechargedOffline {
 		last := rec.DischargeTrace[len(rec.DischargeTrace)-1]
-		if level > last.Level+2 {
-			rec.DischargeTrace = []Sample{{Time: now, Level: level}}
-			dirty = true
-		} else if level < last.Level {
-			rec.DischargeTrace = append(rec.DischargeTrace, Sample{Time: now, Level: level})
-			if len(rec.DischargeTrace) > 24 {
-				rec.DischargeTrace = rec.DischargeTrace[len(rec.DischargeTrace)-24:]
+		shouldAppend := false
+		if level != last.Level {
+			// Avoid rapid sub-minute oscillation spam by updating the latest sample if < 45s old
+			if len(rec.DischargeTrace) >= 2 && now.Sub(last.Time) < 45*time.Second && rec.DischargeTrace[len(rec.DischargeTrace)-2].Level == level {
+				rec.DischargeTrace[len(rec.DischargeTrace)-1] = Sample{Time: now, Level: level}
+				dirty = true
+			} else {
+				shouldAppend = true
 			}
+		} else if now.Sub(last.Time) >= 10*time.Minute {
+			shouldAppend = true
+		}
+
+		if shouldAppend {
+			rec.DischargeTrace = append(rec.DischargeTrace, Sample{Time: now, Level: level})
+			if len(rec.DischargeTrace) > 48 {
+				rec.DischargeTrace = rec.DischargeTrace[len(rec.DischargeTrace)-48:]
+			}
+			dirty = true
+		}
+
+		// Only update DrainPctPerHr when reaching a new cycle low (never spam EWMA every 15s at flat level).
+		// To avoid fencepost errors on partial cycles or coarse 10%-step devices:
+		// - If cycle started from an observed charge (CycleFromCharge): require >=15% drop and >=2h elapsed.
+		// - If tracking began mid-cycle: measure from the FIRST confirmed downward boundary crossing
+		//   to a subsequent lower boundary crossing (>=10% drop after anchor and >=2h between crossings).
+		if prevMinLevel >= 0 && level < prevMinLevel {
 			first := rec.DischargeTrace[0]
-			drop := float64(first.Level - level)
-			hrs := now.Sub(first.Time).Hours()
-			if drop >= 2.0 && hrs >= (8.0/60.0) && hrs <= 72.0 {
-				instRate := drop / hrs
-				if instRate >= 0.2 && instRate <= 50.0 {
-					if rec.DrainPctPerHr <= 0 {
-						rec.DrainPctPerHr = instRate
-					} else {
-						rec.DrainPctPerHr = rec.DrainPctPerHr*0.65 + instRate*0.35
+			var anchor Sample
+			hasAnchor := false
+			minDrop := 15.0
+
+			if rec.CycleFromCharge {
+				anchor = first
+				hasAnchor = true
+				minDrop = 15.0
+			} else {
+				// Find first sample strictly below initial level (confirmed boundary crossing)
+				for _, sm := range rec.DischargeTrace[1:] {
+					if sm.Level < first.Level {
+						anchor = sm
+						hasAnchor = true
+						minDrop = 10.0
+						break
 					}
 				}
 			}
-			dirty = true
+
+			if hasAnchor && level < anchor.Level {
+				drop := float64(anchor.Level - level)
+				hrs := now.Sub(anchor.Time).Hours()
+				if drop >= minDrop && hrs >= 2.0 && hrs <= 72.0 {
+					instRate := drop / hrs
+					if instRate >= 0.15 && instRate <= 25.0 {
+						if rec.DrainPctPerHr <= 0 {
+							rec.DrainPctPerHr = instRate
+						} else {
+							rec.DrainPctPerHr = rec.DrainPctPerHr*0.65 + instRate*0.35
+						}
+						dirty = true
+					}
+				}
+			}
 		}
 	}
 

@@ -19,6 +19,14 @@ type LowAlertEvent struct {
 	Tier   AlertTier
 }
 
+// HiddenDeviceInfo describes a user-hidden peripheral so Settings can restore devices individually.
+type HiddenDeviceInfo struct {
+	ID         string
+	Name       string
+	Type       DeviceType
+	Connection string
+}
+
 type Manager struct {
 	mu               sync.RWMutex
 	cfg              *config.Store
@@ -206,6 +214,108 @@ func (m *Manager) Snapshot() ([]DeviceBattery, time.Time) {
 	return cp, m.lastScan
 }
 
+// HiddenDevices returns every user-hidden device ID resolved with its custom or last-known
+// name, icon category, and transport so the Settings UI can unhide items one by one.
+func (m *Manager) HiddenDevices() []HiddenDeviceInfo {
+	if m == nil || m.cfg == nil {
+		return nil
+	}
+	c := m.cfg.Get()
+	if len(c.HiddenIDs) == 0 {
+		return nil
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make([]HiddenDeviceInfo, 0, len(c.HiddenIDs))
+	for id, hidden := range c.HiddenIDs {
+		if !hidden {
+			continue
+		}
+		info := HiddenDeviceInfo{
+			ID:   id,
+			Name: id,
+			Type: TypeOther,
+		}
+		if m.stateFile != nil {
+			if rec, ok := m.stateFile.Devices[id]; ok && rec != nil {
+				if strings.TrimSpace(rec.Name) != "" {
+					info.Name = strings.TrimSpace(rec.Name)
+				}
+				if rec.Type != "" {
+					info.Type = rec.Type
+				}
+				info.Connection = rec.Connection
+			}
+		}
+		if custom, ok := c.CustomNames[id]; ok && strings.TrimSpace(custom) != "" {
+			info.Name = strings.TrimSpace(custom)
+		}
+		if iconOv := ParseDeviceType(m.cfg.CustomIcon(id)); iconOv != "" {
+			info.Type = iconOv
+		}
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ni := strings.ToLower(out[i].Name)
+		nj := strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// BuildDiagnosticsReport builds a plain-text HID + Bluetooth + Snapshot diagnostics dump
+// suitable for saving to diagnostics.txt from the Settings footer.
+func (m *Manager) BuildDiagnosticsReport(version string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Vylt Diagnostics (%s) — %s\n\n", version, time.Now().Format(time.RFC3339))
+
+	devs, _ := m.Snapshot()
+	fmt.Fprintf(&sb, "Active devices (%d):\n", len(devs))
+	for _, d := range devs {
+		fmt.Fprintf(&sb, "  - %-32s | id=%s | type=%s | conn=%s | level=%d%% (last=%d%%) | state=%s | proto=%s\n",
+			d.Name, d.ID, d.Type, d.Connection, d.Level, d.LastKnown, d.StatusLabel(), d.Protocol)
+	}
+
+	hidden := m.HiddenDevices()
+	if len(hidden) > 0 {
+		fmt.Fprintf(&sb, "\nHidden devices (%d):\n", len(hidden))
+		for _, h := range hidden {
+			fmt.Fprintf(&sb, "  - %-32s | id=%s | type=%s | conn=%s\n", h.Name, h.ID, h.Type, h.Connection)
+		}
+	}
+
+	endpoints, failed, err := hid.EnumerateWithDiagnostics()
+	if err != nil {
+		fmt.Fprintf(&sb, "\nHID enumeration error: %v\n", err)
+	} else {
+		fmt.Fprintf(&sb, "\nHID endpoints (%d accessible, %d open failures):\n", len(endpoints), len(failed))
+		for _, d := range endpoints {
+			fmt.Fprintf(&sb, "  VID=%04X PID=%04X UP=0x%04X U=0x%04X In=%-4d Out=%-4d Feat=%-4d Mfg=[%s] Prod=[%s]\n",
+				d.VendorID, d.ProductID, d.UsagePage, d.Usage,
+				d.InputReportLen, d.OutputReportLen, d.FeatureReportLen,
+				d.Manufacturer, d.Product)
+		}
+		if len(failed) > 0 {
+			fmt.Fprintf(&sb, "\nHID open failures (%d):\n", len(failed))
+			for _, p := range failed {
+				fmt.Fprintf(&sb, "  - %s\n", p)
+			}
+		}
+	}
+
+	btLines := DiagnoseBluetooth()
+	fmt.Fprintf(&sb, "\nBluetooth PnP / BLE GATT (%d):\n", len(btLines))
+	for _, line := range btLines {
+		fmt.Fprintf(&sb, "  %s\n", line)
+	}
+	return sb.String()
+}
+
 // Reorder moves a device from fromIdx to toIdx, persists the custom order, and updates UI immediately.
 func (m *Manager) Reorder(fromIdx, toIdx int) {
 	m.mu.Lock()
@@ -320,6 +430,9 @@ func (m *Manager) Refresh() []DeviceBattery {
 
 	m.mu.Lock()
 	for _, d := range found {
+		if m.stateFile.recordMeta(d.ID, d.Name, d.Type, d.Connection) {
+			stateDirty = true
+		}
 		if c.HiddenIDs[d.ID] {
 			continue
 		}

@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentVersion is embedded at build time (override via -ldflags "-X vylt/internal/updater.CurrentVersion=...").
-var CurrentVersion = "1.2.0"
+var CurrentVersion = "1.4.0"
 
 const LatestReleaseAPI = "https://api.github.com/repos/SchiavonNathan/vylt/releases/latest"
 

@@ -24,8 +24,9 @@ type Config struct {
 	AutoHideOfflineMin int               `json:"auto_hide_offline_min"` // 0 = disabled, >0 = hide offline/sleeping after N min
 	DeviceOrder        []string          `json:"device_order,omitempty"`
 	CustomNames        map[string]string `json:"custom_names"`
-	CustomIcons        map[string]string `json:"custom_icons,omitempty"` // device ID -> DeviceType override
-	DeviceLinks        map[string]string `json:"device_links,omitempty"` // alias ID -> canonical primary ID
+	CustomIcons        map[string]string `json:"custom_icons,omitempty"`  // device ID -> DeviceType override
+	CustomBrands       map[string]string `json:"custom_brands,omitempty"` // device ID -> BrandID override ("none" = hide)
+	DeviceLinks        map[string]string `json:"device_links,omitempty"`  // alias ID -> canonical primary ID
 	HiddenIDs          map[string]bool   `json:"hidden_ids"`
 	BarExcludedIDs     map[string]bool   `json:"bar_excluded_ids"`
 	AlertOverrides     map[string]int    `json:"alert_overrides,omitempty"` // -1 = disabled for device, >0 = custom %
@@ -56,6 +57,7 @@ func Default() Config {
 		AutoHideOfflineMin: 15,
 		CustomNames:        map[string]string{},
 		CustomIcons:        map[string]string{},
+		CustomBrands:       map[string]string{},
 		DeviceLinks:        map[string]string{},
 		HiddenIDs:          map[string]bool{},
 		BarExcludedIDs:     map[string]bool{},
@@ -98,6 +100,9 @@ func Load() *Store {
 			}
 			if loaded.CustomIcons == nil {
 				loaded.CustomIcons = map[string]string{}
+			}
+			if loaded.CustomBrands == nil {
+				loaded.CustomBrands = map[string]string{}
 			}
 			if loaded.DeviceLinks == nil {
 				loaded.DeviceLinks = map[string]string{}
@@ -345,6 +350,26 @@ func (s *Store) SetTaskbarMonitor(mon string) error {
 func (s *Store) SetGameModeSilence(enabled bool) error {
 	s.mu.Lock()
 	s.cfg.GameModeSilence = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) CustomBrand(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.CustomBrands[id]
+}
+
+func (s *Store) SetCustomBrand(id, brand string) error {
+	s.mu.Lock()
+	if s.cfg.CustomBrands == nil {
+		s.cfg.CustomBrands = map[string]string{}
+	}
+	if brand == "" {
+		delete(s.cfg.CustomBrands, id)
+	} else {
+		s.cfg.CustomBrands[id] = brand
+	}
 	s.mu.Unlock()
 	return s.Save()
 }
