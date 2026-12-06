@@ -6,6 +6,9 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -162,6 +165,35 @@ func (c *canvas) Clear(col rgba) {
 		c.pixels[i+1] = col.G
 		c.pixels[i+2] = col.R
 		c.pixels[i+3] = col.A
+	}
+}
+
+// ClearRect overwrites a rectangular region with col (no blending), used to clip scrolled content on Acrylic surfaces.
+func (c *canvas) ClearRect(x, y, w, h float32, col rgba) {
+	x0 := int(math.Round(float64(x)))
+	y0 := int(math.Round(float64(y)))
+	x1 := int(math.Round(float64(x + w)))
+	y1 := int(math.Round(float64(y + h)))
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > c.w {
+		x1 = c.w
+	}
+	if y1 > c.h {
+		y1 = c.h
+	}
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			off := (py*c.w + px) * 4
+			c.pixels[off] = col.B
+			c.pixels[off+1] = col.G
+			c.pixels[off+2] = col.R
+			c.pixels[off+3] = col.A
+		}
 	}
 }
 
@@ -453,9 +485,82 @@ func (c *canvas) DrawTextFace(fontName, text string, x, y, w, h float32, sizePx 
 	)
 }
 
+// DrawFluentGlyph renders a native Windows 11 Segoe Fluent Icons glyph (with Segoe MDL2 fallback)
+// using alpha-accurate antialiasing so it composites cleanly over live Windows 11 Acrylic.
+var (
+	fluentFontOnce sync.Once
+	fluentFontName string
+)
+
+func detectFluentIconFont() string {
+	fluentFontOnce.Do(func() {
+		winDir := os.Getenv("SystemRoot")
+		if winDir == "" {
+			winDir = `C:\Windows`
+		}
+		if _, err := os.Stat(filepath.Join(winDir, "Fonts", "SegoeIcons.ttf")); err == nil {
+			fluentFontName = "Segoe Fluent Icons"
+			return
+		}
+		if _, err := os.Stat(filepath.Join(winDir, "Fonts", "segmdl2.ttf")); err == nil {
+			fluentFontName = "Segoe MDL2 Assets"
+			return
+		}
+	})
+	return fluentFontName
+}
+
+const (
+	glyphMouse    = "\uE962"
+	glyphHeadset  = "\uE95B"
+	glyphKeyboard = "\uE765"
+	glyphGamepad  = "\uE7FC"
+	glyphBattery  = "\uE83F"
+	glyphSettings = "\uE713"
+	glyphRefresh  = "\uE72C"
+	glyphBack     = "\uE72B"
+	glyphBolt     = "\uE945"
+	glyphCheck    = "\uE73E"
+	glyphPower    = "\uE7E8"
+)
+
+func (c *canvas) DrawFluentGlyph(glyph string, x, y, w, h, sizePx float32, col rgba) bool {
+	fontName := detectFluentIconFont()
+	if fontName == "" || glyph == "" {
+		return false
+	}
+	c.drawTextAlphaInternal(fontName, glyph, x, y, w, h, sizePx, fwRegular, col, dtCenter, false)
+	return true
+}
+
+func (c *canvas) DrawFluentDeviceIcon(devType battery.DeviceType, x, y, boxSize, glyphSize float32, col rgba) {
+	var g string
+	switch devType {
+	case battery.TypeMouse:
+		g = glyphMouse
+	case battery.TypeHeadset:
+		g = glyphHeadset
+	case battery.TypeKeyboard:
+		g = glyphKeyboard
+	case battery.TypeGamepad:
+		g = glyphGamepad
+	default:
+		g = glyphBattery
+	}
+	if c.DrawFluentGlyph(g, x, y, boxSize, boxSize, glyphSize, col) {
+		return
+	}
+	// Fallback to SDF vector icon on systems without Segoe Fluent Icons / MDL2
+	c.DrawDeviceIcon(devType, x+(boxSize-glyphSize)/2, y+(boxSize-glyphSize)/2, glyphSize, col)
+}
+
 // DrawTextAlpha renders antialiased text with proper alpha coverage onto a transparent canvas
-// (required for WS_EX_LAYERED / UpdateLayeredWindow where GDI DrawTextW zeroes alpha bytes).
+// (required for WS_EX_LAYERED / DWM Acrylic where GDI DrawTextW zeroes alpha bytes).
 func (c *canvas) DrawTextAlpha(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	c.drawTextAlphaInternal(fontName, text, x, y, w, h, sizePx, weight, col, align, true)
+}
+
+func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32, ellipsis bool) {
 	if text == "" || w <= 0 || h <= 0 {
 		return
 	}
@@ -497,7 +602,10 @@ func (c *canvas) DrawTextAlpha(fontName, text string, x, y, w, h float32, sizePx
 
 	rc := rect{Left: 0, Top: 0, Right: int32(math.Round(float64(w))), Bottom: int32(math.Round(float64(h)))}
 	u16, _ := syscall.UTF16FromString(text)
-	flags := align | dtVCenter | dtSingleLine | dtNoPrefix | dtEndEllipsis
+	flags := align | dtVCenter | dtSingleLine | dtNoPrefix
+	if ellipsis {
+		flags |= dtEndEllipsis
+	}
 	procDrawTextW.Call(
 		scratch.hdc,
 		uintptr(unsafe.Pointer(&u16[0])),

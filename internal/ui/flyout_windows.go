@@ -17,14 +17,14 @@ import (
 )
 
 const (
-	flyoutWidth      float32 = 336
-	flyoutHeaderH    float32 = 48
+	flyoutWidth      float32 = 332
+	flyoutHeaderH    float32 = 42
 	flyoutFooterH    float32 = 44
-	flyoutListPadTop float32 = 10
-	flyoutListPadBot float32 = 10
-	flyoutCardH      float32 = 64
-	flyoutCardGap    float32 = 8
-	flyoutRowPitch   float32 = flyoutCardH + flyoutCardGap
+	flyoutListPadTop float32 = 6
+	flyoutListPadBot float32 = 6
+	flyoutRowH       float32 = 56
+	flyoutRowGap     float32 = 2
+	flyoutRowPitch   float32 = flyoutRowH + flyoutRowGap
 )
 
 var (
@@ -73,8 +73,9 @@ var (
 	procDeleteObject       = modGdi32.NewProc("DeleteObject")
 	procDeleteDC           = modGdi32.NewProc("DeleteDC")
 
-	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
-	procShellNotifyIconW      = modShell32.NewProc("Shell_NotifyIconW")
+	procDwmSetWindowAttribute       = modDwmapi.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea = modDwmapi.NewProc("DwmExtendFrameIntoClientArea")
+	procShellNotifyIconW            = modShell32.NewProc("Shell_NotifyIconW")
 	procShellExecuteW         = modShell32.NewProc("ShellExecuteW")
 	procGetModuleHandleW      = modKernel.NewProc("GetModuleHandleW")
 )
@@ -119,8 +120,15 @@ const (
 	dwmwaUseImmersiveDarkMode   = 20
 	dwmwaWindowCornerPreference = 33
 	dwmwaBorderColor            = 34
+	dwmwaSystemBackdropType     = 38
 	dwmwcpRound                 = 2
+	dwmsbtTransientWindow       = 3 // Windows 11 Flyout Acrylic backdrop
+	dwmwaColorDefault           = 0xFFFFFFFF
 )
+
+type dwmMargins struct {
+	Left, Right, Top, Bottom int32
+}
 
 type rect struct {
 	Left, Top, Right, Bottom int32
@@ -197,6 +205,7 @@ type Flyout struct {
 	maxScrollY      float32
 	refreshing      bool
 	settingsMode    bool
+	acrylicEnabled  bool
 
 	// Drag-to-reorder row state
 	dragRow    int
@@ -252,15 +261,30 @@ func newFlyout(hInstance uintptr, mgr *battery.Manager, cfg *config.Store, onQui
 }
 
 func (f *Flyout) applyWin11Styling() {
-	pal := flyoutPalette(isAppsLightTheme())
-	dark := pal.dwmDark
+	light := isAppsLightTheme()
+	dark := int32(1)
+	if light {
+		dark = 0
+	}
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 
 	round := int32(dwmwcpRound)
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
 
-	border := pal.dwmBdr
-	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&border)), 4)
+	// Let Windows 11 draw its native semi-transparent Fluent specular border
+	defBdr := uint32(dwmwaColorDefault)
+	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&defBdr)), 4)
+
+	// Enable real Windows 11 Transient Acrylic backdrop (22H2+ / build 22621+)
+	backdrop := int32(dwmsbtTransientWindow)
+	hr, _, _ := procDwmSetWindowAttribute.Call(f.hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+	if hr == 0 && procDwmExtendFrameIntoClientArea.Find() == nil {
+		margins := dwmMargins{Left: -1, Right: -1, Top: -1, Bottom: -1}
+		hr2, _, _ := procDwmExtendFrameIntoClientArea.Call(f.hwnd, uintptr(unsafe.Pointer(&margins)))
+		f.acrylicEnabled = (hr2 == 0)
+	} else {
+		f.acrylicEnabled = false
+	}
 }
 
 func (f *Flyout) RefreshTheme() {
@@ -348,13 +372,13 @@ func (f *Flyout) RefreshUI() {
 func flyoutDesiredHeight(numDevices int) (totalLogicalH float32, maxScrollLogical float32) {
 	var bodyH float32
 	if numDevices == 0 {
-		bodyH = 72
+		bodyH = 64
 	} else {
-		bodyH = float32(numDevices)*flyoutCardH + float32(numDevices-1)*flyoutCardGap
+		bodyH = float32(numDevices)*flyoutRowH + float32(numDevices-1)*flyoutRowGap
 	}
 
 	totalLogicalH = flyoutHeaderH + flyoutListPadTop + bodyH + flyoutListPadBot + flyoutFooterH
-	maxLogicalH := float32(460)
+	maxLogicalH := float32(448)
 	if totalLogicalH > maxLogicalH {
 		maxScrollLogical = totalLogicalH - maxLogicalH
 		totalLogicalH = maxLogicalH
@@ -429,6 +453,9 @@ func (f *Flyout) paint() {
 	} else {
 		f.renderToCanvas(c, devices, lastScan, isAppsLightTheme())
 	}
+	if f.acrylicEnabled {
+		c.PremultiplyAlpha()
+	}
 	c.BlitTo(hdc)
 }
 
@@ -479,8 +506,9 @@ func quietMeta(d battery.DeviceBattery, now time.Time) string {
 	}
 }
 
-// renderToCanvas draws the polished Windows 11 flyout: crisp device cards, vector icons,
-// refined typography, and a clean footer with only Settings and Quit.
+// renderToCanvas draws an authentic Windows 11 Fluent flyout:
+// real Acrylic backdrop (with pure neutral fallback), borderless clean rows with floating
+// Segoe Fluent Icons, user's Windows Accent Color, restrained semantic bars, and a Quick Settings footer.
 func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, lastScan time.Time, lightTheme bool) {
 	s := f.scale
 	if s <= 0 {
@@ -490,7 +518,7 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	h := float32(c.h)
 	f.hitAreas = f.hitAreas[:0]
 
-	pal := flyoutPalette(lightTheme)
+	pal := flyoutPalette(lightTheme, f.acrylicEnabled)
 	tr := i18n.T()
 	c.Clear(pal.bg)
 
@@ -500,16 +528,13 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	listTop := headerH + flyoutListPadTop*s
 	listBottom := h - footerH
 
-	// === DEVICE CARDS (drawn first so header/footer cleanly clip scrolled content) ===
+	// === DEVICE LIST (clean borderless Fluent rows, floating Segoe Fluent Icons, no icon boxes) ===
 	if len(devices) == 0 {
-		emptyR := rectF{X: padX, Y: listTop, W: w - padX*2, H: 72 * s}
-		c.FillRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 10*s, pal.cardBg)
-		c.StrokeRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 10*s, 1.0*s, pal.cardBorder)
-		c.DrawTextFace("Segoe UI", tr.NoDevices, emptyR.X+12*s, emptyR.Y, emptyR.W-24*s, emptyR.H, 12.8*s, fwRegular, pal.muted, dtCenter)
+		c.DrawTextAlpha("Segoe UI", tr.NoDevices, padX, listTop, w-padX*2, 64*s, 12.5*s, fwRegular, pal.muted, dtCenter)
 	} else {
-		cardX := padX
-		cardW := w - padX*2
-		cardH := flyoutCardH * s
+		rowX := 8 * s
+		rowW := w - 16*s
+		rowH := flyoutRowH * s
 		pitch := flyoutRowPitch * s
 		curY := listTop - f.scrollY
 		refNow := lastScan
@@ -518,115 +543,99 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		}
 
 		for i, dev := range devices {
-			if curY+cardH >= headerH && curY <= listBottom {
-				rowR := rectF{X: cardX, Y: curY, W: cardW, H: cardH}
+			if curY+rowH >= headerH && curY <= listBottom {
+				rowR := rectF{X: rowX, Y: curY, W: rowW, H: rowH}
 				rowID := fmt.Sprintf("row:%d", i)
 				f.hitAreas = append(f.hitAreas, hitArea{ID: rowID, R: rowR})
 
 				isDragging := f.dragMoved && f.dragRow == i
 				isHovered := !f.dragMoved && f.hoverID == rowID
 
-				cardFill := pal.cardBg
-				cardBdr := pal.cardBorder
 				if isDragging || isHovered {
-					cardFill = pal.cardHover
+					c.FillRoundedRect(rowR.X, rowR.Y, rowR.W, rowR.H, 6*s, pal.hoverBg)
 				}
 				if isDragging {
-					cardBdr = pal.accent
+					c.StrokeRoundedRect(rowR.X, rowR.Y, rowR.W, rowR.H, 6*s, 1.0*s, pal.accent)
 				}
-				c.FillRoundedRect(cardX, curY, cardW, cardH, 10*s, cardFill)
-				c.StrokeRoundedRect(cardX, curY, cardW, cardH, 10*s, 1.0*s, cardBdr)
 
 				effLvl := dev.EffectiveLevel()
-				accent := batteryAccent(effLvl, dev.State)
 
-				// Left vector device icon in a soft rounded well
-				iconBox := 32 * s
-				iconBoxX := cardX + 12*s
-				iconBoxY := curY + 10.5*s
-				c.FillRoundedRect(iconBoxX, iconBoxY, iconBox, iconBox, 8*s, pal.iconBg)
-
+				// Floating native Segoe Fluent Icon on the left (zero box around icon)
 				iconCol := pal.fg
-				fullGreen := rgb(34, 197, 94)
-				if pal.light {
-					fullGreen = rgb(22, 163, 74)
-				}
-				if dev.State == battery.StateCharging {
-					iconCol = pal.accent
-				} else if dev.State == battery.StateFull {
-					iconCol = fullGreen
-				} else if dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline {
+				if dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline {
 					iconCol = pal.muted
 				}
-				iconSz := 18 * s
-				c.DrawDeviceIcon(dev.Type, iconBoxX+(iconBox-iconSz)/2, iconBoxY+(iconBox-iconSz)/2, iconSz, iconCol)
+				c.DrawFluentDeviceIcon(dev.Type, padX, curY+11*s, 26*s, 18.5*s, iconCol)
 
-				// Top-right crisp percentage (and charging bolt / full checkmark)
+				// Top-right crisp percentage (neutral by default; color only for critical/charging/full glyph)
 				pctStr := "—"
 				if effLvl >= 0 {
 					pctStr = fmt.Sprintf("%d%%", effLvl)
 				}
 				pctCol := pal.fg
-				if effLvl >= 0 && effLvl <= 20 && dev.State == battery.StateDischarging {
-					pctCol = accent
-				} else if dev.State == battery.StateCharging {
-					pctCol = pal.accent
-				} else if dev.State == battery.StateFull {
-					pctCol = fullGreen
-				} else if dev.Level < 0 {
+				if effLvl >= 0 && effLvl <= 15 && dev.State == battery.StateDischarging {
+					pctCol = pal.critical
+				} else if dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline {
 					pctCol = pal.muted
 				}
 
-				pctW := 40 * s
-				pctRight := cardX + cardW - 12*s
-				c.DrawTextFace("Segoe UI", pctStr, pctRight-pctW, curY+8.5*s, pctW, 20*s, 14.5*s, fwSemibold, pctCol, dtRight)
+				pctW := 38 * s
+				pctRight := w - padX
+				c.DrawTextAlpha("Segoe UI", pctStr, pctRight-pctW, curY+7*s, pctW, 19*s, 13.5*s, fwSemibold, pctCol, dtRight)
 
 				extraRight := float32(0)
 				if effLvl >= 0 && (dev.State == battery.StateCharging || dev.State == battery.StateFull) {
-					approxTxtW := 30 * s
+					approxTxtW := 28 * s
 					if len(pctStr) >= 4 {
-						approxTxtW = 38 * s
+						approxTxtW = 36 * s
 					} else if len(pctStr) <= 2 {
-						approxTxtW = 22 * s
+						approxTxtW = 20 * s
 					}
+					gSz := 11 * s
+					gx := pctRight - approxTxtW - gSz - 3*s
+					gy := curY + 10.5*s
 					if dev.State == battery.StateCharging {
-						boltSz := 11 * s
-						c.DrawBoltIcon(pctRight-approxTxtW-boltSz-1*s, curY+13*s, boltSz, pal.accent)
-						extraRight = boltSz + 4*s
+						if !c.DrawFluentGlyph(glyphBolt, gx, gy, gSz, gSz, gSz, pal.accent) {
+							c.DrawBoltIcon(gx, gy+1*s, gSz-1*s, pal.accent)
+						}
 					} else {
-						chkSz := 11.5 * s
-						c.DrawCheckIcon(pctRight-approxTxtW-chkSz-2*s, curY+13*s, chkSz, fullGreen)
-						extraRight = chkSz + 5*s
+						if !c.DrawFluentGlyph(glyphCheck, gx, gy, gSz, gSz, gSz, pal.success) {
+							c.DrawCheckIcon(gx, gy+1*s, gSz-1*s, pal.success)
+						}
 					}
+					extraRight = gSz + 5*s
 				}
 
-				// Middle: Device name + concise capitalized status caption
-				textX := iconBoxX + iconBox + 11*s
-				nameW := (pctRight - pctW - extraRight - 4*s) - textX
+				// Text column: Device name + quiet capitalized status + restrained text-aligned micro-bar
+				textX := padX + 34*s
+				nameW := (pctRight - pctW - extraRight - 6*s) - textX
 				if nameW < 40*s {
 					nameW = 40 * s
 				}
-				c.DrawTextFace("Segoe UI", dev.Name, textX, curY+9*s, nameW, 19*s, 13.2*s, fwMedium, pal.fg, dtLeft)
+				c.DrawTextAlpha("Segoe UI", dev.Name, textX, curY+7.5*s, nameW, 19*s, 13*s, fwMedium, pal.fg, dtLeft)
 
 				meta := quietMeta(dev, refNow)
 				if meta != "" {
-					metaCol := pal.muted
-					if dev.State == battery.StateCharging {
-						metaCol = pal.accent
-					} else if dev.State == battery.StateFull {
-						metaCol = fullGreen
-					}
-					c.DrawTextFace("Segoe UI", meta, textX, curY+28*s, pctRight-textX, 15*s, 11.2*s, fwRegular, metaCol, dtLeft)
+					c.DrawTextAlpha("Segoe UI", meta, textX, curY+25.5*s, pctRight-textX, 15*s, 11*s, fwRegular, pal.muted, dtLeft)
 				}
 
-				// Smooth rounded progress bar along card bottom
-				barX := cardX + 12*s
-				barW := cardW - 24*s
-				barH := 3.5 * s
-				barY := curY + cardH - 10.5*s
-				barAccent := accent
-				if dev.State == battery.StateFull {
-					barAccent = fullGreen
+				// Restrained 2.5px battery bar aligned to the text column (calm neutral when healthy)
+				barX := textX
+				barW := pctRight - textX
+				barH := 2.5 * s
+				barY := curY + rowH - 9.5*s
+				barCol := pal.neutralBar
+				switch {
+				case dev.State == battery.StateFull:
+					barCol = pal.success
+				case dev.State == battery.StateCharging:
+					barCol = pal.accent
+				case dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline:
+					barCol = pal.sleepBar
+				case effLvl <= 15:
+					barCol = pal.critical
+				case effLvl <= 30:
+					barCol = pal.caution
 				}
 				c.FillRoundedRect(barX, barY, barW, barH, barH/2, pal.track)
 				if effLvl > 0 {
@@ -634,33 +643,33 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 					if fillW < barH {
 						fillW = barH
 					}
-					c.FillRoundedRect(barX, barY, fillW, barH, barH/2, barAccent)
+					c.FillRoundedRect(barX, barY, fillW, barH, barH/2, barCol)
 				}
 
-				// Crisp cyan drop indicator line while dragging to reorder
+				// Drop target indicator while reordering
 				if f.dragMoved && f.dragTarget == i && f.dragTarget != f.dragRow {
-					indY := curY - flyoutCardGap*s/2 - 1*s
+					indY := curY - 1*s
 					if f.dragTarget > f.dragRow {
-						indY = curY + cardH + flyoutCardGap*s/2 - 1*s
+						indY = curY + rowH - 1*s
 					}
-					c.FillRoundedRect(cardX, indY, cardW, 2.2*s, 1.1*s, pal.accent)
+					c.FillRoundedRect(rowX+4*s, indY, rowW-8*s, 2*s, 1*s, pal.accent)
 				}
 			}
 			curY += pitch
 		}
 	}
 
-	// === HEADER (48px) ===
-	c.FillRect(0, 0, w, headerH, pal.bg)
-	logoSz := 17 * s
-	c.DrawVyltLogo(padX, (headerH-logoSz)/2+0.5*s, logoSz, pal.logo1, pal.logo2)
-	c.DrawTextFace("Segoe UI", "Vylt", padX+logoSz+8*s, 0, 100*s, headerH, 14.5*s, fwSemibold, pal.fg, dtLeft)
+	// === COMPACT NATIVE HEADER (42px) ===
+	c.ClearRect(0, 0, w, headerH, pal.bg)
+	logoSz := 13.5 * s
+	c.DrawVyltLogo(padX, (headerH-logoSz)/2+0.5*s, logoSz, pal.accent, pal.accent)
+	c.DrawTextAlpha("Segoe UI", "Vylt", padX+logoSz+7*s, 0, 90*s, headerH, 13*s, fwSemibold, pal.fg, dtLeft)
 
-	// Refresh icon button on header right with soft hover pill
-	refR := rectF{X: w - padX - 22*s, Y: (headerH - 28*s) / 2, W: 28 * s, H: 28 * s}
+	// Native Segoe Fluent Refresh icon button on right
+	refR := rectF{X: w - padX - 24*s, Y: (headerH - 28*s) / 2, W: 28 * s, H: 28 * s}
 	f.hitAreas = append(f.hitAreas, hitArea{ID: "refresh", R: refR})
 	if f.hoverID == "refresh" {
-		c.FillRoundedRect(refR.X, refR.Y, refR.W, refR.H, 6*s, pal.hoverBg)
+		c.FillRoundedRect(refR.X, refR.Y, refR.W, refR.H, 5*s, pal.hoverBg)
 	}
 	refCol := pal.muted
 	if f.hoverID == "refresh" {
@@ -669,21 +678,25 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	if f.refreshing {
 		refCol = pal.accent
 	}
-	rcx := refR.X + refR.W/2
-	rcy := refR.Y + refR.H/2
-	rr := 5.5 * s
-	c.DrawArc(rcx, rcy, rr, -55, 290, 1.5*s, refCol)
-	c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.95, rcy-rr*0.22, 1.45*s, refCol)
-	c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.14, rcy-rr*0.55, 1.45*s, refCol)
+	if !c.DrawFluentGlyph(glyphRefresh, refR.X, refR.Y, refR.W, refR.H, 13*s, refCol) {
+		rcx := refR.X + refR.W/2
+		rcy := refR.Y + refR.H/2
+		rr := 5.2 * s
+		c.DrawArc(rcx, rcy, rr, -55, 290, 1.4*s, refCol)
+		c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.95, rcy-rr*0.22, 1.35*s, refCol)
+		c.DrawLine(rcx+rr*0.58, rcy-rr*0.82, rcx+rr*0.14, rcy-rr*0.55, 1.35*s, refCol)
+	}
 
-	c.FillRect(padX, headerH-1, w-padX*2, 1, pal.hairline)
+	// Full-bleed Windows 11 hairline divider
+	c.FillRect(0, headerH-1, w, 1, pal.hairline)
 
-	// === CLEAN FOOTER (44px): Settings (left) | Quit (right) ===
+	// === WINDOWS 11 QUICK SETTINGS FOOTER (44px, full-bleed recessed surface) ===
 	footY := h - footerH
-	c.FillRect(0, footY, w, footerH, pal.bg)
-	c.FillRect(padX, footY, w-padX*2, 1, pal.hairline)
+	c.ClearRect(0, footY, w, footerH, pal.bg)
+	c.FillRect(0, footY, w, footerH, pal.footerBg)
+	c.FillRect(0, footY, w, 1, pal.hairline)
 
-	cfgR := rectF{X: padX - 6*s, Y: footY + 7*s, W: 120 * s, H: 30 * s}
+	cfgR := rectF{X: padX - 6*s, Y: footY + 7*s, W: 118 * s, H: 30 * s}
 	exitR := rectF{X: w - padX - 42*s, Y: footY + 7*s, W: 48 * s, H: 30 * s}
 
 	f.hitAreas = append(f.hitAreas,
@@ -692,23 +705,21 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	)
 
 	cfgCol := pal.muted
-	cfgWeight := int32(fwRegular)
 	if f.hoverID == "config" {
-		c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 6*s, pal.hoverBg)
+		c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 5*s, pal.hoverBg)
 		cfgCol = pal.fg
-		cfgWeight = fwMedium
 	}
-	c.DrawGearIcon(padX+5.5*s, cfgR.Y+cfgR.H/2, 5.2*s, cfgCol)
-	c.DrawTextFace("Segoe UI", tr.Config, padX+17*s, cfgR.Y, cfgR.W-23*s, cfgR.H, 12*s, cfgWeight, cfgCol, dtLeft)
+	if !c.DrawFluentGlyph(glyphSettings, padX-1*s, cfgR.Y, 16*s, cfgR.H, 13.5*s, cfgCol) {
+		c.DrawGearIcon(padX+6*s, cfgR.Y+cfgR.H/2, 5.2*s, cfgCol)
+	}
+	c.DrawTextAlpha("Segoe UI", tr.Config, padX+20*s, cfgR.Y, cfgR.W-26*s, cfgR.H, 12*s, fwRegular, cfgCol, dtLeft)
 
 	exitCol := pal.muted
-	exitWeight := int32(fwRegular)
 	if f.hoverID == "exit" {
-		c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 6*s, pal.dangerBg)
-		exitCol = rgb(239, 68, 68)
-		exitWeight = fwMedium
+		c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 5*s, pal.dangerBg)
+		exitCol = pal.critical
 	}
-	c.DrawTextFace("Segoe UI", tr.Quit, exitR.X, exitR.Y, exitR.W-6*s, exitR.H, 12*s, exitWeight, exitCol, dtRight)
+	c.DrawTextAlpha("Segoe UI", tr.Quit, exitR.X, exitR.Y, exitR.W-6*s, exitR.H, 12*s, fwRegular, exitCol, dtRight)
 }
 
 func (f *Flyout) hitTest(x, y float32) string {

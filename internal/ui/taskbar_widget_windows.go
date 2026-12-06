@@ -447,50 +447,45 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 	cw := float32(c.w)
 	ch := float32(c.h)
 
-	fg := rgb(242, 244, 248)
-	muted := rgb(164, 168, 180)
-	accentCyan := rgb(56, 189, 248)
-	fullGreen := rgb(34, 197, 94)
-	logo1, logo2 := rgb(56, 189, 248), rgb(6, 182, 212)
-	hoverPill := rgbaCol(255, 255, 255, 22)
+	pal := flyoutPalette(lightTaskbar, false)
+	fg := pal.fg
+	muted := pal.muted
+	accent := pal.accent
+	fullGreen := pal.success
+	hoverPill := rgbaCol(255, 255, 255, 20)
 	hitAlpha := rgbaCol(255, 255, 255, 1) // 1/255 alpha keeps transparent surface clickable
-
 	if lightTaskbar {
-		fg = rgb(24, 25, 30)
-		muted = rgb(100, 105, 118)
-		accentCyan = rgb(2, 132, 199)
-		fullGreen = rgb(22, 163, 74)
-		logo1, logo2 = rgb(14, 165, 233), rgb(2, 132, 199)
 		hoverPill = rgbaCol(0, 0, 0, 14)
 		hitAlpha = rgbaCol(0, 0, 0, 1)
 	}
 
 	c.Clear(rgbaCol(0, 0, 0, 0))
 	if w.hovered {
-		c.FillRoundedRect(0, 0, cw, ch, 6*s, hoverPill)
+		c.FillRoundedRect(0, 0, cw, ch, 5*s, hoverPill)
 	} else {
-		c.FillRoundedRect(0, 0, cw, ch, 6*s, hitAlpha)
+		c.FillRoundedRect(0, 0, cw, ch, 5*s, hitAlpha)
 	}
 
 	padX := 8 * s
-	logoSz := 14 * s
+	logoSz := 13 * s
 	items := w.taskbarDevicesToShow(devices)
 
 	if compact {
 		lowest, charging := battery.LowestEffectiveLevel(items)
-		l1, l2 := logo1, logo2
+		lCol := accent
 		txtCol := fg
 		if lowest < 0 {
+			lCol = muted
 			txtCol = muted
 		} else if charging {
-			txtCol = accentCyan
-		} else if lowest <= 20 {
-			l1, l2 = rgb(239, 68, 68), rgb(220, 38, 38)
-			txtCol = rgb(239, 68, 68)
-		} else if lowest <= 40 {
-			l1, l2 = rgb(234, 179, 8), rgb(217, 119, 6)
+			txtCol = accent
+		} else if lowest <= 15 {
+			lCol = pal.critical
+			txtCol = pal.critical
+		} else if lowest <= 30 {
+			lCol = pal.caution
 		}
-		c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, l1, l2)
+		c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, lCol, lCol)
 
 		pctTxt := "—"
 		if lowest >= 0 {
@@ -500,7 +495,7 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 		return
 	}
 
-	c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logo1, logo2)
+	c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, accent, accent)
 	curX := padX + logoSz + 10*s
 
 	if len(items) == 0 {
@@ -508,38 +503,43 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 		return
 	}
 
-	itemW := 46 * s
-	gap := 10 * s
-	iconSz := 13 * s
+	itemW := 48 * s
+	gap := 8 * s
+	iconBox := 15 * s
 
 	for _, dev := range items {
 		effLvl := dev.EffectiveLevel()
-		accent := batteryAccent(effLvl, dev.State)
 
-		iconCol := muted
-		if effLvl <= 40 && dev.State == battery.StateDischarging {
+		iconCol := fg
+		if dev.State == battery.StateCharging {
 			iconCol = accent
-		} else if dev.State == battery.StateCharging {
-			iconCol = accentCyan
 		} else if dev.State == battery.StateFull {
 			iconCol = fullGreen
+		} else if effLvl <= 15 && dev.State == battery.StateDischarging {
+			iconCol = pal.critical
+		} else if effLvl <= 30 && dev.State == battery.StateDischarging {
+			iconCol = pal.caution
+		} else if dev.Level < 0 {
+			iconCol = muted
 		}
-		c.DrawDeviceIcon(dev.Type, curX, (ch-iconSz)/2, iconSz, iconCol)
+		c.DrawFluentDeviceIcon(dev.Type, curX, (ch-iconBox)/2, iconBox, 13.5*s, iconCol)
 
 		pctTxt := fmt.Sprintf("%d%%", effLvl)
 		txtCol := fg
-		if effLvl <= 20 && dev.State == battery.StateDischarging {
-			txtCol = accent
-		} else if dev.State == battery.StateCharging {
-			txtCol = accentCyan
-		} else if dev.State == battery.StateFull {
-			txtCol = fullGreen
+		if effLvl <= 15 && dev.State == battery.StateDischarging {
+			txtCol = pal.critical
 		} else if dev.Level < 0 {
 			txtCol = muted
 		}
-		c.DrawTextAlpha("Segoe UI", pctTxt, curX+iconSz+4*s, 0, itemW-iconSz-4*s, ch, 12.2*s, fwMedium, txtCol, dtLeft)
+		c.DrawTextAlpha("Segoe UI", pctTxt, curX+iconBox+3*s, 0, itemW-iconBox-3*s, ch, 12*s, fwMedium, txtCol, dtLeft)
 		if dev.State == battery.StateFull {
-			c.DrawCheckIcon(curX+itemW-6*s, (ch-9*s)/2, 9*s, fullGreen)
+			if !c.DrawFluentGlyph(glyphCheck, curX+itemW-9*s, (ch-10*s)/2, 10*s, 10*s, 9.5*s, fullGreen) {
+				c.DrawCheckIcon(curX+itemW-8*s, (ch-9*s)/2, 9*s, fullGreen)
+			}
+		} else if dev.State == battery.StateCharging {
+			if !c.DrawFluentGlyph(glyphBolt, curX+itemW-9*s, (ch-10*s)/2, 10*s, 10*s, 9.5*s, accent) {
+				c.DrawBoltIcon(curX+itemW-8*s, (ch-9*s)/2, 9*s, accent)
+			}
 		}
 		curX += itemW + gap
 	}

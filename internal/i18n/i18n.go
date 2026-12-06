@@ -47,6 +47,9 @@ type Strings struct {
 
 	// Settings view
 	SettingsTitle    string
+	SecTaskbar       string
+	SecNotifications string
+	SecSystem        string
 	TaskbarBar       string
 	UltraCompactMode string
 	BarPosition      string
@@ -145,6 +148,9 @@ var ptStrings = Strings{
 	Cancel:      "Cancelar",
 
 	SettingsTitle:    "Configurações",
+	SecTaskbar:       "Barra de tarefas",
+	SecNotifications: "Notificações",
+	SecSystem:        "Sistema",
 	TaskbarBar:       "Barra na taskbar",
 	UltraCompactMode: "Modo ultra-compacto",
 	BarPosition:      "Posição da barra",
@@ -241,6 +247,9 @@ var enStrings = Strings{
 	Cancel:      "Cancel",
 
 	SettingsTitle:    "Settings",
+	SecTaskbar:       "Taskbar",
+	SecNotifications: "Notifications",
+	SecSystem:        "System",
 	TaskbarBar:       "Taskbar bar",
 	UltraCompactMode: "Ultra-compact mode",
 	BarPosition:      "Bar position",

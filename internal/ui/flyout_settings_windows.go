@@ -14,7 +14,7 @@ import (
 	"vylt/internal/installer"
 )
 
-const settingsLogicalHeight = 596
+const settingsLogicalHeight = 626
 
 var (
 	pollSteps    = []int{5, 10, 15, 30, 60}
@@ -55,7 +55,8 @@ func nextLanguagePref(cur string) string {
 	}
 }
 
-// renderSettingsToCanvas draws Vylt's native, distraction-free in-panel Settings screen.
+// renderSettingsToCanvas draws Vylt's native Windows 11 WinUI 3–style Settings view:
+// real Acrylic surface, grouped section titles, authentic Windows 11 switches, and Quick Settings footer.
 func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn bool, hiddenCount int, lightTheme bool) {
 	s := f.scale
 	if s <= 0 {
@@ -65,42 +66,50 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	h := float32(c.h)
 	f.hitAreas = f.hitAreas[:0]
 
-	pal := flyoutPalette(lightTheme)
+	pal := flyoutPalette(lightTheme, f.acrylicEnabled)
 	tr := i18n.T()
 	c.Clear(pal.bg)
 
 	padX := 16 * s
 
-	// === HEADER (48px): < Settings ===
+	// === COMPACT HEADER (42px): <- Settings ===
 	headerH := flyoutHeaderH * s
-	backR := rectF{X: padX - 6*s, Y: 9 * s, W: 164 * s, H: 30 * s}
+	backR := rectF{X: padX - 6*s, Y: (headerH - 28*s) / 2, W: 164 * s, H: 28 * s}
 	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back", R: backR})
 
 	arrowCol := pal.muted
 	if f.hoverID == "cfg:back" {
-		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 6*s, pal.hoverBg)
+		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 5*s, pal.hoverBg)
 		arrowCol = pal.fg
 	}
-	ax := padX + 4*s
-	ay := headerH / 2
-	c.DrawLine(ax+4*s, ay-4.5*s, ax, ay, 1.5*s, arrowCol)
-	c.DrawLine(ax, ay, ax+4*s, ay+4.5*s, 1.5*s, arrowCol)
+	if !c.DrawFluentGlyph(glyphBack, padX-2*s, backR.Y, 16*s, backR.H, 12.5*s, arrowCol) {
+		ax := padX + 3*s
+		ay := headerH / 2
+		c.DrawLine(ax+4*s, ay-4*s, ax, ay, 1.4*s, arrowCol)
+		c.DrawLine(ax, ay, ax+4*s, ay+4*s, 1.4*s, arrowCol)
+	}
 
-	c.DrawTextFace("Segoe UI", tr.SettingsTitle, padX+16*s, 0, 160*s, headerH, 14.5*s, fwSemibold, pal.fg, dtLeft)
-	c.FillRect(padX, headerH-1, w-padX*2, 1, pal.hairline)
+	c.DrawTextAlpha("Segoe UI", tr.SettingsTitle, padX+20*s, 0, 160*s, headerH, 13*s, fwSemibold, pal.fg, dtLeft)
+	c.FillRect(0, headerH-1, w, 1, pal.hairline)
 
-	// === SETTINGS ROWS ===
-	rowH := 32 * s
+	// === GROUPED SETTINGS ROWS ===
+	rowH := 30 * s
+	secH := 22 * s
 	curY := headerH + 6*s
+
+	drawSectionHeader := func(title string) {
+		c.DrawTextAlpha("Segoe UI", title, padX, curY+2*s, w-padX*2, secH-2*s, 11*s, fwSemibold, pal.muted, dtLeft)
+		curY += secH
+	}
 
 	drawToggleRow := func(id, label string, on bool) {
 		r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
 		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
 		if f.hoverID == id {
-			c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 6*s, pal.hoverBg)
+			c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 5*s, pal.hoverBg)
 		}
-		c.DrawTextFace("Segoe UI", label, padX, curY, w-padX*2-42*s, rowH, 12.8*s, fwRegular, pal.fg, dtLeft)
-		f.drawMinimalSwitch(c, w-padX-30*s, curY+(rowH-16*s)/2, 30*s, 16*s, on, pal)
+		c.DrawTextAlpha("Segoe UI", label, padX, curY, w-padX*2-46*s, rowH, 12.5*s, fwRegular, pal.fg, dtLeft)
+		f.drawWin11Switch(c, w-padX-34*s, curY+(rowH-18*s)/2, 34*s, 18*s, on, f.hoverID == id, pal)
 		curY += rowH
 	}
 
@@ -111,10 +120,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			labelCol = pal.muted
 			valCol = pal.muted
 		}
-		c.DrawTextFace("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.8*s, fwRegular, labelCol, dtLeft)
+		c.DrawTextAlpha("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.5*s, fwRegular, labelCol, dtLeft)
 
 		btnW := 22 * s
-		valW := 44 * s
+		valW := 42 * s
 		incR := rectF{X: w - padX - btnW, Y: curY + (rowH-22*s)/2, W: btnW, H: 22 * s}
 		valX := incR.X - valW
 		decR := rectF{X: valX - btnW, Y: incR.Y, W: btnW, H: 22 * s}
@@ -124,24 +133,22 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			hitArea{ID: incID, R: incR},
 		)
 
-		decBg := pal.cardBg
+		decBg := pal.subtleBtnBg
 		if f.hoverID == decID {
 			decBg = pal.hoverBg
 		}
-		incBg := pal.cardBg
+		incBg := pal.subtleBtnBg
 		if f.hoverID == incID {
 			incBg = pal.hoverBg
 		}
 
-		c.FillRoundedRect(decR.X, decR.Y, decR.W, decR.H, 5*s, decBg)
-		c.StrokeRoundedRect(decR.X, decR.Y, decR.W, decR.H, 5*s, 1*s, pal.cardBorder)
-		c.DrawTextFace("Segoe UI", "−", decR.X, decR.Y-0.5*s, decR.W, decR.H, 13*s, fwSemibold, pal.fg, dtCenter)
+		c.FillRoundedRect(decR.X, decR.Y, decR.W, decR.H, 4*s, decBg)
+		c.DrawTextAlpha("Segoe UI", "−", decR.X, decR.Y-0.5*s, decR.W, decR.H, 12.5*s, fwSemibold, pal.fg, dtCenter)
 
-		c.DrawTextFace("Segoe UI", valTxt, valX, curY, valW, rowH, 12.2*s, fwSemibold, valCol, dtCenter)
+		c.DrawTextAlpha("Segoe UI", valTxt, valX, curY, valW, rowH, 12*s, fwSemibold, valCol, dtCenter)
 
-		c.FillRoundedRect(incR.X, incR.Y, incR.W, incR.H, 5*s, incBg)
-		c.StrokeRoundedRect(incR.X, incR.Y, incR.W, incR.H, 5*s, 1*s, pal.cardBorder)
-		c.DrawTextFace("Segoe UI", "+", incR.X, incR.Y-0.5*s, incR.W, incR.H, 13*s, fwSemibold, pal.fg, dtCenter)
+		c.FillRoundedRect(incR.X, incR.Y, incR.W, incR.H, 4*s, incBg)
+		c.DrawTextAlpha("Segoe UI", "+", incR.X, incR.Y-0.5*s, incR.W, incR.H, 12.5*s, fwSemibold, pal.fg, dtCenter)
 
 		curY += rowH
 	}
@@ -151,35 +158,40 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			r := rectF{X: 8 * s, Y: curY, W: w - 16*s, H: rowH}
 			f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: r})
 			if f.hoverID == id {
-				c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 6*s, pal.hoverBg)
+				c.FillRoundedRect(r.X, r.Y+1*s, r.W, r.H-2*s, 5*s, pal.hoverBg)
 			}
 		}
-		c.DrawTextFace("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.8*s, fwRegular, pal.fg, dtLeft)
+		c.DrawTextAlpha("Segoe UI", label, padX, curY, w-padX*2-96*s, rowH, 12.5*s, fwRegular, pal.fg, dtLeft)
 		actCol := pal.faint
 		if enabled {
 			actCol = pal.accent
 		}
-		c.DrawTextFace("Segoe UI", actionTxt, w-padX-96*s, curY, 96*s, rowH, 12*s, fwSemibold, actCol, dtRight)
+		c.DrawTextAlpha("Segoe UI", actionTxt, w-padX-96*s, curY, 96*s, rowH, 12*s, fwSemibold, actCol, dtRight)
 		curY += rowH
 	}
 
-	// Group 1: Taskbar & Display
+	// Group 1: Taskbar
+	drawSectionHeader(tr.SecTaskbar)
 	drawToggleRow("cfg:bar", tr.TaskbarBar, cfg.TaskbarWidget)
 	drawToggleRow("cfg:compact", tr.UltraCompactMode, cfg.TaskbarCompact)
 	drawActionRow("cfg:resetbar", tr.BarPosition, tr.Reset, cfg.TaskbarWidgetX >= 0)
 
-	c.FillRect(padX, curY+2*s, w-padX*2, 1, pal.hairline)
-	curY += 6 * s
+	curY += 4 * s
+	c.FillRect(padX, curY, w-padX*2, 1, pal.hairline)
+	curY += 5 * s
 
 	// Group 2: Notifications
+	drawSectionHeader(tr.SecNotifications)
 	drawToggleRow("cfg:lowalert", tr.LowBattAlert, cfg.LowBatteryAlert)
 	drawStepperRow("cfg:lowdec", "cfg:lowinc", tr.AlertThreshold, fmt.Sprintf("%d%%", cfg.LowBatteryPercent), !cfg.LowBatteryAlert)
 	drawToggleRow("cfg:fullalert", tr.FullChargeAlert, cfg.FullChargeAlert)
 
-	c.FillRect(padX, curY+2*s, w-padX*2, 1, pal.hairline)
-	curY += 6 * s
+	curY += 4 * s
+	c.FillRect(padX, curY, w-padX*2, 1, pal.hairline)
+	curY += 5 * s
 
-	// Group 3: Polling, Language & System
+	// Group 3: System
+	drawSectionHeader(tr.SecSystem)
 	drawStepperRow("cfg:polldec", "cfg:pollinc", tr.PollInterval, fmt.Sprintf("%ds", cfg.PollIntervalSec), false)
 	offTxt := "Off"
 	if cfg.AutoHideOfflineMin > 0 {
@@ -219,11 +231,12 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	}
 	drawActionRow(installID, tr.Installation, installTxt, true)
 
-	// === FOOTER (44px): Open JSON | Back ===
+	// === QUICK SETTINGS FOOTER (44px): Open JSON | Back ===
 	footerH := flyoutFooterH * s
 	footY := h - footerH
-	c.FillRect(0, footY, w, footerH, pal.bg)
-	c.FillRect(padX, footY, w-padX*2, 1, pal.hairline)
+	c.ClearRect(0, footY, w, footerH, pal.bg)
+	c.FillRect(0, footY, w, footerH, pal.footerBg)
+	c.FillRect(0, footY, w, 1, pal.hairline)
 
 	jsonR := rectF{X: padX - 6*s, Y: footY + 7*s, W: 92 * s, H: 30 * s}
 	doneR := rectF{X: w - padX - 54*s, Y: footY + 7*s, W: 60 * s, H: 30 * s}
@@ -234,33 +247,40 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 	jsonCol := pal.muted
 	if f.hoverID == "cfg:json" {
-		c.FillRoundedRect(jsonR.X, jsonR.Y, jsonR.W, jsonR.H, 6*s, pal.hoverBg)
+		c.FillRoundedRect(jsonR.X, jsonR.Y, jsonR.W, jsonR.H, 5*s, pal.hoverBg)
 		jsonCol = pal.fg
 	}
-	c.DrawTextFace("Segoe UI", tr.OpenJSON, padX, jsonR.Y, jsonR.W-12*s, jsonR.H, 12*s, fwRegular, jsonCol, dtLeft)
+	c.DrawTextAlpha("Segoe UI", tr.OpenJSON, padX, jsonR.Y, jsonR.W-12*s, jsonR.H, 12*s, fwRegular, jsonCol, dtLeft)
 
 	doneCol := pal.muted
 	if f.hoverID == "cfg:back" {
-		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 6*s, pal.hoverBg)
+		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 5*s, pal.hoverBg)
 		doneCol = pal.fg
 	}
-	c.DrawTextFace("Segoe UI", tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 12*s, fwSemibold, doneCol, dtRight)
+	c.DrawTextAlpha("Segoe UI", tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 12*s, fwSemibold, doneCol, dtRight)
 }
 
-func (f *Flyout) drawMinimalSwitch(c *canvas, x, y, w, h float32, on bool, pal uiPalette) {
+// drawWin11Switch renders an authentic Windows 11 ToggleSwitch:
+// OFF = transparent pill with crisp 1px border + muted knob; ON = Windows Accent fill + high-contrast knob.
+func (f *Flyout) drawWin11Switch(c *canvas, x, y, w, h float32, on, hovered bool, pal uiPalette) {
 	s := f.scale
-	track := pal.track
-	knob := pal.muted
-	if on {
-		track = pal.accent
-		knob = rgb(255, 255, 255)
+	knobR := (h - 7.5*s) / 2
+	if hovered {
+		knobR += 0.6 * s
 	}
-	c.FillRoundedRect(x, y, w, h, h/2, track)
-	r := (h - 4*s) / 2
 	if on {
-		c.FillCircle(x+w-r-2*s, y+h/2, r, knob)
+		c.FillRoundedRect(x, y, w, h, h/2, pal.accent)
+		c.FillCircle(x+w-knobR-3.8*s, y+h/2, knobR, pal.onAccent)
 	} else {
-		c.FillCircle(x+r+2*s, y+h/2, r, knob)
+		if hovered {
+			c.FillRoundedRect(x, y, w, h, h/2, pal.subtleBtnBg)
+		}
+		c.StrokeRoundedRect(x, y, w, h, h/2, 1.1*s, pal.switchBorder)
+		knobCol := pal.muted
+		if hovered {
+			knobCol = pal.fg
+		}
+		c.FillCircle(x+knobR+3.8*s, y+h/2, knobR, knobCol)
 	}
 }
 

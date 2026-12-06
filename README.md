@@ -41,7 +41,19 @@
 
 ## Installation
 
-Download `Vylt.exe` from [Releases](../../releases) and run:
+### Windows Installer (Recommended — No Admin Required)
+
+Download `Vylt-Setup.msi` from [Releases](../../releases) and double-click to install (per-user installation to `%LocalAppData%\Vylt`, Start Menu shortcut, auto-start with Windows, clean upgrades & uninstall).
+
+For silent installation:
+
+```powershell
+msiexec /i Vylt-Setup.msi /qn
+```
+
+### Portable / Self-Installing Executable
+
+Download `Vylt.exe` from [Releases](../../releases) and run directly, or install via CLI:
 
 ```powershell
 .\Vylt.exe --install
@@ -59,6 +71,12 @@ Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 
 ```powershell
 .\build.ps1
+```
+
+To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
+
+```powershell
+.\installer\build-msi.ps1 -Version 1.1.0
 ```
 
 ### CLI Diagnostics & Integration

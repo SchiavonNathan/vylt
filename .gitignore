@@ -1,9 +1,14 @@
 # Compiled binaries & generated Windows resources
 Vylt.exe
 Vylt.exe.sha256
+Vylt-Setup.msi
+Vylt-Setup.msi.sha256
 *.exe
 *.exe~
 *.syso
+*.msi
+*.wixpdb
+.tools/
 
 # Go test / coverage artifacts
 *.test

@@ -25,6 +25,7 @@ const (
 	wmAppUpdateStatus = wmApp + 5
 	wmSettingChange   = 0x001A
 	wmPowerBroadcast  = 0x0218
+	wmDwmColorChanged = 0x0320
 
 	pbtApmResumeSuspend   = 0x0007
 	pbtApmResumeAutomatic = 0x0012
@@ -593,8 +594,8 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			a.flyout.SetUpdateState(false, a.updateChecked, a.pendingUpdateRel)
 		}
 		return 0
-	case wmSettingChange:
-		// Windows Light/Dark theme switch broadcast
+	case wmSettingChange, wmDwmColorChanged:
+		// Windows Light/Dark theme or Accent Color switch broadcast
 		if a.flyout != nil {
 			a.flyout.RefreshTheme()
 		}
