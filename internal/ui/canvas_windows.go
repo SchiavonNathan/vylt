@@ -1,0 +1,764 @@
+//go:build windows
+
+package ui
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"syscall"
+	"unsafe"
+
+	"vylt/internal/battery"
+)
+
+var (
+	procCreateDIBSection  = modGdi32.NewProc("CreateDIBSection")
+	procCreateBitmap      = modGdi32.NewProc("CreateBitmap")
+	procCreateFontW       = modGdi32.NewProc("CreateFontW")
+	procSetBkMode         = modGdi32.NewProc("SetBkMode")
+	procSetTextColor      = modGdi32.NewProc("SetTextColor")
+	procDrawTextW         = modUser32.NewProc("DrawTextW")
+	procCreateIconIndirect = modUser32.NewProc("CreateIconIndirect")
+)
+
+const (
+	biRGB             = 0
+	dibRGBColors      = 0
+	transparentBkMode = 1
+	cleartypeQuality  = 5
+	fwRegular         = 400
+	fwSemibold        = 600
+	fwBold            = 700
+
+	dtLeft         = 0x00000000
+	dtCenter       = 0x00000001
+	dtRight        = 0x00000002
+	dtVCenter      = 0x00000004
+	dtSingleLine   = 0x00000020
+	dtNoPrefix     = 0x00000800
+	dtEndEllipsis  = 0x00008000
+)
+
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	BmiHeader bitmapInfoHeader
+	BmiColors [1]uint32
+}
+
+type iconInfo struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
+// rgba represents an sRGB color.
+type rgba struct {
+	R, G, B, A uint8
+}
+
+func rgb(r, g, b uint8) rgba {
+	return rgba{R: r, G: g, B: b, A: 255}
+}
+
+func rgbaCol(r, g, b, a uint8) rgba {
+	return rgba{R: r, G: g, B: b, A: a}
+}
+
+// canvas wraps a top-down 32-bit BGRA Win32 DIBSection so we can combine
+// pixel-perfect SDF antialiased vector drawing in Go with native Windows ClearType DrawTextW.
+type canvas struct {
+	w, h   int
+	hdc    uintptr
+	hbmp   uintptr
+	oldBmp uintptr
+	pixels []byte // BGRA top-down, stride = w*4
+}
+
+func newCanvas(refDC uintptr, w, h int) *canvas {
+	hdc, _, _ := procCreateCompatibleDC.Call(refDC)
+	var bmi bitmapInfo
+	bmi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bmi.BmiHeader))
+	bmi.BmiHeader.BiWidth = int32(w)
+	bmi.BmiHeader.BiHeight = -int32(h) // top-down DIB
+	bmi.BmiHeader.BiPlanes = 1
+	bmi.BmiHeader.BiBitCount = 32
+	bmi.BmiHeader.BiCompression = biRGB
+
+	var bits unsafe.Pointer
+	hbmp, _, _ := procCreateDIBSection.Call(
+		hdc,
+		uintptr(unsafe.Pointer(&bmi)),
+		dibRGBColors,
+		uintptr(unsafe.Pointer(&bits)),
+		0, 0,
+	)
+	if hbmp == 0 || bits == nil {
+		procDeleteDC.Call(hdc)
+		return nil
+	}
+	oldBmp, _, _ := procSelectObject.Call(hdc, hbmp)
+	pix := unsafe.Slice((*byte)(bits), w*h*4)
+	return &canvas{
+		w:      w,
+		h:      h,
+		hdc:    hdc,
+		hbmp:   hbmp,
+		oldBmp: oldBmp,
+		pixels: pix,
+	}
+}
+
+func (c *canvas) Close() {
+	if c == nil {
+		return
+	}
+	procSelectObject.Call(c.hdc, c.oldBmp)
+	procDeleteObject.Call(c.hbmp)
+	procDeleteDC.Call(c.hdc)
+}
+
+func (c *canvas) BlitTo(dstDC uintptr) {
+	procBitBlt.Call(dstDC, 0, 0, uintptr(c.w), uintptr(c.h), c.hdc, 0, 0, srcCopy)
+}
+
+func (c *canvas) ToImage() *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, c.w, c.h))
+	for i := 0; i < c.w*c.h; i++ {
+		off := i * 4
+		b := c.pixels[off]
+		g := c.pixels[off+1]
+		r := c.pixels[off+2]
+		a := c.pixels[off+3]
+		// Ensure opaque alpha when rendered for window background
+		if a == 0 {
+			a = 255
+		}
+		img.SetNRGBA(i%c.w, i/c.w, color.NRGBA{R: r, G: g, B: b, A: a})
+	}
+	return img
+}
+
+func (c *canvas) Clear(col rgba) {
+	for i := 0; i < len(c.pixels); i += 4 {
+		c.pixels[i] = col.B
+		c.pixels[i+1] = col.G
+		c.pixels[i+2] = col.R
+		c.pixels[i+3] = col.A
+	}
+}
+
+func (c *canvas) blendPixel(x, y int, col rgba, cov float32) {
+	if x < 0 || y < 0 || x >= c.w || y >= c.h || cov <= 0 {
+		return
+	}
+	a := (float32(col.A) / 255.0) * cov
+	if a <= 0 {
+		return
+	}
+	if a > 1 {
+		a = 1
+	}
+	off := (y*c.w + x) * 4
+	inv := 1.0 - a
+	c.pixels[off] = uint8(float32(col.B)*a + float32(c.pixels[off])*inv + 0.5)
+	c.pixels[off+1] = uint8(float32(col.G)*a + float32(c.pixels[off+1])*inv + 0.5)
+	c.pixels[off+2] = uint8(float32(col.R)*a + float32(c.pixels[off+2])*inv + 0.5)
+	dstA := float32(c.pixels[off+3]) / 255.0
+	outA := a + dstA*inv
+	if outA > 1 {
+		outA = 1
+	}
+	c.pixels[off+3] = uint8(outA*255.0 + 0.5)
+}
+
+func clamp01(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// sdfRoundedBox returns signed distance from point (px, py) to a rounded box centered at origin with half-extents (bx, by) and radius r.
+func sdfRoundedBox(px, py, bx, by, r float32) float32 {
+	qx := float32(math.Abs(float64(px))) - (bx - r)
+	qy := float32(math.Abs(float64(py))) - (by - r)
+	mx := qx
+	if mx < 0 {
+		mx = 0
+	}
+	my := qy
+	if my < 0 {
+		my = 0
+	}
+	outDist := float32(math.Hypot(float64(mx), float64(my)))
+	inDist := qx
+	if qy > inDist {
+		inDist = qy
+	}
+	if inDist > 0 {
+		inDist = 0
+	}
+	return outDist + inDist - r
+}
+
+func (c *canvas) FillRoundedRect(x, y, w, h, r float32, col rgba) {
+	if w <= 0 || h <= 0 || col.A == 0 {
+		return
+	}
+	if r > w/2 {
+		r = w / 2
+	}
+	if r > h/2 {
+		r = h / 2
+	}
+	cx := x + w/2
+	cy := y + h/2
+	bx := w / 2
+	by := h / 2
+
+	minX := int(math.Floor(float64(x - 1)))
+	maxX := int(math.Ceil(float64(x + w + 1)))
+	minY := int(math.Floor(float64(y - 1)))
+	maxY := int(math.Ceil(float64(y + h + 1)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+
+	for py := minY; py < maxY; py++ {
+		fy := float32(py) + 0.5 - cy
+		for px := minX; px < maxX; px++ {
+			fx := float32(px) + 0.5 - cx
+			d := sdfRoundedBox(fx, fy, bx, by, r)
+			cov := clamp01(0.5 - d)
+			if cov > 0 {
+				c.blendPixel(px, py, col, cov)
+			}
+		}
+	}
+}
+
+func (c *canvas) StrokeRoundedRect(x, y, w, h, r, strokeW float32, col rgba) {
+	if w <= 0 || h <= 0 || strokeW <= 0 || col.A == 0 {
+		return
+	}
+	if r > w/2 {
+		r = w / 2
+	}
+	if r > h/2 {
+		r = h / 2
+	}
+	cx := x + w/2
+	cy := y + h/2
+	bx := w / 2
+	by := h / 2
+	halfS := strokeW / 2
+
+	pad := strokeW + 2
+	minX := int(math.Floor(float64(x - pad)))
+	maxX := int(math.Ceil(float64(x + w + pad)))
+	minY := int(math.Floor(float64(y - pad)))
+	maxY := int(math.Ceil(float64(y + h + pad)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+
+	for py := minY; py < maxY; py++ {
+		fy := float32(py) + 0.5 - cy
+		for px := minX; px < maxX; px++ {
+			fx := float32(px) + 0.5 - cx
+			d := float32(math.Abs(float64(sdfRoundedBox(fx, fy, bx, by, r)))) - halfS
+			cov := clamp01(0.5 - d)
+			if cov > 0 {
+				c.blendPixel(px, py, col, cov)
+			}
+		}
+	}
+}
+
+func (c *canvas) FillCircle(cx, cy, r float32, col rgba) {
+	minX := int(math.Floor(float64(cx - r - 1)))
+	maxX := int(math.Ceil(float64(cx + r + 1)))
+	minY := int(math.Floor(float64(cy - r - 1)))
+	maxY := int(math.Ceil(float64(cy + r + 1)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+	for py := minY; py < maxY; py++ {
+		dy := float32(py) + 0.5 - cy
+		for px := minX; px < maxX; px++ {
+			dx := float32(px) + 0.5 - cx
+			d := float32(math.Hypot(float64(dx), float64(dy))) - r
+			cov := clamp01(0.5 - d)
+			if cov > 0 {
+				c.blendPixel(px, py, col, cov)
+			}
+		}
+	}
+}
+
+func (c *canvas) DrawLine(x1, y1, x2, y2, width float32, col rgba) {
+	halfW := width / 2
+	pad := halfW + 2
+	minX := int(math.Floor(float64(min32(x1, x2) - pad)))
+	maxX := int(math.Ceil(float64(max32(x1, x2) + pad)))
+	minY := int(math.Floor(float64(min32(y1, y2) - pad)))
+	maxY := int(math.Ceil(float64(max32(y1, y2) + pad)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+
+	vx := x2 - x1
+	vy := y2 - y1
+	l2 := vx*vx + vy*vy
+	for py := minY; py < maxY; py++ {
+		fy := float32(py) + 0.5
+		for px := minX; px < maxX; px++ {
+			fx := float32(px) + 0.5
+			var t float32
+			if l2 > 0 {
+				t = clamp01(((fx-x1)*vx + (fy-y1)*vy) / l2)
+			}
+			dx := fx - (x1 + t*vx)
+			dy := fy - (y1 + t*vy)
+			d := float32(math.Hypot(float64(dx), float64(dy))) - halfW
+			cov := clamp01(0.5 - d)
+			if cov > 0 {
+				c.blendPixel(px, py, col, cov)
+			}
+		}
+	}
+}
+
+// DrawArc draws a smooth circular arc centered at (cx, cy) with radius r. Angles in degrees (0 = right, clockwise).
+func (c *canvas) DrawArc(cx, cy, r, startDeg, sweepDeg, width float32, col rgba) {
+	steps := int(math.Ceil(math.Abs(float64(sweepDeg)) / 8.0))
+	if steps < 4 {
+		steps = 4
+	}
+	for i := 0; i < steps; i++ {
+		a0 := float64(startDeg+sweepDeg*float32(i)/float32(steps)) * math.Pi / 180.0
+		a1 := float64(startDeg+sweepDeg*float32(i+1)/float32(steps)) * math.Pi / 180.0
+		x0 := cx + r*float32(math.Cos(a0))
+		y0 := cy + r*float32(math.Sin(a0))
+		x1 := cx + r*float32(math.Cos(a1))
+		y1 := cy + r*float32(math.Sin(a1))
+		c.DrawLine(x0, y0, x1, y1, width, col)
+	}
+}
+
+// DrawText renders native Windows ClearType text in the default UI face (Bahnschrift).
+func (c *canvas) DrawText(text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	c.DrawTextFace("Bahnschrift", text, x, y, w, h, sizePx, weight, col, align)
+}
+
+// DrawTextFace renders native Windows ClearType text with an explicit font family.
+func (c *canvas) DrawTextFace(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	if text == "" {
+		return
+	}
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(weight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(c.hdc, hFont)
+	defer procSelectObject.Call(c.hdc, oldFont)
+
+	procSetBkMode.Call(c.hdc, transparentBkMode)
+	colorRef := uint32(col.R) | uint32(col.G)<<8 | uint32(col.B)<<16
+	procSetTextColor.Call(c.hdc, uintptr(colorRef))
+
+	rc := rect{
+		Left:   int32(math.Round(float64(x))),
+		Top:    int32(math.Round(float64(y))),
+		Right:  int32(math.Round(float64(x + w))),
+		Bottom: int32(math.Round(float64(y + h))),
+	}
+	u16, _ := syscall.UTF16FromString(text)
+	flags := align | dtVCenter | dtSingleLine | dtNoPrefix | dtEndEllipsis
+	procDrawTextW.Call(
+		c.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+}
+
+// FillRect draws a sharp axis-aligned rectangle (ideal for hairline dividers and industrial blocks).
+func (c *canvas) FillRect(x, y, w, h float32, col rgba) {
+	if w <= 0 || h <= 0 || col.A == 0 {
+		return
+	}
+	x0 := int(math.Round(float64(x)))
+	y0 := int(math.Round(float64(y)))
+	x1 := int(math.Round(float64(x + w)))
+	y1 := int(math.Round(float64(y + h)))
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > c.w {
+		x1 = c.w
+	}
+	if y1 > c.h {
+		y1 = c.h
+	}
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			c.blendPixel(px, py, col, 1.0)
+		}
+	}
+}
+
+// DrawSegmentedMeter renders an industrial segmented LED bar (Braun / Teenage Engineering style).
+func (c *canvas) DrawSegmentedMeter(x, y, w, h float32, segments int, pct int, activeCol, dimCol rgba, gap float32) {
+	if segments <= 0 || w <= 0 || h <= 0 {
+		return
+	}
+	segW := (w - float32(segments-1)*gap) / float32(segments)
+	if segW < 1.5 {
+		segW = 1.5
+	}
+	lit := 0
+	if pct > 0 {
+		lit = int(math.Round(float64(pct) * float64(segments) / 100.0))
+		if lit == 0 {
+			lit = 1
+		}
+		if lit > segments {
+			lit = segments
+		}
+	}
+	r := float32(1.0)
+	if h < 4 {
+		r = 0.5
+	}
+	for i := 0; i < segments; i++ {
+		sx := x + float32(i)*(segW+gap)
+		col := dimCol
+		if i < lit {
+			col = activeCol
+		}
+		c.FillRoundedRect(sx, y, segW, h, r, col)
+	}
+}
+
+// DrawHardwareSwitch draws a recessed matte mechanical toggle switch (replaces bubbly AI pill badges).
+func (c *canvas) DrawHardwareSwitch(x, y, w, h float32, on bool, activeCol rgba) {
+	c.FillRoundedRect(x, y, w, h, 2, rgb(12, 12, 15))
+	c.StrokeRoundedRect(x, y, w, h, 2, 1, rgb(44, 45, 52))
+	pad := float32(2.2)
+	thumbW := (w - pad*2) * 0.46
+	thumbH := h - pad*2
+	if on {
+		c.FillRoundedRect(x+w-pad-thumbW, y+pad, thumbW, thumbH, 1.2, activeCol)
+	} else {
+		c.FillRoundedRect(x+pad, y+pad, thumbW, thumbH, 1.2, rgb(78, 80, 90))
+	}
+}
+
+func min32(a, b float32) float32 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func max32(a, b float32) float32 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// batteryAccent implements strict industrial color economy:
+// Vylt Cyan for live healthy/charging telemetry, restrained Signal Amber for medium-low, Signal Red only for critical.
+func batteryAccent(level int, state battery.ChargeState) rgba {
+	if state == battery.StateCharging {
+		return rgb(56, 189, 248) // Vylt live cyan
+	}
+	if level < 0 {
+		return rgb(92, 95, 106) // Muted graphite
+	}
+	if state == battery.StateSleeping || state == battery.StateOffline {
+		return rgb(118, 122, 134) // Standby steel
+	}
+	if level <= 20 {
+		return rgb(239, 68, 68) // Signal red (critical only)
+	}
+	if level <= 40 {
+		return rgb(234, 179, 8) // Industrial amber (warning)
+	}
+	return rgb(56, 189, 248) // Vylt signature cyan
+}
+
+// drawDeviceVectorIcon draws crisp SDF vector icons for each device type.
+func (c *canvas) DrawDeviceIcon(devType battery.DeviceType, x, y, s float32, col rgba) {
+	sw := s * 0.09
+	if sw < 1.6 {
+		sw = 1.6
+	}
+	switch devType {
+	case battery.TypeMouse:
+		mw := s * 0.56
+		mh := s * 0.80
+		mx := x + (s-mw)/2
+		my := y + (s-mh)/2
+		c.StrokeRoundedRect(mx, my, mw, mh, mw*0.48, sw, col)
+		c.DrawLine(x+s*0.5, my+mh*0.22, x+s*0.5, my+mh*0.42, sw*1.1, col)
+	case battery.TypeHeadset:
+		c.DrawArc(x+s*0.5, y+s*0.48, s*0.33, 180, 180, sw*1.05, col)
+		c.FillRoundedRect(x+s*0.11, y+s*0.46, s*0.21, s*0.36, s*0.07, col)
+		c.FillRoundedRect(x+s*0.68, y+s*0.46, s*0.21, s*0.36, s*0.07, col)
+	case battery.TypeKeyboard:
+		kw := s * 0.84
+		kh := s * 0.54
+		kx := x + (s-kw)/2
+		ky := y + (s-kh)/2
+		c.StrokeRoundedRect(kx, ky, kw, kh, s*0.10, sw, col)
+		dot := s * 0.095
+		for colIdx := 0; colIdx < 4; colIdx++ {
+			c.FillRoundedRect(kx+s*0.12+float32(colIdx)*s*0.17, ky+s*0.14, dot, dot, 1.5, col)
+		}
+		c.FillRoundedRect(kx+s*0.18, ky+s*0.34, s*0.48, dot, 1.5, col)
+	case battery.TypeGamepad:
+		gw := s * 0.84
+		gh := s * 0.54
+		gx := x + (s-gw)/2
+		gy := y + (s-gh)/2
+		c.StrokeRoundedRect(gx, gy, gw, gh, gh*0.45, sw, col)
+		c.DrawLine(gx+gw*0.22, gy+gh*0.50, gx+gw*0.36, gy+gh*0.50, sw, col)
+		c.DrawLine(gx+gw*0.29, gy+gh*0.34, gx+gw*0.29, gy+gh*0.66, sw, col)
+		c.FillCircle(gx+gw*0.69, gy+gh*0.40, s*0.06, col)
+		c.FillCircle(gx+gw*0.77, gy+gh*0.58, s*0.06, col)
+	default:
+		c.StrokeRoundedRect(x+s*0.14, y+s*0.28, s*0.62, s*0.44, s*0.08, sw, col)
+		c.FillRoundedRect(x+s*0.78, y+s*0.40, s*0.09, s*0.20, 1.5, col)
+	}
+}
+
+// createTrayBatteryIcon renders a crisp 32x32 RGBA battery icon and converts it into a native Windows HICON.
+func createTrayBatteryIcon(level int, charging bool) uintptr {
+	const size = 32
+	c := newCanvas(0, size, size)
+	if c == nil {
+		return 0
+	}
+	defer c.Close()
+
+	renderTrayBatteryCanvas(c, level, charging)
+
+	// Convert our 32-bit BGRA DIBSection to an HICON via CreateIconIndirect
+	// Create a 1bpp blank mask bitmap (alpha channel in hbmColor controls transparency on modern Windows)
+	maskBits := make([]byte, (size/8)*size)
+	hMask, _, _ := procCreateBitmap.Call(size, size, 1, 1, uintptr(unsafe.Pointer(&maskBits[0])))
+	if hMask == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hMask)
+
+	// Premultiply RGB by alpha for clean Windows taskbar icon compositing
+	for i := 0; i < len(c.pixels); i += 4 {
+		a := uint16(c.pixels[i+3])
+		c.pixels[i] = byte((uint16(c.pixels[i]) * a) / 255)
+		c.pixels[i+1] = byte((uint16(c.pixels[i+1]) * a) / 255)
+		c.pixels[i+2] = byte((uint16(c.pixels[i+2]) * a) / 255)
+	}
+
+	ii := iconInfo{
+		FIcon:    1,
+		HbmMask:  hMask,
+		HbmColor: c.hbmp,
+	}
+	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	return hIcon
+}
+
+type polyPt struct{ x, y float32 }
+
+// Exact Vylt V3 ("V-Spark Pure") polygon normalized to 0..128 viewBox
+var vyltLogoPoly = []polyPt{
+	{24, 20},
+	{46, 20},
+	{62, 67},
+	{88, 20},
+	{109, 20},
+	{68, 78},
+	{82, 78},
+	{51, 110},
+	{57, 82},
+	{43, 82},
+}
+
+func ptInPoly(px, py float32, poly []polyPt) bool {
+	inside := false
+	j := len(poly) - 1
+	for i := 0; i < len(poly); i++ {
+		xi, yi := poly[i].x, poly[i].y
+		xj, yj := poly[j].x, poly[j].y
+		if ((yi > py) != (yj > py)) && (px < (xj-xi)*(py-yi)/(yj-yi)+xi) {
+			inside = !inside
+		}
+		j = i
+	}
+	return inside
+}
+
+// DrawVyltLogo renders the minimalist V3 ("V-Spark Pure") boxless logo with 4x4 supersampled antialiasing and diagonal gradient.
+func (c *canvas) DrawVyltLogo(x, y, size float32, c1, c2 rgba) {
+	if size <= 0 {
+		return
+	}
+	const ss = 4
+	minX := int(math.Floor(float64(x)))
+	maxX := int(math.Ceil(float64(x + size)))
+	minY := int(math.Floor(float64(y)))
+	maxY := int(math.Ceil(float64(y + size)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+	inv := float32(128.0) / size
+
+	for py := minY; py < maxY; py++ {
+		for px := minX; px < maxX; px++ {
+			hits := 0
+			for sy := 0; sy < ss; sy++ {
+				for sx := 0; sx < ss; sx++ {
+					fx := (float32(px) + (float32(sx)+0.5)/float32(ss) - x) * inv
+					fy := (float32(py) + (float32(sy)+0.5)/float32(ss) - y) * inv
+					if ptInPoly(fx, fy, vyltLogoPoly) {
+						hits++
+					}
+				}
+			}
+			if hits == 0 {
+				continue
+			}
+			cov := float32(hits) / float32(ss*ss)
+			gx := (float32(px) + 0.5 - x) / size
+			gy := (float32(py) + 0.5 - y) / size
+			t := clamp01(((gx - 0.1) + (gy - 0.1)) / 1.6)
+			col := rgba{
+				R: uint8(float32(c1.R) + (float32(c2.R)-float32(c1.R))*t + 0.5),
+				G: uint8(float32(c1.G) + (float32(c2.G)-float32(c1.G))*t + 0.5),
+				B: uint8(float32(c1.B) + (float32(c2.B)-float32(c1.B))*t + 0.5),
+				A: 255,
+			}
+			c.blendPixel(px, py, col, cov)
+		}
+	}
+}
+
+func renderTrayBatteryCanvas(c *canvas, level int, charging bool) {
+	c.Clear(rgbaCol(0, 0, 0, 0))
+
+	// Vylt signature cyan gradient (#38BDF8 -> #06B6D4), dynamically shifting on medium/low battery
+	c1 := rgb(56, 189, 248)
+	c2 := rgb(6, 182, 212)
+	if charging {
+		c1 = rgb(125, 211, 252)
+		c2 = rgb(56, 189, 248)
+	} else if level >= 0 && level <= 20 {
+		c1 = rgb(248, 113, 113)
+		c2 = rgb(239, 68, 68)
+	} else if level >= 0 && level <= 45 {
+		c1 = rgb(251, 191, 36)
+		c2 = rgb(245, 158, 11)
+	}
+
+	// Render crisp boxless V3 logo centered in the 32x32 taskbar icon
+	if level >= 0 {
+		c.DrawVyltLogo(2, 0, 28, c1, c2)
+		// Subtle minimalist charge indicator bar along the bottom edge
+		barX := float32(4)
+		barY := float32(28.5)
+		barW := float32(24)
+		barH := float32(2.6)
+		c.FillRoundedRect(barX, barY, barW, barH, 1.3, rgbaCol(255, 255, 255, 55))
+		fillW := barW * (float32(level) / 100.0)
+		if fillW < barH {
+			fillW = barH
+		}
+		c.FillRoundedRect(barX, barY, fillW, barH, 1.3, c1)
+	} else {
+		c.DrawVyltLogo(1, 1, 30, c1, c2)
+	}
+}

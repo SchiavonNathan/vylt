@@ -1,0 +1,76 @@
+name: Build & Release Vylt
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (amd64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet & unit tests
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
+
+      - name: Generate icon & compile Windows resource
+        shell: pwsh
+        run: |
+          go run ./cmd/genicon
+          $windres = Get-Command windres -ErrorAction SilentlyContinue
+          if (-not $windres -and (Test-Path "C:\msys64\mingw64\bin\windres.exe")) {
+            $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+            $windres = Get-Command windres -ErrorAction SilentlyContinue
+          }
+          if ($windres) {
+            windres -i vylt.rc -O coff -o rsrc_windows_amd64.syso
+          } else {
+            Write-Warning "windres not found; building without embedded icon resource"
+          }
+
+      - name: Build Vylt.exe
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o Vylt.exe .
+          $hash = (Get-FileHash -Algorithm SHA256 .\Vylt.exe).Hash.ToLower()
+          "$hash  Vylt.exe" | Set-Content -Encoding ASCII Vylt.exe.sha256
+          Get-Item Vylt.exe, Vylt.exe.sha256 | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vylt-windows-amd64
+          path: |
+            Vylt.exe
+            Vylt.exe.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            Vylt.exe
+            Vylt.exe.sha256

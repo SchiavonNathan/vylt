@@ -1,0 +1,9 @@
+<svg viewBox="0 0 128 128" width="512" height="512" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="vylt-cyan" x1="10%" y1="10%" x2="90%" y2="90%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <polygon points="24,20 46,20 62,67 88,20 109,20 68,78 82,78 51,110 57,82 43,82" fill="url(#vylt-cyan)"/>
+</svg>

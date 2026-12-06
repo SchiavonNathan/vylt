@@ -1,0 +1,20 @@
+# Compiled binaries & generated Windows resources
+Vylt.exe
+Vylt.exe.sha256
+*.exe
+*.syso
+
+# Go test / coverage artifacts
+*.test
+*.out
+coverage.html
+
+# Local preview / debug outputs
+preview/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

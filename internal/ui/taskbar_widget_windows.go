@@ -1,0 +1,576 @@
+//go:build windows
+
+package ui
+
+import (
+	"fmt"
+	"syscall"
+	"unsafe"
+
+	"vylt/internal/battery"
+	"vylt/internal/config"
+)
+
+var (
+	procFindWindowW                  = modUser32.NewProc("FindWindowW")
+	procFindWindowExW                = modUser32.NewProc("FindWindowExW")
+	procGetWindowRect                = modUser32.NewProc("GetWindowRect")
+	procSetCapture                   = modUser32.NewProc("SetCapture")
+	procReleaseCapture               = modUser32.NewProc("ReleaseCapture")
+	procMonitorFromWindow            = modUser32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW              = modUser32.NewProc("GetMonitorInfoW")
+	procSHQueryUserNotificationState = modShell32.NewProc("SHQueryUserNotificationState")
+	procSHAppBarMessage              = modShell32.NewProc("SHAppBarMessage")
+)
+
+const (
+	wsExNoActivate = 0x08000000
+	dwmwcpRoundSm  = 3
+
+	wmLButtonDown = 0x0201
+	wmMButtonUp   = 0x0208
+
+	swpNoSize = 0x0001
+	swpNoMove = 0x0002
+
+	timerWidgetSync = 10
+
+	// SHQueryUserNotificationState values
+	qunsBusy                 = 2
+	qunsRunningD3DFullscreen = 3
+
+	abmGetState            = 0x00000004
+	absAutohide            = 0x00000001
+	monitorDefaultToNearest = 0x00000002
+)
+
+type appBarData struct {
+	CbSize           uint32
+	Hwnd             uintptr
+	UCallbackMessage uint32
+	UEdge            uint32
+	Rc               rect
+	LParam           uintptr
+}
+
+type monitorInfo struct {
+	CbSize    uint32
+	RcMonitor rect
+	RcWork    rect
+	DwFlags   uint32
+}
+
+type TaskbarWidget struct {
+	hwnd        uintptr
+	mgr         *battery.Manager
+	cfg         *config.Store
+	onToggleFly func()
+	onMenu      func()
+	scale       float32
+	hovered     bool
+	tracking    bool
+	enabled     bool
+	hiddenFS    bool
+
+	// Drag state for sliding horizontally along the taskbar
+	dragging     bool
+	dragMoved    bool
+	dragStartPt  point
+	dragStartWin int32
+	curX         int32
+	curY         int32
+	curW         int32
+	curH         int32
+}
+
+var activeWidget *TaskbarWidget
+
+func newTaskbarWidget(hInstance uintptr, mgr *battery.Manager, cfg *config.Store, onToggleFly, onMenu func()) (*TaskbarWidget, error) {
+	w := &TaskbarWidget{
+		mgr:         mgr,
+		cfg:         cfg,
+		onToggleFly: onToggleFly,
+		onMenu:      onMenu,
+		scale:       1.0,
+		enabled:     cfg.Get().TaskbarWidget,
+	}
+	activeWidget = w
+
+	className, _ := syscall.UTF16PtrFromString("VyltTaskbarWidgetWnd")
+	cursor, _, _ := procLoadCursorW.Call(0, idcHand)
+
+	wc := wndClassExW{
+		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		Style:         csHRedraw | csVRedraw,
+		LpfnWndProc:   syscall.NewCallback(widgetWndProc),
+		HInstance:     hInstance,
+		HCursor:       cursor,
+		LpszClassName: className,
+	}
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	title, _ := syscall.UTF16PtrFromString("Vylt Bar")
+	hwnd, _, err := procCreateWindowExW.Call(
+		wsExTopmost|wsExToolWin|wsExNoActivate,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(title)),
+		wsPopup,
+		0, 0, 120, 32,
+		0, 0, hInstance, 0,
+	)
+	if hwnd == 0 {
+		return nil, fmt.Errorf("CreateWindowExW taskbar widget failed: %w", err)
+	}
+	w.hwnd = hwnd
+	w.applyStyling()
+
+	// Sync position / fullscreen state every 600ms
+	procSetTimer.Call(w.hwnd, timerWidgetSync, 600, 0)
+	if w.enabled {
+		w.SyncAndShow()
+	}
+	return w, nil
+}
+
+func (w *TaskbarWidget) applyStyling() {
+	dark := int32(1)
+	if isTaskbarLightTheme() {
+		dark = 0
+	}
+	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
+
+	round := int32(dwmwcpRoundSm)
+	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
+
+	// Blend border invisibly with Windows 11 taskbar (DWMWA_COLOR_NONE = 0xFFFFFFFE)
+	noBorder := uint32(0xFFFFFFFE)
+	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&noBorder)), 4)
+}
+
+func (w *TaskbarWidget) RefreshTheme() {
+	w.applyStyling()
+	if w.enabled {
+		procInvalidateRect.Call(w.hwnd, 0, 0)
+	}
+}
+
+func (w *TaskbarWidget) SetEnabled(enabled bool) {
+	w.enabled = enabled
+	_ = w.cfg.SetTaskbarWidget(enabled)
+	if !enabled {
+		procShowWindow.Call(w.hwnd, swHide)
+		return
+	}
+	w.SyncAndShow()
+}
+
+func (w *TaskbarWidget) ResetPosition() {
+	_ = w.cfg.SetTaskbarWidgetX(-1)
+	if w.enabled {
+		w.SyncAndShow()
+	}
+}
+
+func (w *TaskbarWidget) updateScale() {
+	if procGetDpiForWindow.Find() == nil {
+		dpi, _, _ := procGetDpiForWindow.Call(w.hwnd)
+		if dpi >= 96 {
+			w.scale = float32(dpi) / 96.0
+			return
+		}
+	}
+	w.scale = 1.0
+}
+
+func isFullscreenActive() bool {
+	if procSHQueryUserNotificationState.Find() != nil {
+		return false
+	}
+	var state uint32
+	hr, _, _ := procSHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state)))
+	if hr != 0 {
+		return false
+	}
+	return state == qunsBusy || state == qunsRunningD3DFullscreen
+}
+
+func isTaskbarAutoHidden(trayHwnd uintptr, trayRc rect, monRc rect) bool {
+	var abd appBarData
+	abd.CbSize = uint32(unsafe.Sizeof(abd))
+	state, _, _ := procSHAppBarMessage.Call(abmGetState, uintptr(unsafe.Pointer(&abd)))
+	if state&absAutohide == 0 {
+		return false
+	}
+	// If taskbar is slid off any edge of its monitor, consider it hidden
+	const tol = 6
+	if trayRc.Top >= monRc.Bottom-tol || trayRc.Bottom <= monRc.Top+tol ||
+		trayRc.Left >= monRc.Right-tol || trayRc.Right <= monRc.Left+tol {
+		return true
+	}
+	return false
+}
+
+func (w *TaskbarWidget) taskbarDevicesToShow(devices []battery.DeviceBattery) []battery.DeviceBattery {
+	var items []battery.DeviceBattery
+	for _, d := range devices {
+		if w.cfg != nil && !w.cfg.IsShownOnBar(d.ID) {
+			continue
+		}
+		if d.EffectiveLevel() >= 0 {
+			items = append(items, d)
+			if len(items) >= 4 {
+				break
+			}
+		}
+	}
+	return items
+}
+
+func (w *TaskbarWidget) isCompact() bool {
+	return w.cfg != nil && w.cfg.Get().TaskbarCompact
+}
+
+func (w *TaskbarWidget) ToggleCompact() {
+	if w.cfg == nil {
+		return
+	}
+	_ = w.cfg.SetTaskbarCompact(!w.cfg.Get().TaskbarCompact)
+	w.RefreshUI()
+}
+
+func (w *TaskbarWidget) computeSize(devices []battery.DeviceBattery) (int32, int32) {
+	return w.computeSizeMode(devices, w.isCompact())
+}
+
+func (w *TaskbarWidget) computeSizeMode(devices []battery.DeviceBattery, compact bool) (int32, int32) {
+	s := w.scale
+	items := w.taskbarDevicesToShow(devices)
+
+	height := int32(28 * s)
+	padX := float32(8)
+	logoW := float32(14)
+
+	var widthLog float32
+	if compact {
+		widthLog = padX + logoW + 6 + 32 + padX
+	} else if len(items) == 0 {
+		widthLog = padX + logoW + 6 + 18 + padX
+	} else {
+		itemW := float32(46)
+		gap := float32(10)
+		widthLog = padX + logoW + 10 + float32(len(items))*itemW + float32(len(items)-1)*gap + padX
+	}
+	return int32(widthLog * s), height
+}
+
+// SyncAndShow positions the widget cleanly inside the Windows 11 taskbar,
+// respecting fullscreen apps, auto-hide taskbar state, and multi-monitor bounds.
+func (w *TaskbarWidget) SyncAndShow() {
+	if !w.enabled {
+		procShowWindow.Call(w.hwnd, swHide)
+		return
+	}
+
+	if isFullscreenActive() {
+		if !w.hiddenFS {
+			w.hiddenFS = true
+			procShowWindow.Call(w.hwnd, swHide)
+		}
+		return
+	}
+
+	w.updateScale()
+	devices, _ := w.mgr.Snapshot()
+	width, height := w.computeSize(devices)
+
+	trayCls, _ := syscall.UTF16PtrFromString("Shell_TrayWnd")
+	trayHwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(trayCls)), 0)
+	if trayHwnd == 0 {
+		return
+	}
+
+	var trayRc rect
+	procGetWindowRect.Call(trayHwnd, uintptr(unsafe.Pointer(&trayRc)))
+	trayH := trayRc.Bottom - trayRc.Top
+	if trayH <= 0 {
+		return
+	}
+
+	// Determine the monitor hosting Shell_TrayWnd (supports multi-monitor and auto-hide taskbar)
+	monRc := trayRc
+	hMon, _, _ := procMonitorFromWindow.Call(trayHwnd, monitorDefaultToNearest)
+	if hMon != 0 {
+		var mi monitorInfo
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			monRc = mi.RcMonitor
+			if isTaskbarAutoHidden(trayHwnd, trayRc, monRc) {
+				w.hiddenFS = true
+				procShowWindow.Call(w.hwnd, swHide)
+				return
+			}
+		}
+	}
+	w.hiddenFS = false
+
+	y := trayRc.Top + (trayH-height)/2
+
+	var x int32
+	savedX := w.cfg.Get().TaskbarWidgetX
+	if savedX >= 0 {
+		x = int32(savedX)
+	} else {
+		notifyCls, _ := syscall.UTF16PtrFromString("TrayNotifyWnd")
+		notifyHwnd, _, _ := procFindWindowExW.Call(trayHwnd, 0, uintptr(unsafe.Pointer(notifyCls)), 0)
+		margin := int32(8 * w.scale)
+		if notifyHwnd != 0 {
+			var notifyRc rect
+			procGetWindowRect.Call(notifyHwnd, uintptr(unsafe.Pointer(&notifyRc)))
+			x = notifyRc.Left - width - margin
+		} else {
+			x = trayRc.Right - width - int32(180*w.scale)
+		}
+	}
+
+	// Clamp cleanly inside monitor & taskbar horizontal bounds
+	minX := trayRc.Left + 6
+	maxX := trayRc.Right - width - 6
+	if monRc.Left+6 > minX {
+		minX = monRc.Left + 6
+	}
+	if monRc.Right-width-6 < maxX {
+		maxX = monRc.Right - width - 6
+	}
+	if x < minX {
+		x = minX
+	}
+	if x > maxX {
+		x = maxX
+	}
+
+	w.curX = x
+	w.curY = y
+	w.curW = width
+	w.curH = height
+
+	procSetWindowPos.Call(
+		w.hwnd,
+		hwndTopmost,
+		uintptr(x), uintptr(y), uintptr(width), uintptr(height),
+		swpNoActivate|swpShowWindow,
+	)
+	procInvalidateRect.Call(w.hwnd, 0, 0)
+}
+
+func (w *TaskbarWidget) RefreshUI() {
+	if !w.enabled {
+		return
+	}
+	w.SyncAndShow()
+}
+
+func (w *TaskbarWidget) paint() {
+	var ps paintStruct
+	hdc, _, _ := procBeginPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer procEndPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
+
+	var rc rect
+	procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rc)))
+	cw := int(rc.Right - rc.Left)
+	ch := int(rc.Bottom - rc.Top)
+	if cw <= 0 || ch <= 0 {
+		return
+	}
+
+	c := newCanvas(hdc, cw, ch)
+	if c == nil {
+		return
+	}
+	defer c.Close()
+
+	devices, _ := w.mgr.Snapshot()
+	w.renderToCanvas(c, devices, isTaskbarLightTheme(), w.isCompact())
+	c.BlitTo(hdc)
+}
+
+func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool) {
+	s := w.scale
+	if s <= 0 {
+		s = 1.0
+	}
+	ch := float32(c.h)
+
+	bg := rgb(28, 28, 31)
+	hoverBg := rgb(39, 40, 46)
+	fg := rgb(232, 234, 238)
+	muted := rgb(132, 136, 148)
+	accentCyan := rgb(56, 189, 248)
+	logo1, logo2 := rgb(56, 189, 248), rgb(6, 182, 212)
+
+	if lightTaskbar {
+		bg = rgb(238, 240, 244)
+		hoverBg = rgb(225, 229, 236)
+		fg = rgb(24, 24, 27)
+		muted = rgb(100, 104, 116)
+		accentCyan = rgb(2, 132, 199)
+		logo1, logo2 = rgb(14, 165, 233), rgb(2, 132, 199)
+	}
+	if w.hovered {
+		bg = hoverBg
+	}
+	c.Clear(bg)
+
+	padX := 8 * s
+	logoSz := 14 * s
+	items := w.taskbarDevicesToShow(devices)
+
+	if compact {
+		lowest, charging := battery.LowestEffectiveLevel(items)
+		l1, l2 := logo1, logo2
+		txtCol := fg
+		if lowest < 0 {
+			txtCol = muted
+		} else if charging {
+			txtCol = accentCyan
+		} else if lowest <= 20 {
+			l1, l2 = rgb(239, 68, 68), rgb(220, 38, 38)
+			txtCol = rgb(239, 68, 68)
+		} else if lowest <= 40 {
+			l1, l2 = rgb(234, 179, 8), rgb(217, 119, 6)
+		}
+		c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, l1, l2)
+
+		pctTxt := "—"
+		if lowest >= 0 {
+			pctTxt = fmt.Sprintf("%d%%", lowest)
+		}
+		c.DrawTextFace("Cascadia Mono", pctTxt, padX+logoSz+6*s, 0, 34*s, ch, 12*s, fwRegular, txtCol, dtLeft)
+		return
+	}
+
+	c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logo1, logo2)
+	curX := padX + logoSz + 10*s
+
+	if len(items) == 0 {
+		c.DrawTextFace("Cascadia Mono", "—", curX, 0, 18*s, ch, 12*s, fwRegular, muted, dtCenter)
+		return
+	}
+
+	itemW := 46 * s
+	gap := 10 * s
+	iconSz := 12 * s
+
+	for _, dev := range items {
+		effLvl := dev.EffectiveLevel()
+		accent := batteryAccent(effLvl, dev.State)
+
+		iconCol := muted
+		if effLvl <= 40 && dev.State == battery.StateDischarging {
+			iconCol = accent
+		} else if dev.State == battery.StateCharging {
+			iconCol = accentCyan
+		}
+		c.DrawDeviceIcon(dev.Type, curX, (ch-iconSz)/2, iconSz, iconCol)
+
+		pctTxt := fmt.Sprintf("%d%%", effLvl)
+		txtCol := fg
+		if effLvl <= 20 && dev.State == battery.StateDischarging {
+			txtCol = accent
+		} else if dev.State == battery.StateCharging {
+			txtCol = accentCyan
+		} else if dev.Level < 0 {
+			txtCol = muted
+		}
+		c.DrawTextFace("Cascadia Mono", pctTxt, curX+iconSz+4*s, 0, itemW-iconSz-4*s, ch, 12*s, fwRegular, txtCol, dtLeft)
+		curX += itemW + gap
+	}
+}
+
+func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	w := activeWidget
+	if w == nil {
+		r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+		return r
+	}
+
+	switch msg {
+	case wmEraseBkgnd:
+		return 1
+	case wmPaint:
+		w.paint()
+		return 0
+	case wmMouseMove:
+		if !w.tracking {
+			tme := trackMouseEventStruct{
+				CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
+				DwFlags:   tmeLeave,
+				HwndTrack: hwnd,
+			}
+			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+			w.tracking = true
+			w.hovered = true
+			procInvalidateRect.Call(hwnd, 0, 0)
+		}
+		if w.dragging {
+			var pt point
+			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			dx := pt.X - w.dragStartPt.X
+			if dx > 5 || dx < -5 {
+				w.dragMoved = true
+			}
+			if w.dragMoved {
+				newX := w.dragStartWin + dx
+				w.curX = newX
+				procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
+			}
+		}
+		return 0
+	case wmMouseLeave:
+		w.tracking = false
+		w.hovered = false
+		procInvalidateRect.Call(hwnd, 0, 0)
+		return 0
+	case wmLButtonDown:
+		var pt point
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		w.dragging = true
+		w.dragMoved = false
+		w.dragStartPt = pt
+		w.dragStartWin = w.curX
+		procSetCapture.Call(hwnd)
+		return 0
+	case wmLButtonUp:
+		if w.dragging {
+			procReleaseCapture.Call()
+			w.dragging = false
+			if w.dragMoved {
+				_ = w.cfg.SetTaskbarWidgetX(int(w.curX))
+				return 0
+			}
+		}
+		if w.onToggleFly != nil {
+			w.onToggleFly()
+		}
+		return 0
+	case wmMButtonUp:
+		// Middle-click quickly switches between All Active and Ultra-Compact mode
+		w.ToggleCompact()
+		return 0
+	case wmRButtonUp:
+		if w.onMenu != nil {
+			w.onMenu()
+		}
+		return 0
+	case wmTimer:
+		if wParam == timerWidgetSync && !w.dragging {
+			w.SyncAndShow()
+		}
+		return 0
+	}
+
+	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
+}

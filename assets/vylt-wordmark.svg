@@ -1,0 +1,10 @@
+<svg viewBox="0 0 330 128" width="660" height="256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="vylt-cyan" x1="10%" y1="10%" x2="90%" y2="90%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <polygon points="24,20 46,20 62,67 88,20 109,20 68,78 82,78 51,110 57,82 43,82" fill="url(#vylt-cyan)"/>
+  <text x="132" y="81" fill="#F8FAFC" font-family="'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif" font-size="54" font-weight="800" letter-spacing="12">VYLT</text>
+</svg>
