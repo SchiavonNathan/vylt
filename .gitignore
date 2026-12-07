@@ -7,7 +7,12 @@ Vylt-Setup.msi.sha256
 *.exe~
 *.syso
 *.msi
+*.msix
+*.msixbundle
+*.msix.sha256
+*.msixbundle.sha256
 *.wixpdb
+dist/
 .tools/
 
 # Go test / coverage artifacts

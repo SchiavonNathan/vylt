@@ -53,7 +53,7 @@ jobs:
           GOOS: windows
           GOARCH: amd64
         run: |
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.2.0" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.4.0" }
           go build -trimpath -ldflags="-H=windowsgui -s -w -X vylt/internal/updater.CurrentVersion=$ver" -o Vylt.exe .
           $hash = (Get-FileHash -Algorithm SHA256 .\Vylt.exe).Hash.ToLower()
           "$hash  Vylt.exe" | Set-Content -Encoding ASCII Vylt.exe.sha256
@@ -62,7 +62,7 @@ jobs:
       - name: Build Windows MSI Installer (Vylt-Setup.msi)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.2.0" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.4.0" }
           .\installer\build-msi.ps1 -Version $ver -SkipExeBuild
           Get-Item Vylt-Setup.msi, Vylt-Setup.msi.sha256 | Select-Object Name, Length
 
