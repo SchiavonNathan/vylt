@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"unsafe"
+
+	"vylt/internal/appenv"
 )
 
 var (
@@ -387,7 +389,10 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 		return false
 	}
 
-	ensureToastAUMIDRegistered()
+	storeManaged := appenv.IsStoreManaged()
+	if !storeManaged {
+		ensureToastAUMIDRegistered()
+	}
 	// Ensure WinRT is initialized on this thread (S_OK or S_FALSE or RPC_E_CHANGED_MODE are all usable)
 	procUIRoInitialize.Call(uiRoInitMultithreaded)
 
@@ -488,18 +493,27 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 	}
 	defer uiComRelease(mgrStatics)
 
-	appIDHS, err := uiCreateHString(vyltAppUserModelID)
-	if err != nil {
-		uiComRelease(toast)
-		return false
-	}
-	defer uiDeleteHString(appIDHS)
-
 	mgrVtbl := (*uiComObject)(unsafe.Pointer(mgrStatics)).vtbl
 	var notifier uintptr
-	if hr, _, _ := syscall.SyscallN(mgrVtbl[7], mgrStatics, appIDHS, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
-		uiComRelease(toast)
-		return false
+	if storeManaged {
+		// MSIX / Store package: use CreateToastNotifier() (slot 6) to bind to the official package AUMID.
+		if hr, _, _ := syscall.SyscallN(mgrVtbl[6], mgrStatics, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
+			uiComRelease(toast)
+			return false
+		}
+	} else {
+		appIDHS, err := uiCreateHString(vyltAppUserModelID)
+		if err != nil {
+			uiComRelease(toast)
+			return false
+		}
+		defer uiDeleteHString(appIDHS)
+
+		// Unpackaged Win32: use CreateToastNotifierWithId(appID) (slot 7).
+		if hr, _, _ := syscall.SyscallN(mgrVtbl[7], mgrStatics, appIDHS, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
+			uiComRelease(toast)
+			return false
+		}
 	}
 	defer uiComRelease(notifier)
 

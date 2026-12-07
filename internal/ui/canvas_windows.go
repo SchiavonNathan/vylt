@@ -241,8 +241,20 @@ func clamp01(v float32) float32 {
 
 // sdfRoundedBox returns signed distance from point (px, py) to a rounded box centered at origin with half-extents (bx, by) and radius r.
 func sdfRoundedBox(px, py, bx, by, r float32) float32 {
-	qx := float32(math.Abs(float64(px))) - (bx - r)
-	qy := float32(math.Abs(float64(py))) - (by - r)
+	if px < 0 {
+		px = -px
+	}
+	if py < 0 {
+		py = -py
+	}
+	qx := px - (bx - r)
+	qy := py - (by - r)
+	if qx <= 0 && qy <= 0 {
+		if qx > qy {
+			return qx - r
+		}
+		return qy - r
+	}
 	mx := qx
 	if mx < 0 {
 		mx = 0
@@ -251,15 +263,15 @@ func sdfRoundedBox(px, py, bx, by, r float32) float32 {
 	if my < 0 {
 		my = 0
 	}
-	outDist := float32(math.Hypot(float64(mx), float64(my)))
-	inDist := qx
-	if qy > inDist {
-		inDist = qy
+	var outDist float32
+	if mx == 0 {
+		outDist = my
+	} else if my == 0 {
+		outDist = mx
+	} else {
+		outDist = float32(math.Sqrt(float64(mx*mx + my*my)))
 	}
-	if inDist > 0 {
-		inDist = 0
-	}
-	return outDist + inDist - r
+	return outDist - r
 }
 
 func (c *canvas) FillRoundedRect(x, y, w, h, r float32, col rgba) {
@@ -276,6 +288,9 @@ func (c *canvas) FillRoundedRect(x, y, w, h, r float32, col rgba) {
 	cy := y + h/2
 	bx := w / 2
 	by := h / 2
+	innerX := bx - r
+	innerY := by - r
+	opaque := col.A == 255
 
 	minX := int(math.Floor(float64(x - 1)))
 	maxX := int(math.Ceil(float64(x + w + 1)))
@@ -296,12 +311,45 @@ func (c *canvas) FillRoundedRect(x, y, w, h, r float32, col rgba) {
 
 	for py := minY; py < maxY; py++ {
 		fy := float32(py) + 0.5 - cy
+		afy := fy
+		if afy < 0 {
+			afy = -afy
+		}
+		qy := afy - innerY
+		rowOff := py * c.w
 		for px := minX; px < maxX; px++ {
 			fx := float32(px) + 0.5 - cx
-			d := sdfRoundedBox(fx, fy, bx, by, r)
-			cov := clamp01(0.5 - d)
-			if cov > 0 {
-				c.blendPixel(px, py, col, cov)
+			afx := fx
+			if afx < 0 {
+				afx = -afx
+			}
+			qx := afx - innerX
+			var d float32
+			if qx <= 0 && qy <= 0 {
+				if qx > qy {
+					d = qx - r
+				} else {
+					d = qy - r
+				}
+			} else if qx <= 0 {
+				d = qy - r
+			} else if qy <= 0 {
+				d = qx - r
+			} else {
+				d = float32(math.Sqrt(float64(qx*qx+qy*qy))) - r
+			}
+			if d <= -0.5 {
+				if opaque {
+					off := (rowOff + px) * 4
+					c.pixels[off] = col.B
+					c.pixels[off+1] = col.G
+					c.pixels[off+2] = col.R
+					c.pixels[off+3] = 255
+				} else {
+					c.blendPixel(px, py, col, 1.0)
+				}
+			} else if d < 0.5 {
+				c.blendPixel(px, py, col, 0.5-d)
 			}
 		}
 	}
@@ -321,7 +369,10 @@ func (c *canvas) StrokeRoundedRect(x, y, w, h, r, strokeW float32, col rgba) {
 	cy := y + h/2
 	bx := w / 2
 	by := h / 2
+	innerX := bx - r
+	innerY := by - r
 	halfS := strokeW / 2
+	maxAbsD := halfS + 0.5
 
 	pad := strokeW + 2
 	minX := int(math.Floor(float64(x - pad)))
@@ -343,11 +394,47 @@ func (c *canvas) StrokeRoundedRect(x, y, w, h, r, strokeW float32, col rgba) {
 
 	for py := minY; py < maxY; py++ {
 		fy := float32(py) + 0.5 - cy
+		afy := fy
+		if afy < 0 {
+			afy = -afy
+		}
+		qy := afy - innerY
+		// Fast-skip check: rows completely inside the vertical interior span only need
+		// pixels near the left and right edges.
+		yDeepInside := afy < by-maxAbsD && qy <= 0
 		for px := minX; px < maxX; px++ {
 			fx := float32(px) + 0.5 - cx
-			d := float32(math.Abs(float64(sdfRoundedBox(fx, fy, bx, by, r)))) - halfS
-			cov := clamp01(0.5 - d)
-			if cov > 0 {
+			afx := fx
+			if afx < 0 {
+				afx = -afx
+			}
+			qx := afx - innerX
+			if yDeepInside && afx < bx-maxAbsD && qx <= 0 {
+				continue
+			}
+			var sd float32
+			if qx <= 0 && qy <= 0 {
+				if qx > qy {
+					sd = qx - r
+				} else {
+					sd = qy - r
+				}
+			} else if qx <= 0 {
+				sd = qy - r
+			} else if qy <= 0 {
+				sd = qx - r
+			} else {
+				sd = float32(math.Sqrt(float64(qx*qx+qy*qy))) - r
+			}
+			if sd < 0 {
+				sd = -sd
+			}
+			d := sd - halfS
+			if d < 0.5 {
+				cov := 0.5 - d
+				if cov > 1 {
+					cov = 1
+				}
 				c.blendPixel(px, py, col, cov)
 			}
 		}
@@ -371,11 +458,18 @@ func (c *canvas) FillCircle(cx, cy, r float32, col rgba) {
 	if maxY > c.h {
 		maxY = c.h
 	}
+	outerR := r + 0.5
+	outerR2 := outerR * outerR
 	for py := minY; py < maxY; py++ {
 		dy := float32(py) + 0.5 - cy
+		dy2 := dy * dy
 		for px := minX; px < maxX; px++ {
 			dx := float32(px) + 0.5 - cx
-			d := float32(math.Hypot(float64(dx), float64(dy))) - r
+			d2 := dx*dx + dy2
+			if d2 >= outerR2 {
+				continue
+			}
+			d := float32(math.Sqrt(float64(d2))) - r
 			cov := clamp01(0.5 - d)
 			if cov > 0 {
 				c.blendPixel(px, py, col, cov)
@@ -973,6 +1067,222 @@ func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32
 			}
 		}
 	}
+}
+
+// computeMarqueeOffset computes the smooth horizontal scroll offset (in pixels) for overflowing text:
+// pause at start -> steady scroll -> pause at end -> smooth cubic glide back to start.
+func computeMarqueeOffset(elapsedSec float64, overflowPx, speedPxPerSec float32) float32 {
+	if overflowPx <= 0.5 || speedPxPerSec <= 0 || elapsedSec <= 0 {
+		return 0
+	}
+	const (
+		pauseStart = 1.8
+		pauseEnd   = 1.6
+	)
+	scrollDur := float64(overflowPx) / float64(speedPxPerSec)
+	returnDur := scrollDur * 0.45
+	if returnDur < 0.45 {
+		returnDur = 0.45
+	}
+	if returnDur > 1.25 {
+		returnDur = 1.25
+	}
+	cycle := pauseStart + scrollDur + pauseEnd + returnDur
+	t := math.Mod(elapsedSec, cycle)
+	if t < 0 {
+		t += cycle
+	}
+	if t <= pauseStart {
+		return 0
+	}
+	t -= pauseStart
+	if t <= scrollDur {
+		return overflowPx * float32(t/scrollDur)
+	}
+	t -= scrollDur
+	if t <= pauseEnd {
+		return overflowPx
+	}
+	t -= pauseEnd
+	u := t / returnDur
+	if u > 1 {
+		u = 1
+	}
+	ease := u * u * (3.0 - 2.0*u)
+	return overflowPx * float32(1.0-ease)
+}
+
+// DrawTextAlphaMarquee renders antialiased text onto a transparent layered canvas.
+// When text fits inside w it draws normally; when overflowing it scrolls smoothly by offsetPx
+// with subpixel horizontal interpolation and soft alpha edge fades instead of truncating with "…".
+func (c *canvas) DrawTextAlphaMarquee(fontName, text string, x, y, w, h, sizePx float32, weight int32, col rgba, offsetPx, fadeW float32) float32 {
+	if text == "" || w <= 0 || h <= 0 {
+		return 0
+	}
+	if fontName == "" || fontName == "Segoe UI" || fontName == "Plus Jakarta Sans" {
+		fontName, weight = resolveUIFont(weight)
+	}
+	fullW := c.measureTextFace(fontName, text, sizePx, weight)
+	if fullW <= w+0.5 {
+		c.drawTextAlphaInternal(fontName, text, x, y, w, h, sizePx, weight, col, dtLeft, false)
+		return fullW
+	}
+
+	maxScroll := fullW - w
+	if offsetPx < 0 {
+		offsetPx = 0
+	}
+	if offsetPx > maxScroll {
+		offsetPx = maxScroll
+	}
+
+	sw := int(math.Ceil(float64(fullW))) + 4
+	sh := int(math.Ceil(float64(h))) + 2
+	if sw <= 0 || sh <= 0 {
+		return fullW
+	}
+	scratch := newCanvas(c.hdc, sw, sh)
+	if scratch == nil {
+		c.drawTextAlphaInternal(fontName, text, x, y, w, h, sizePx, weight, col, dtLeft, true)
+		return fullW
+	}
+	defer scratch.Close()
+	scratch.Clear(rgb(0, 0, 0))
+
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(weight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return fullW
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(scratch.hdc, hFont)
+	defer procSelectObject.Call(scratch.hdc, oldFont)
+
+	procSetBkMode.Call(scratch.hdc, transparentBkMode)
+	procSetTextColor.Call(scratch.hdc, 0x00FFFFFF)
+
+	rc := rect{
+		Left:   0,
+		Top:    0,
+		Right:  int32(sw),
+		Bottom: int32(math.Round(float64(h))),
+	}
+	u16, _ := syscall.UTF16FromString(text)
+	flags := uint32(dtLeft | dtVCenter | dtSingleLine | dtNoPrefix)
+	procDrawTextW.Call(
+		scratch.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+
+	ix := int(math.Floor(float64(x)))
+	iy := int(math.Floor(float64(y)))
+	viewW := int(math.Ceil(float64(w)))
+	if fadeW > w*0.24 {
+		fadeW = w * 0.24
+	}
+	leftFade := float32(0)
+	if offsetPx > 0.25 && fadeW > 1 {
+		leftFade = min32(fadeW, offsetPx*1.6)
+	}
+	rightRem := maxScroll - offsetPx
+	rightFade := float32(0)
+	if rightRem > 0.25 && fadeW > 1 {
+		rightFade = min32(fadeW, rightRem*1.6)
+	}
+
+	const inv3x255 = 1.0 / float32(3*255)
+	for sy := 0; sy < sh; sy++ {
+		dy := iy + sy
+		if dy < 0 || dy >= c.h {
+			continue
+		}
+		rowOff := sy * sw
+		for vx := 0; vx < viewW; vx++ {
+			dx := ix + vx
+			if dx < 0 || dx >= c.w {
+				continue
+			}
+			// Edge fade mask
+			mask := float32(1.0)
+			if leftFade > 0.5 && float32(vx) < leftFade {
+				mask *= clamp01((float32(vx) + 0.5) / leftFade)
+			}
+			if rightFade > 0.5 && float32(viewW-1-vx) < rightFade {
+				mask *= clamp01((float32(viewW-1-vx) + 0.5) / rightFade)
+			}
+			if mask <= 0.004 {
+				continue
+			}
+
+			srcF := float32(vx) + offsetPx
+			sx0 := int(math.Floor(float64(srcF)))
+			frac := srcF - float32(sx0)
+			sx1 := sx0 + 1
+
+			var cov0, cov1 float32
+			if sx0 >= 0 && sx0 < sw {
+				o := (rowOff + sx0) * 4
+				s0 := uint32(scratch.pixels[o]) + uint32(scratch.pixels[o+1]) + uint32(scratch.pixels[o+2])
+				if s0 > 0 {
+					cov0 = float32(s0) * inv3x255
+				}
+			}
+			if sx1 >= 0 && sx1 < sw {
+				o := (rowOff + sx1) * 4
+				s1 := uint32(scratch.pixels[o]) + uint32(scratch.pixels[o+1]) + uint32(scratch.pixels[o+2])
+				if s1 > 0 {
+					cov1 = float32(s1) * inv3x255
+				}
+			}
+			cov := (cov0*(1.0-frac) + cov1*frac) * mask
+			if cov > 0.004 {
+				c.blendPixel(dx, dy, col, cov)
+			}
+		}
+	}
+	return fullW
+}
+
+func (c *canvas) measureTextFace(fontName, text string, sizePx float32, weight int32) float32 {
+	if text == "" {
+		return 0
+	}
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(weight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(c.hdc, hFont)
+	defer procSelectObject.Call(c.hdc, oldFont)
+
+	u16, _ := syscall.UTF16FromString(text)
+	var sz struct{ cx, cy int32 }
+	procGetTextExtentPoint32W.Call(c.hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&sz)))
+	return float32(sz.cx)
 }
 
 // PremultiplyAlpha converts straight BGRA pixels to premultiplied BGRA for UpdateLayeredWindow.

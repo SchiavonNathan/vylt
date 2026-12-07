@@ -11,10 +11,16 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"vylt/internal/appenv"
 )
 
-// CanApplyInApp returns true if the release contains a downloadable binary or MSI asset.
+// CanApplyInApp returns true if the release contains a downloadable binary or MSI asset
+// and Vylt is not running inside a Microsoft Store / MSIX package.
 func (r *ReleaseInfo) CanApplyInApp() bool {
+	if appenv.IsStoreManaged() {
+		return false
+	}
 	return r != nil && (r.ExeURL != "" || r.MSIURL != "")
 }
 
@@ -22,6 +28,9 @@ func (r *ReleaseInfo) CanApplyInApp() bool {
 // helper to replace the running executable (or run the MSI silently) and relaunch Vylt once
 // the current process exits.
 func StageAndLaunchUpdate(ctx context.Context, rel *ReleaseInfo, onProgress func(pct int)) error {
+	if appenv.IsStoreManaged() {
+		return ErrStoreManaged
+	}
 	if rel == nil {
 		return errors.New("nil release")
 	}
@@ -44,7 +53,7 @@ func StageAndLaunchUpdate(ctx context.Context, rel *ReleaseInfo, onProgress func
 			// Fallback to temp directory if exe dir is read-only
 			staged = filepath.Join(os.TempDir(), "Vylt.exe.update")
 			if err2 := os.WriteFile(staged, data, 0o755); err2 != nil {
-				return fmt.Errorf("stage update binary: %w", err2)
+				return fmt.Errorf("%w: stage update binary: %v", ErrWriteFailed, err2)
 			}
 		}
 		return spawnExeSwapHelper(pid, staged, curExe)
@@ -57,7 +66,7 @@ func StageAndLaunchUpdate(ctx context.Context, rel *ReleaseInfo, onProgress func
 		}
 		msiPath := filepath.Join(os.TempDir(), "Vylt-Setup-update.msi")
 		if err := os.WriteFile(msiPath, data, 0o644); err != nil {
-			return fmt.Errorf("stage update msi: %w", err)
+			return fmt.Errorf("%w: stage update msi: %v", ErrWriteFailed, err)
 		}
 		return spawnMSIHelper(pid, msiPath, curExe)
 	}

@@ -37,6 +37,44 @@ type Strings struct {
 	LowestBattery  string
 	DetailsKicker  string
 	FooterHint     string
+	QuitConfirmBtn string
+	QuitConfirmHint string
+
+	// Empty state & diagnostics
+	EmptyTipWake     string
+	EmptyTipConn     string
+	EmptyTipSoftware string
+	EmptyHiddenFmt   string // fmt %d
+	EmptyViewHidden  string
+	EmptyRefreshBtn  string
+	EmptyDiagBtn     string
+	DiagSavedNotice  string
+	DiagFailedNotice string
+
+	// First-run quick tips
+	OnboardTitle      string
+	OnboardDismiss    string
+	OnboardTipDragBar string
+	OnboardTipMiddle  string
+	OnboardTipReorder string
+	OnboardTipTray    string
+
+	// Inline undo / action banners & link guard
+	LinkMenuHint     string
+	LinkNoCompatible string
+	BannerUndo       string
+	BannerLinkedFmt  string // fmt %s
+	BannerUnlinked   string
+	BannerHiddenFmt  string // fmt %s
+
+	// Lock taskbar position & autostart blocked feedback
+	LockBarPos             string
+	SubLockBarPos          string
+	MenuLockBarPos         string
+	AutostartBlockedUser   string
+	AutostartBlockedPolicy string
+	AutostartErrGeneric    string
+	AutostartOpenWin       string
 
 	// Device row menu & detail drawer
 	ShowOnBar        string
@@ -93,18 +131,35 @@ type Strings struct {
 	Cancel      string
 
 	// Settings view
-	SettingsTitle     string
-	TabGeneral        string
-	TabAlerts         string
-	TabSystem         string
-	SecTaskbar        string
-	SecAppearance     string
+	SettingsTitle       string
+	TabGeneral          string
+	TabVisual           string
+	TabMedia            string
+	TabThemes           string
+	TabAlerts           string
+	TabSystem           string
+	SecTaskbar          string
+	SecWidgetsVisual    string
+	SecLanguage         string
+	SecAppearance       string
+	SecBaseMode         string
+	SecGameThemes       string
+	ApplyTaskbarTheme   string
+	SubTaskbarTheme     string
+	TaskbarAnimLabel    string
+	SubTaskbarAnim      string
+	CustomSpritesLabel  string
+	SubCustomSprites    string
+	OpenFolderBtn       string
 	SecNotifications  string
 	SecBattAlerts     string
 	SecFocusGames     string
 	SecSystem         string
 	SecMonitoring     string
 	SecDevicesUpd     string
+	SecDevices        string
+	StoreManagedSub   string
+	StoreBadge        string
 	TaskbarBar        string
 	UltraCompactMode  string
 	SubCompactMode    string
@@ -134,9 +189,16 @@ type Strings struct {
 	UpdateAvailFmt    string // fmt %s
 	UpdateReadyFmt    string // fmt %s
 	UpdateClickCheck  string
-	UpdateDownloadFmt string // fmt %d
-	UpdateInstalling  string
-	UpdateFailed      string
+	UpdateDownloadFmt   string // fmt %d
+	UpdateInstalling    string
+	UpdateFailed        string
+	UpdateCheckFailed   string
+	UpdateRetry         string
+	UpdateErrNetwork    string
+	UpdateErrRateLimit  string
+	UpdateErrChecksum   string
+	UpdateErrPermission string
+	UpdateErrServer     string
 	PollInterval      string
 	HideOfflineAfter  string
 	LaptopBattery     string
@@ -161,8 +223,6 @@ type Strings struct {
 	Uninstall         string
 	Language          string
 	LangAuto          string
-	OpenJSON          string
-	Diagnostics       string
 	Back              string
 
 	// Toast action buttons
@@ -177,8 +237,33 @@ type Strings struct {
 	MenuShowBar      string
 	MenuCompactBar   string
 	MenuResetBarPos  string
-	MenuWinTrayCfg   string
+	MenuShowMediaBar string
+	MenuMediaCompact string
+	MenuResetMediaPos string
+	MenuWinTrayCfg    string
 	MenuLowAlertFmt  string // fmt %d
+
+	// Multimedia widget & flyout
+	SecMedia            string
+	MediaTitle          string
+	MediaNowPlaying     string
+	MediaPaused         string
+	MediaNoMedia        string
+	MediaNoMediaSub     string
+	MediaActiveOutput   string
+	MediaSessionFmt     string // fmt %s
+	MediaOpenBatteries  string
+	MediaOutputsBtnFmt  string // fmt %d
+	MediaMixerBtnFmt    string // fmt %d
+	MediaMixerEmpty     string
+	MediaSystemSounds   string
+	MediaWidgetLabel    string
+	SubMediaWidget      string
+	MediaCompactLabel   string
+	SubMediaCompact     string
+	MediaAutoHideLabel  string
+	SubMediaAutoHide    string
+	MediaPosition       string
 	MenuFullAlert    string
 	MenuAutoHideFmt  string // fmt %d
 	MenuAutoHideDef  string
@@ -205,6 +290,7 @@ type Strings struct {
 	InstUninstalledBody  string
 	InstErrInstallTitle  string
 	InstErrUninstTitle   string
+	InstStoreManagedErr  string
 	ShortcutDesc         string
 }
 
@@ -228,9 +314,43 @@ var ptStrings = Strings{
 	InUse:          "Em uso",
 	LastReading:    "Última leitura",
 	ActiveCountFmt: "%d ativos",
-	LowestBattery:  "MENOR BATERIA",
-	DetailsKicker:  "DETALHES",
-	FooterHint:     "Clique num card p/ ações",
+	LowestBattery:   "MENOR BATERIA",
+	DetailsKicker:   "DETALHES",
+	FooterHint:      "Clique num card p/ ações",
+	QuitConfirmBtn:  "Encerrar Vylt?",
+	QuitConfirmHint: "Fecha o app e os widgets da barra",
+
+	EmptyTipWake:     "Mova o mouse ou ligue o periférico para despertar",
+	EmptyTipConn:     "Confira o dongle 2.4 GHz ou o Bluetooth do Windows",
+	EmptyTipSoftware: "Softwares de fabricante podem travar a leitura HID",
+	EmptyHiddenFmt:   "%d dispositivo(s) oculto(s)",
+	EmptyViewHidden:  "Ver ocultos",
+	EmptyRefreshBtn:  "Atualizar",
+	EmptyDiagBtn:     "Diagnóstico",
+	DiagSavedNotice:  "Diagnóstico salvo e aberto",
+	DiagFailedNotice: "Falha ao salvar diagnóstico",
+
+	OnboardTitle:      "Dicas rápidas",
+	OnboardDismiss:    "Entendi",
+	OnboardTipDragBar: "Arraste os widgets na barra para posicionar",
+	OnboardTipMiddle:  "Clique do meio na barra alterna modo compacto",
+	OnboardTipReorder: "Arraste os cards aqui para mudar a ordem",
+	OnboardTipTray:    "Ícone oculto? Procure no menu ^ da bandeja",
+
+	LinkMenuHint:     "Mescla neste card (2.4 GHz + Bluetooth):",
+	LinkNoCompatible: "Nenhum par compatível (mesmo tipo)",
+	BannerUndo:       "Desfazer",
+	BannerLinkedFmt:  "Vinculado com %s",
+	BannerUnlinked:   "Vínculo dual-mode removido",
+	BannerHiddenFmt:  "%s ocultado",
+
+	LockBarPos:             "Travar posição",
+	SubLockBarPos:          "Evita arrastar widgets sem querer",
+	MenuLockBarPos:         "Travar Posição dos Widgets",
+	AutostartBlockedUser:   "Bloqueado no Windows · ative em Inicialização",
+	AutostartBlockedPolicy: "Bloqueado por política do sistema",
+	AutostartErrGeneric:    "Não foi possível alterar inicialização",
+	AutostartOpenWin:       "Abrir",
 
 	ShowOnBar:        "Mostrar na Barra",
 	MuteAlerts:       "Silenciar alertas",
@@ -283,18 +403,35 @@ var ptStrings = Strings{
 	Save:        "Salvar",
 	Cancel:      "Cancelar",
 
-	SettingsTitle:     "Configurações",
-	TabGeneral:        "Geral",
-	TabAlerts:         "Alertas",
-	TabSystem:         "Sistema",
-	SecTaskbar:        "Barra de tarefas",
-	SecAppearance:     "Aparência e idioma",
+	SettingsTitle:       "Configurações",
+	TabGeneral:          "Geral",
+	TabVisual:           "Visual",
+	TabMedia:            "Mídia",
+	TabThemes:           "Temas",
+	TabAlerts:           "Alertas",
+	TabSystem:           "Sistema",
+	SecTaskbar:          "Barra de tarefas",
+	SecWidgetsVisual:    "Estilo dos widgets",
+	SecLanguage:         "Idioma",
+	SecAppearance:       "Aparência e idioma",
+	SecBaseMode:         "Modo padrão",
+	SecGameThemes:       "Temas (Arcade & Sci-Fi)",
+	ApplyTaskbarTheme:   "Aplicar na Barra de Tarefas",
+	SubTaskbarTheme:     "Cores e estilo do tema no widget",
+	TaskbarAnimLabel:    "Animação na Barra de Tarefas",
+	SubTaskbarAnim:      "Animações do tema e sprites customizados",
+	CustomSpritesLabel:  "Sprites & GIFs customizados",
+	SubCustomSprites:    "Coloque seus próprios GIFs/PNGs por tema",
+	OpenFolderBtn:       "Pasta",
 	SecNotifications:  "Notificações",
 	SecBattAlerts:     "Notificações de bateria",
 	SecFocusGames:     "Foco e jogos",
 	SecSystem:         "Sistema",
 	SecMonitoring:     "Monitoramento",
 	SecDevicesUpd:     "Dispositivos e atualizações",
+	SecDevices:        "Dispositivos",
+	StoreManagedSub:   "Atualizações gerenciadas pela Microsoft Store",
+	StoreBadge:        "Store",
 	TaskbarBar:        "Widget na barra",
 	UltraCompactMode:  "Modo compacto",
 	SubCompactMode:    "Apenas ícone e porcentagem",
@@ -324,9 +461,16 @@ var ptStrings = Strings{
 	UpdateAvailFmt:    "Instalar %s",
 	UpdateReadyFmt:    "%s disponível para instalar",
 	UpdateClickCheck:  "Clique para verificar atualizações",
-	UpdateDownloadFmt: "Baixando %d%%…",
-	UpdateInstalling:  "Instalando…",
-	UpdateFailed:      "Falhou · tentar",
+	UpdateDownloadFmt:   "Baixando %d%%…",
+	UpdateInstalling:    "Instalando…",
+	UpdateFailed:        "Falhou · tentar",
+	UpdateCheckFailed:   "Falha ao verificar",
+	UpdateRetry:         "Tentar",
+	UpdateErrNetwork:    "Falha de conexão",
+	UpdateErrRateLimit:  "Limite da API · aguarde",
+	UpdateErrChecksum:   "Verificação SHA-256 falhou",
+	UpdateErrPermission: "Sem permissão p/ gravar",
+	UpdateErrServer:     "Erro no servidor GitHub",
 	PollInterval:      "Intervalo de leitura",
 	HideOfflineAfter:  "Ocultar offline após",
 	LaptopBattery:     "Bateria do notebook",
@@ -351,8 +495,6 @@ var ptStrings = Strings{
 	Uninstall:         "Desinstalar",
 	Language:          "Idioma",
 	LangAuto:          "Auto",
-	OpenJSON:          "Abrir JSON",
-	Diagnostics:       "Diagnóstico",
 	Back:              "Voltar",
 
 	ToastSnooze1h: "Adiar 1h",
@@ -362,10 +504,34 @@ var ptStrings = Strings{
 	TrayNoDevice:    "Vylt — Nenhum dispositivo",
 	MenuOpenPanel:   "Abrir Painel",
 	MenuRefreshNow:  "Atualizar Agora",
-	MenuShowBar:     "Mostrar Barra na Taskbar",
-	MenuCompactBar:  "Barra Ultra-compacta (só menor %)",
-	MenuResetBarPos: "Redefinir Posição da Barra",
-	MenuWinTrayCfg:  "Config. da Bandeja do Windows...",
+	MenuShowBar:      "Mostrar Barra na Taskbar",
+	MenuCompactBar:   "Barra Ultra-compacta (só menor %)",
+	MenuResetBarPos:  "Redefinir Posição da Barra",
+	MenuShowMediaBar: "Mostrar Multimídia na Taskbar",
+	MenuMediaCompact: "Multimídia Ultra-compacta",
+	MenuResetMediaPos: "Redefinir Posição da Multimídia",
+	MenuWinTrayCfg:    "Config. da Bandeja do Windows...",
+
+	SecMedia:           "Multimídia na barra",
+	MediaTitle:         "Multimídia",
+	MediaNowPlaying:    "TOCANDO AGORA",
+	MediaPaused:        "PAUSADO",
+	MediaNoMedia:       "Nenhuma mídia ativa",
+	MediaNoMediaSub:    "Toque algo no Spotify, navegador ou player",
+	MediaActiveOutput:  "Saída padrão",
+	MediaSessionFmt:    "Sessão ativa: %s",
+	MediaOpenBatteries: "Ver Baterias →",
+	MediaOutputsBtnFmt: "Saídas (%d)",
+	MediaMixerBtnFmt:   "Mixer (%d)",
+	MediaMixerEmpty:    "Nenhum app com áudio ativo",
+	MediaSystemSounds:  "Sons do sistema",
+	MediaWidgetLabel:   "Widget de multimídia",
+	SubMediaWidget:     "Ilha independente na barra de tarefas",
+	MediaCompactLabel:  "Multimídia compacta",
+	SubMediaCompact:    "Capa mini, título e play/pause",
+	MediaAutoHideLabel: "Ocultar sem mídia",
+	SubMediaAutoHide:   "Esconde o widget quando nada toca",
+	MediaPosition:      "Posição da multimídia",
 	MenuLowAlertFmt: "Alertar bateria baixa (<%d%%)",
 	MenuFullAlert:   "Avisar carga completa (100%)",
 	MenuAutoHideFmt: "Ocultar offline após %d min",
@@ -392,6 +558,7 @@ var ptStrings = Strings{
 	InstUninstalledBody:  "Vylt foi removido com sucesso do sistema.",
 	InstErrInstallTitle:  "Vylt — Erro na instalação",
 	InstErrUninstTitle:   "Vylt — Erro ao desinstalar",
+	InstStoreManagedErr:  "Esta versão do Vylt é gerenciada pela Microsoft Store. Use Configurações do Windows → Aplicativos para gerenciar ou desinstalar.",
 	ShortcutDesc:         "Vylt - Monitor de Bateria Sem Fio",
 }
 
@@ -415,9 +582,43 @@ var enStrings = Strings{
 	InUse:          "Active",
 	LastReading:    "Last reading",
 	ActiveCountFmt: "%d active",
-	LowestBattery:  "LOWEST BATTERY",
-	DetailsKicker:  "DETAILS",
-	FooterHint:     "Click a card for actions",
+	LowestBattery:   "LOWEST BATTERY",
+	DetailsKicker:   "DETAILS",
+	FooterHint:      "Click a card for actions",
+	QuitConfirmBtn:  "Quit Vylt?",
+	QuitConfirmHint: "Closes app & taskbar widgets",
+
+	EmptyTipWake:     "Move your mouse or wake the device from standby",
+	EmptyTipConn:     "Check your 2.4 GHz dongle or Windows Bluetooth",
+	EmptyTipSoftware: "Vendor apps can occasionally lock the HID channel",
+	EmptyHiddenFmt:   "%d hidden device(s)",
+	EmptyViewHidden:  "View hidden",
+	EmptyRefreshBtn:  "Refresh",
+	EmptyDiagBtn:     "Diagnostics",
+	DiagSavedNotice:  "Diagnostics saved and opened",
+	DiagFailedNotice: "Failed to save diagnostics",
+
+	OnboardTitle:      "Quick tips",
+	OnboardDismiss:    "Got it",
+	OnboardTipDragBar: "Drag taskbar widgets horizontally to reposition",
+	OnboardTipMiddle:  "Middle-click the bar to toggle compact mode",
+	OnboardTipReorder: "Drag device cards here to reorder",
+	OnboardTipTray:    "Icon hidden? Check the ^ system tray menu",
+
+	LinkMenuHint:     "Merge into this card (2.4 GHz + Bluetooth):",
+	LinkNoCompatible: "No compatible pair (same device type)",
+	BannerUndo:       "Undo",
+	BannerLinkedFmt:  "Linked with %s",
+	BannerUnlinked:   "Dual-mode link removed",
+	BannerHiddenFmt:  "%s hidden",
+
+	LockBarPos:             "Lock position",
+	SubLockBarPos:          "Prevent accidental widget dragging",
+	MenuLockBarPos:         "Lock Widget Positions",
+	AutostartBlockedUser:   "Blocked by Windows · enable in Startup Apps",
+	AutostartBlockedPolicy: "Blocked by system policy",
+	AutostartErrGeneric:    "Could not change startup setting",
+	AutostartOpenWin:       "Open",
 
 	ShowOnBar:        "Show on Taskbar",
 	MuteAlerts:       "Mute alerts",
@@ -470,18 +671,35 @@ var enStrings = Strings{
 	Save:        "Save",
 	Cancel:      "Cancel",
 
-	SettingsTitle:     "Settings",
-	TabGeneral:        "General",
-	TabAlerts:         "Alerts",
-	TabSystem:         "System",
-	SecTaskbar:        "Taskbar",
-	SecAppearance:     "Appearance & language",
+	SettingsTitle:       "Settings",
+	TabGeneral:          "General",
+	TabVisual:           "Visual",
+	TabMedia:            "Media",
+	TabThemes:           "Themes",
+	TabAlerts:           "Alerts",
+	TabSystem:           "System",
+	SecTaskbar:          "Taskbar",
+	SecWidgetsVisual:    "Widget appearance",
+	SecLanguage:         "Language",
+	SecAppearance:       "Appearance & language",
+	SecBaseMode:         "Standard mode",
+	SecGameThemes:       "Themes (Arcade & Sci-Fi)",
+	ApplyTaskbarTheme:   "Apply to Taskbar",
+	SubTaskbarTheme:     "Theme colors and style on widget",
+	TaskbarAnimLabel:    "Taskbar Animation",
+	SubTaskbarAnim:      "Animated theme stage & custom sprites",
+	CustomSpritesLabel:  "Custom Sprites & GIFs",
+	SubCustomSprites:    "Drop your own animated GIFs/PNGs per theme",
+	OpenFolderBtn:       "Folder",
 	SecNotifications:  "Notifications",
 	SecBattAlerts:     "Battery notifications",
 	SecFocusGames:     "Focus & gaming",
 	SecSystem:         "System",
 	SecMonitoring:     "Monitoring",
 	SecDevicesUpd:     "Devices & updates",
+	SecDevices:        "Devices",
+	StoreManagedSub:   "Updates managed by Microsoft Store",
+	StoreBadge:        "Store",
 	TaskbarBar:        "Taskbar widget",
 	UltraCompactMode:  "Compact mode",
 	SubCompactMode:    "Icon and percentage only",
@@ -511,9 +729,16 @@ var enStrings = Strings{
 	UpdateAvailFmt:    "Install %s",
 	UpdateReadyFmt:    "%s available to install",
 	UpdateClickCheck:  "Click to check for updates",
-	UpdateDownloadFmt: "Downloading %d%%…",
-	UpdateInstalling:  "Installing…",
-	UpdateFailed:      "Failed · retry",
+	UpdateDownloadFmt:   "Downloading %d%%…",
+	UpdateInstalling:    "Installing…",
+	UpdateFailed:        "Failed · retry",
+	UpdateCheckFailed:   "Check failed",
+	UpdateRetry:         "Retry",
+	UpdateErrNetwork:    "Connection failed",
+	UpdateErrRateLimit:  "Rate limit · try later",
+	UpdateErrChecksum:   "SHA-256 check failed",
+	UpdateErrPermission: "Write permission denied",
+	UpdateErrServer:     "GitHub server error",
 	PollInterval:      "Poll interval",
 	HideOfflineAfter:  "Hide offline after",
 	LaptopBattery:     "Laptop battery",
@@ -538,8 +763,6 @@ var enStrings = Strings{
 	Uninstall:         "Uninstall",
 	Language:          "Language",
 	LangAuto:          "Auto",
-	OpenJSON:          "Open JSON",
-	Diagnostics:       "Diagnostics",
 	Back:              "Back",
 
 	ToastSnooze1h: "Snooze 1h",
@@ -549,10 +772,34 @@ var enStrings = Strings{
 	TrayNoDevice:    "Vylt — No devices",
 	MenuOpenPanel:   "Open Panel",
 	MenuRefreshNow:  "Refresh Now",
-	MenuShowBar:     "Show Taskbar Bar",
-	MenuCompactBar:  "Ultra-compact Bar (lowest %)",
-	MenuResetBarPos: "Reset Bar Position",
-	MenuWinTrayCfg:  "Windows Taskbar Settings...",
+	MenuShowBar:      "Show Taskbar Bar",
+	MenuCompactBar:   "Ultra-compact Bar (lowest %)",
+	MenuResetBarPos:  "Reset Bar Position",
+	MenuShowMediaBar: "Show Media on Taskbar",
+	MenuMediaCompact: "Ultra-compact Media",
+	MenuResetMediaPos: "Reset Media Position",
+	MenuWinTrayCfg:    "Windows Taskbar Settings...",
+
+	SecMedia:           "Taskbar multimedia",
+	MediaTitle:         "Multimedia",
+	MediaNowPlaying:    "NOW PLAYING",
+	MediaPaused:        "PAUSED",
+	MediaNoMedia:       "No active media",
+	MediaNoMediaSub:    "Play something in Spotify, browser or player",
+	MediaActiveOutput:  "Default output",
+	MediaSessionFmt:    "Active session: %s",
+	MediaOpenBatteries: "Batteries →",
+	MediaOutputsBtnFmt: "Outputs (%d)",
+	MediaMixerBtnFmt:   "Mixer (%d)",
+	MediaMixerEmpty:    "No active audio apps",
+	MediaSystemSounds:  "System Sounds",
+	MediaWidgetLabel:   "Multimedia widget",
+	SubMediaWidget:     "Independent island on taskbar",
+	MediaCompactLabel:  "Compact media",
+	SubMediaCompact:    "Mini cover, title and play/pause",
+	MediaAutoHideLabel: "Auto-hide when idle",
+	SubMediaAutoHide:   "Hide widget when nothing is playing",
+	MediaPosition:      "Media position",
 	MenuLowAlertFmt: "Low battery alert (<%d%%)",
 	MenuFullAlert:   "Full charge alert (100%)",
 	MenuAutoHideFmt: "Hide offline after %d min",
@@ -579,6 +826,7 @@ var enStrings = Strings{
 	InstUninstalledBody:  "Vylt has been successfully removed from your system.",
 	InstErrInstallTitle:  "Vylt — Install Error",
 	InstErrUninstTitle:   "Vylt — Uninstall Error",
+	InstStoreManagedErr:  "This copy of Vylt is managed by Microsoft Store. Use Windows Settings → Apps to manage or uninstall it.",
 	ShortcutDesc:         "Vylt - Wireless Battery Monitor",
 }
 

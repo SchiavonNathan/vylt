@@ -1,0 +1,178 @@
+//go:build windows
+
+package ui
+
+import (
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"vylt/internal/battery"
+	"vylt/internal/media"
+)
+
+func TestComputeMediaWidgetXY(t *testing.T) {
+	target := taskbarTarget{
+		Index:     1,
+		IsPrimary: true,
+		TrayRc:    rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080},
+		MonRc:     rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+	}
+
+	// Default auto-placement: left side of taskbar, detached from battery bar on the right
+	x, y := computeMediaWidgetXY(target, 252, 36, 1.0, -1, true)
+	if x != 14 {
+		t.Fatalf("expected auto left x=14, got %d", x)
+	}
+	if y != 1038 {
+		t.Fatalf("expected centered y=1038, got %d", y)
+	}
+
+	// User-dragged X is preserved independently
+	x2, _ := computeMediaWidgetXY(target, 252, 36, 1.0, 420, true)
+	if x2 != 420 {
+		t.Fatalf("expected saved x=420, got %d", x2)
+	}
+
+	// Clamped cleanly inside right edge
+	x3, _ := computeMediaWidgetXY(target, 252, 36, 1.0, 2000, true)
+	if x3 != 1920-252-6 {
+		t.Fatalf("expected clamped x=%d, got %d", 1920-252-6, x3)
+	}
+}
+
+func TestMediaWidgetHitTest(t *testing.T) {
+	w := &MediaWidget{scale: 1.0}
+	cw, ch := float32(252), float32(36)
+	prevR, playR, nextR := w.buttonRects(cw, ch, 1.0, false)
+
+	if got := w.hitTestBtn(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, cw, ch, 1.0, false); got != "prev" {
+		t.Fatalf("expected prev, got %q", got)
+	}
+	if got := w.hitTestBtn(playR.X+playR.W/2, playR.Y+playR.H/2, cw, ch, 1.0, false); got != "play" {
+		t.Fatalf("expected play, got %q", got)
+	}
+	if got := w.hitTestBtn(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, cw, ch, 1.0, false); got != "next" {
+		t.Fatalf("expected next, got %q", got)
+	}
+	if got := w.hitTestBtn(40, 16, cw, ch, 1.0, false); got != "body" {
+		t.Fatalf("expected body, got %q", got)
+	}
+}
+
+func TestMediaHeadlessRenderPreviews(t *testing.T) {
+	mgr := media.NewManager()
+	mgr.SetDemoMode(true)
+	sn := mgr.Snapshot()
+
+	devs := []battery.DeviceBattery{
+		{ID: "m1", Name: "ATK Dragonfly A9", Type: battery.TypeMouse, Level: 84, State: battery.StateDischarging},
+		{ID: "h1", Name: "MCHOSE V9 PRO", Vendor: "MCHOSE", Type: battery.TypeHeadset, Connection: "2.4 GHz", Level: 62, State: battery.StateCharging},
+		{ID: "k1", Name: "Aula F75", Type: battery.TypeKeyboard, Level: 100, State: battery.StateFull},
+	}
+
+	outDir := os.Getenv("VYLT_MEDIA_PREVIEW_DIR")
+
+	saveComposite := func(name string, c *canvas, bg color.NRGBA) {
+		if outDir == "" {
+			return
+		}
+		_ = os.MkdirAll(outDir, 0o755)
+		img := image.NewNRGBA(image.Rect(0, 0, c.w, c.h))
+		for y := 0; y < c.h; y++ {
+			for x := 0; x < c.w; x++ {
+				off := (y*c.w + x) * 4
+				sb, sg, sr, sa := c.pixels[off], c.pixels[off+1], c.pixels[off+2], c.pixels[off+3]
+				a := float64(sa) / 255.0
+				r := uint8(float64(sr)*a + float64(bg.R)*(1-a) + 0.5)
+				g := uint8(float64(sg)*a + float64(bg.G)*(1-a) + 0.5)
+				b := uint8(float64(sb)*a + float64(bg.B)*(1-a) + 0.5)
+				img.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		_ = png.Encode(f, img)
+	}
+
+	// 1. Taskbar MediaWidget renders (2x HiDPI crispness)
+	w := &MediaWidget{scale: 2.0, animTick: 4}
+	for _, tc := range []struct {
+		name    string
+		light   bool
+		compact bool
+		hover   bool
+		btn     string
+		bg      color.NRGBA
+	}{
+		{"widget_dark_default.png", false, false, false, "", color.NRGBA{28, 31, 38, 255}},
+		{"widget_dark_hover.png", false, false, true, "play", color.NRGBA{28, 31, 38, 255}},
+		{"widget_dark_compact.png", false, true, false, "", color.NRGBA{28, 31, 38, 255}},
+		{"widget_light_default.png", true, false, false, "", color.NRGBA{235, 240, 246, 255}},
+	} {
+		pw, ph := w.computeSizeForScale(tc.compact, 2.0)
+		c := newCanvas(0, int(pw), int(ph))
+		if c == nil {
+			t.Fatalf("newCanvas failed for %s", tc.name)
+		}
+		w.renderToCanvasEx(c, sn, tc.light, tc.compact, 2.0, tc.hover, tc.btn)
+		saveComposite(tc.name, c, tc.bg)
+		c.Close()
+	}
+
+	// 2. MediaFlyout renders (Dark & Light — BitBlt opaque window surface)
+	saveOpaque := func(name string, c *canvas) {
+		if outDir == "" {
+			return
+		}
+		_ = os.MkdirAll(outDir, 0o755)
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		_ = png.Encode(f, c.ToImage())
+	}
+
+	mf := &MediaFlyout{scale: 2.0, eqTick: 3}
+	hLog := mf.desiredHeight(sn)
+	for _, tc := range []struct {
+		name  string
+		light bool
+		mode  int
+	}{
+		{"flyout_dark.png", false, mediaPanelClosed},
+		{"flyout_light.png", true, mediaPanelClosed},
+		{"flyout_outputs_dark.png", false, mediaPanelOutputs},
+		{"flyout_mixer_dark.png", false, mediaPanelMixer},
+		{"flyout_mixer_light.png", true, mediaPanelMixer},
+	} {
+		mf.panelMode = tc.mode
+		hCur := mf.desiredHeight(sn)
+		c := newCanvas(0, int(mediaFlyoutWidthLog*2), int(hCur*2))
+		if c == nil {
+			t.Fatalf("newCanvas failed for %s", tc.name)
+		}
+		mf.renderToCanvas(c, sn, devs, tc.light)
+		saveOpaque(tc.name, c)
+		c.Close()
+	}
+	mf.panelMode = mediaPanelClosed
+	_ = hLog
+
+	// 3. MediaTooltip render (BitBlt opaque window surface)
+	mt := &MediaTooltip{scale: 2.0}
+	cTip := newCanvas(0, int(mediaTipWidthLog*2), int(mediaTipHeightLog*2))
+	if cTip == nil {
+		t.Fatalf("newCanvas failed for tooltip")
+	}
+	mt.renderToCanvas(cTip, sn, false)
+	saveOpaque("tooltip_dark.png", cTip)
+	cTip.Close()
+}

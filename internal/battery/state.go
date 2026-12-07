@@ -42,9 +42,51 @@ func loadStateFile(dir string) *StateFile {
 	}
 	var loaded StateFile
 	if json.Unmarshal(data, &loaded) == nil && loaded.Devices != nil {
+		for _, rec := range loaded.Devices {
+			if rec != nil && len(rec.DischargeTrace) > 1 {
+				rec.DischargeTrace = sanitizeDischargeTrace(rec.DischargeTrace)
+			}
+		}
 		sf.Devices = loaded.Devices
 	}
 	return sf
+}
+
+// sanitizeDischargeTrace cleans legacy persisted traces on load by trimming samples prior
+// to an undetected offline recharge jump and collapsing brief oscillation spikes/duplicates.
+func sanitizeDischargeTrace(in []Sample) []Sample {
+	if len(in) <= 1 {
+		return in
+	}
+	resetIdx := 0
+	minSoFar := in[0].Level
+	for i := 1; i < len(in); i++ {
+		lvl := in[i].Level
+		if lvl >= in[i-1].Level+15 || lvl >= minSoFar+20 {
+			resetIdx = i
+			minSoFar = lvl
+		} else if lvl < minSoFar {
+			minSoFar = lvl
+		}
+	}
+	trimmed := in[resetIdx:]
+	if len(trimmed) <= 1 {
+		return cloneSamples(trimmed)
+	}
+
+	out := make([]Sample, 0, len(trimmed))
+	for _, sm := range trimmed {
+		n := len(out)
+		if n >= 2 && out[n-2].Level == sm.Level && sm.Time.Sub(out[n-1].Time) < 2*time.Minute {
+			out = out[:n-1]
+			n = len(out)
+		}
+		if n >= 1 && out[n-1].Level == sm.Level && sm.Time.Sub(out[n-1].Time) < 5*time.Minute {
+			continue
+		}
+		out = append(out, sm)
+	}
+	return out
 }
 
 func saveStateFile(dir string, sf *StateFile) {
@@ -162,20 +204,18 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 		}
 	}
 
-	// Peak level seen in current discharge trace (or previous reading) to distinguish real offline
-	// recharges (+25% above peak) from coarse 10% voltage-step bounces (e.g., 30% -> 20% -> 30%).
-	peakLevel := prevKnown
+	// Minimum level seen in current discharge trace (or previous reading) to distinguish real
+	// offline recharges (+15% single jump or +20% above cycle low) from coarse 5-10% voltage
+	// bounces (e.g., 30% -> 20% -> 30%).
 	prevMinLevel := prevKnown
 	for _, sm := range rec.DischargeTrace {
-		if sm.Level > peakLevel {
-			peakLevel = sm.Level
-		}
 		if prevMinLevel < 0 || sm.Level < prevMinLevel {
 			prevMinLevel = sm.Level
 		}
 	}
 
-	rechargedOffline := peakLevel >= 0 && level >= peakLevel+25
+	rechargedOffline := (prevKnown >= 0 && level >= prevKnown+15) ||
+		(prevMinLevel >= 0 && level >= prevMinLevel+20)
 	if rechargedOffline {
 		rec.LastChargedAt = now
 		rec.CycleFromCharge = true
@@ -196,7 +236,7 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 	}
 
 	// Record discharge curve samples:
-	// - Always capture level changes (including temporary coarse-step bounces without wiping history)
+	// - Always capture level changes (collapsing brief <2m back-and-forth spikes)
 	// - Also capture periodic samples every 10 minutes so steady coarse-step devices still show a timeline
 	if len(rec.DischargeTrace) == 0 {
 		rec.DischargeTrace = []Sample{{Time: now, Level: level}}
@@ -205,9 +245,10 @@ func (sf *StateFile) recordSample(id string, level int, state ChargeState, now t
 		last := rec.DischargeTrace[len(rec.DischargeTrace)-1]
 		shouldAppend := false
 		if level != last.Level {
-			// Avoid rapid sub-minute oscillation spam by updating the latest sample if < 45s old
-			if len(rec.DischargeTrace) >= 2 && now.Sub(last.Time) < 45*time.Second && rec.DischargeTrace[len(rec.DischargeTrace)-2].Level == level {
-				rec.DischargeTrace[len(rec.DischargeTrace)-1] = Sample{Time: now, Level: level}
+			// Collapse rapid back-and-forth oscillation spikes (< 2 min) instead of leaving
+			// duplicate consecutive samples that evict hours of real discharge history.
+			if len(rec.DischargeTrace) >= 2 && now.Sub(last.Time) < 2*time.Minute && rec.DischargeTrace[len(rec.DischargeTrace)-2].Level == level {
+				rec.DischargeTrace = rec.DischargeTrace[:len(rec.DischargeTrace)-1]
 				dirty = true
 			} else {
 				shouldAppend = true

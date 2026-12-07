@@ -4,12 +4,12 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
+	"vylt/internal/appenv"
 	"vylt/internal/autostart"
 	"vylt/internal/battery"
 	"vylt/internal/config"
@@ -20,19 +20,25 @@ import (
 
 const (
 	settingsTabGeneral = 0
-	settingsTabAlerts  = 1
-	settingsTabSystem  = 2
+	settingsTabVisual  = 1
+	settingsTabAlerts  = 2
+	settingsTabSystem  = 3
+	// settingsTabThemes is an alias for the unified Visual personalization tab.
+	settingsTabThemes = settingsTabVisual
 
-	settingsHeaderH    float32 = 44
-	settingsTabsWrapH  float32 = 46
-	settingsFooterH    float32 = 42
-	settingsRowH       float32 = 40
-	settingsSubRowH    float32 = 48
-	settingsHiddenRowH float32 = 54
-	settingsSecTitleH  float32 = 22
-	settingsSecGap     float32 = 12
-	settingsNoteCardH  float32 = 54
-	settingsUpdCardH   float32 = 58
+	settingsHeaderH      float32 = 44
+	settingsTabsWrapH    float32 = 46
+	settingsFooterH      float32 = 42
+	settingsRowH         float32 = 40
+	settingsSubRowH      float32 = 48
+	settingsHiddenRowH   float32 = 54
+	settingsSecTitleH    float32 = 22
+	settingsSecGap       float32 = 12
+	settingsNoteCardH    float32 = 54
+	settingsUpdCardH     float32 = 58
+	settingsThemeCardH  float32 = 52
+	settingsThemeGap    float32 = 7
+	settingsMaxLogicalH float32 = 548
 )
 
 var (
@@ -58,23 +64,38 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 	}
 
 	switch tab {
+	case settingsTabVisual:
+		rows := float32((len(gameThemeCatalog) + 1) / 2)
+		gridH := rows*settingsThemeCardH + (rows-1)*settingsThemeGap
+		// Sec1: Base mode + Sec2: Theme cards + Sec3: Widget visuals (5 rows incl. custom sprites folder)
+		bodyH = (settingsSecTitleH + 34) +
+			settingsSecGap + (settingsSecTitleH + gridH) +
+			settingsSecGap + (settingsSecTitleH + 5*settingsSubRowH) + 14
 	case settingsTabAlerts:
-		// Sec1: title(18) + 3 rows(48+40+48=136) + gap(12) + Sec2: title(18) + 1 row(48) + gap(12) + note(46) + bot(14)
+		// Sec1: title(22) + 3 rows(48+40+48=136) + gap(12) + Sec2: title(22) + 1 row(48) + gap(12) + note(54) + bot(14)
 		bodyH = (settingsSecTitleH + settingsSubRowH + settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH) +
 			settingsSecGap + settingsNoteCardH + 14
 	case settingsTabSystem:
-		// Sec1: title(18) + 4 rows(160) + gap(12) + Sec2: title(18) + 2 rows(80) + gap(12) + updCard(58) + bot(14)
-		bodyH = (settingsSecTitleH + 4*settingsRowH) +
-			settingsSecGap + (settingsSecTitleH + 2*settingsRowH) +
+		sec2Rows := float32(2)
+		if appenv.IsStoreManaged() {
+			sec2Rows = 1
+		}
+		// Sec1: title(22) + 3*40 + 1*48 (autostart w/ status sub) + gap(12) + Sec2: title(22) + sec2Rows*40 + gap(12) + updCard(58) + bot(14)
+		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
+			settingsSecGap + (settingsSecTitleH + sec2Rows*settingsRowH) +
 			settingsSecGap + settingsUpdCardH + 14
 	default: // settingsTabGeneral
-		// Sec1: title(18) + 4 rows(40+48+40+40=168) + gap(12) + Sec2: title(18) + 2 rows(80) + bot(14)
-		bodyH = (settingsSecTitleH + settingsRowH + settingsSubRowH + settingsRowH + settingsRowH) +
-			settingsSecGap + (settingsSecTitleH + 2*settingsRowH) + 14
+		// Sec1: Taskbar battery widget (3 rows + Lock position sub-row) + Sec2: Media widget (3 rows) + Sec3: Language (1 row)
+		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
+			settingsSecGap + (settingsSecTitleH + settingsSubRowH + settingsSubRowH + settingsRowH) +
+			settingsSecGap + (settingsSecTitleH + settingsRowH) + 14
 	}
 
 	total := settingsHeaderH + settingsTabsWrapH + bodyH + settingsFooterH
+	if total > settingsMaxLogicalH {
+		return settingsMaxLogicalH, total - settingsMaxLogicalH
+	}
 	return total, 0
 }
 
@@ -164,6 +185,27 @@ func nextInSteps(cur int, steps []int, delta int) int {
 	return steps[idx]
 }
 
+func formatUpdateError(kind updater.ErrorKind, isCheck bool) string {
+	tr := i18n.T()
+	switch kind {
+	case updater.ErrKindNetwork:
+		return tr.UpdateErrNetwork
+	case updater.ErrKindRateLimit:
+		return tr.UpdateErrRateLimit
+	case updater.ErrKindChecksum:
+		return tr.UpdateErrChecksum
+	case updater.ErrKindPermission:
+		return tr.UpdateErrPermission
+	case updater.ErrKindServer:
+		return tr.UpdateErrServer
+	default:
+		if isCheck {
+			return tr.UpdateCheckFailed
+		}
+		return tr.UpdateFailed
+	}
+}
+
 func nextLanguagePref(cur string) string {
 	switch strings.ToLower(strings.TrimSpace(cur)) {
 	case "pt", "pt-br":
@@ -181,6 +223,9 @@ type segOption struct {
 }
 
 func settingsSegColors(pal uiPalette) (trackBg, activeBg rgba) {
+	if pal.thematic {
+		return pal.footerBg, pal.iconBoxBg
+	}
 	if pal.light {
 		return rgb(236, 234, 228), rgb(255, 255, 255)
 	}
@@ -188,13 +233,16 @@ func settingsSegColors(pal uiPalette) (trackBg, activeBg rgba) {
 }
 
 func settingsAccentTint(pal uiPalette) (fillCol, strokeCol rgba) {
+	if pal.thematic {
+		return rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 34), rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 110)
+	}
 	if pal.light {
 		return rgbaCol(2, 132, 199, 28), rgbaCol(2, 132, 199, 84)
 	}
 	return rgbaCol(56, 189, 248, 32), rgbaCol(56, 189, 248, 86)
 }
 
-// renderSettingsToCanvas draws Vylt's Nordic Bento tabbed Settings view (Geral / Alertas / Sistema)
+// renderSettingsToCanvas draws Vylt's tabbed Settings view (Geral / Temas / Alertas / Sistema)
 // or the dedicated per-device Hidden Devices management sub-screen.
 func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn bool, hidden []battery.HiddenDeviceInfo, lightTheme bool) {
 	s := f.scale
@@ -206,7 +254,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	f.hitAreas = f.hitAreas[:0]
 	f.settingsHiddenCache = hidden
 
-	pal := flyoutPalette(lightTheme, f.acrylicEnabled)
+	pal := flyoutPaletteForTheme(cfg.Theme, lightTheme, f.acrylicEnabled)
 	tr := i18n.T()
 	c.Clear(pal.bg)
 
@@ -227,6 +275,20 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 	inViewport := func(y, rh float32) bool {
 		return y+rh >= contentTop && y <= footY
+	}
+
+	addScrollHit := func(id string, r rectF) {
+		y1 := r.Y
+		y2 := r.Y + r.H
+		if y1 < contentTop {
+			y1 = contentTop
+		}
+		if y2 > footY {
+			y2 = footY
+		}
+		if y2 > y1+1 {
+			f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: rectF{X: r.X, Y: y1, W: r.W, H: y2 - y1}})
+		}
 	}
 
 	drawSectionTitle := func(y float32, title string) float32 {
@@ -268,7 +330,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	drawToggleRow := func(y, rh float32, id, label, sub string, on bool) float32 {
 		if inViewport(y, rh) {
 			hitR := rectF{X: padX + 3*s, Y: y + 2*s, W: cardW - 6*s, H: rh - 4*s}
-			f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: hitR})
+			addScrollHit(id, hitR)
 			if f.hoverID == id {
 				c.FillRoundedRect(hitR.X, hitR.Y, hitR.W, hitR.H, 9*s, pal.hoverBg)
 			}
@@ -297,10 +359,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			valW := incR.X - valX
 
 			if !rowDimmed && !decDisabled {
-				f.hitAreas = append(f.hitAreas, hitArea{ID: decID, R: decR})
+				addScrollHit(decID, decR)
 			}
 			if !rowDimmed && !incDisabled {
-				f.hitAreas = append(f.hitAreas, hitArea{ID: incID, R: incR})
+				addScrollHit(incID, incR)
 			}
 
 			decFg := pal.fg
@@ -356,7 +418,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			for i, opt := range opts {
 				pr := rectF{X: boxX + pad + float32(i)*(pillW+gap), Y: boxY + pad, W: pillW, H: pillH}
 				if enabled {
-					f.hitAreas = append(f.hitAreas, hitArea{ID: opt.ID, R: pr})
+					addScrollHit(opt.ID, pr)
 				}
 				active := i == activeIdx
 				txtCol := pal.muted
@@ -388,7 +450,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			drawRowLabel(y, rh, label, sub, btnR.X-(padX+cardPadX)-8*s, false)
 
 			if enabled {
-				f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: btnR})
+				addScrollHit(id, btnR)
 			}
 
 			var bgCol, bdrCol, txtCol rgba
@@ -442,6 +504,129 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	curY := contentTop - f.scrollY
 
 	switch f.settingsTab {
+	case settingsTabVisual:
+		curTheme := normalizeThemeID(cfg.Theme)
+		if curTheme == "" {
+			curTheme = "auto"
+		}
+
+		// Section 1: Standard mode (Auto | Escuro | Claro)
+		curY = drawSectionTitle(curY, tr.SecBaseMode)
+		baseBarH := 34 * s
+		if inViewport(curY, baseBarH) {
+			c.FillRoundedRect(padX, curY, cardW, baseBarH, 10*s, pal.cardBg)
+			c.StrokeRoundedRect(padX, curY, cardW, baseBarH, 10*s, 1*s, pal.cardBorder)
+			baseOpts := []segOption{
+				{ID: "cfg:theme:auto", Label: tr.ThemeAuto},
+				{ID: "cfg:theme:dark", Label: tr.ThemeDark},
+				{ID: "cfg:theme:light", Label: tr.ThemeLight},
+			}
+			activeBase := -1
+			switch curTheme {
+			case "auto":
+				activeBase = 0
+			case "dark":
+				activeBase = 1
+			case "light":
+				activeBase = 2
+			}
+			bPad := 3.5 * s
+			bGap := 4 * s
+			bW := (cardW - bPad*2 - bGap*2) / 3
+			bH := baseBarH - bPad*2
+			for i, opt := range baseOpts {
+				pr := rectF{X: padX + bPad + float32(i)*(bW+bGap), Y: curY + bPad, W: bW, H: bH}
+				addScrollHit(opt.ID, pr)
+				txtCol := pal.muted
+				var weight int32 = fwMedium
+				if i == activeBase {
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, 7*s, segActiveBg)
+					c.StrokeRoundedRect(pr.X, pr.Y, pr.W, pr.H, 7*s, 0.9*s, pal.cardBorder)
+					txtCol = pal.fg
+					weight = fwSemibold
+				} else if f.hoverID == opt.ID {
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, 7*s, pal.hoverBg)
+					txtCol = pal.fg
+				}
+				c.DrawUIText(opt.Label, pr.X, pr.Y, pr.W, pr.H, 11.2*s, weight, txtCol, dtCenter)
+			}
+		}
+		curY += baseBarH + settingsSecGap*s
+
+		// Section 3: 2x4 Interactive Game Theme Preview Cards (8 validated borderless themes)
+		curY = drawSectionTitle(curY, tr.SecGameThemes)
+		tGap := settingsThemeGap * s
+		tColW := (cardW - tGap) / 2
+		tCardH := settingsThemeCardH * s
+		for idx, entry := range gameThemeCatalog {
+			row := idx / 2
+			col := idx % 2
+			tx := padX + float32(col)*(tColW+tGap)
+			ty := curY + float32(row)*(tCardH+tGap)
+			if !inViewport(ty, tCardH) {
+				continue
+			}
+			id := "cfg:theme:" + entry.ID
+			trR := rectF{X: tx, Y: ty, W: tColW, H: tCardH}
+			addScrollHit(id, trR)
+
+			isActive := curTheme == entry.ID
+			isHover := f.hoverID == id
+			bdrCol := rgb(43, 47, 59)
+			bdrW := 1.0 * s
+			if isActive {
+				bdrCol = entry.ActiveBd
+				bdrW = 1.8 * s
+			} else if isHover {
+				bdrCol = rgbaCol(entry.ActiveBd.R, entry.ActiveBd.G, entry.ActiveBd.B, 175)
+				bdrW = 1.3 * s
+			}
+
+			c.FillRoundedRect(tx, ty, tColW, tCardH, 10*s, entry.Bg)
+			c.StrokeRoundedRect(tx, ty, tColW, tCardH, 10*s, bdrW, bdrCol)
+
+			// Top-left 3 mini palette color-bar swatches
+			swX := tx + 9*s
+			swY := ty + 8*s
+			for _, swCol := range []rgba{entry.C1, entry.C2, entry.C3} {
+				c.FillRoundedRect(swX, swY, 16*s, 4.5*s, 2*s, swCol)
+				swX += 19 * s
+			}
+
+			// Top-right active checkmark circle
+			if isActive {
+				ckSz := 13 * s
+				ckX := tx + tColW - 9*s - ckSz
+				ckY := ty + 6.5*s
+				c.FillCircle(ckX+ckSz/2, ckY+ckSz/2, ckSz/2, entry.ActiveBd)
+				ckFg := rgb(12, 14, 22)
+				if relativeLuminance(entry.ActiveBd) < 0.35 {
+					ckFg = rgb(255, 255, 255)
+				}
+				c.DrawCheckIcon(ckX+2.8*s, ckY+2.8*s, ckSz-5.6*s, ckFg)
+			}
+
+			// Theme title + game animation subtitle
+			c.DrawUIText(entry.Name, tx+9*s, ty+20*s, tColW-18*s, 15*s, 11.2*s, fwBold, rgb(248, 250, 252), dtLeft)
+			c.DrawUIText(entry.Sub, tx+9*s, ty+34*s, tColW-18*s, 13*s, 9.2*s, fwRegular, rgb(148, 163, 184), dtLeft)
+		}
+		rows := float32((len(gameThemeCatalog) + 1) / 2)
+		curY += rows*tCardH + (rows-1)*tGap + settingsSecGap*s
+
+		// Section 4: Unified Widget Visual Styling (Theme on Bar, Animation, Custom Sprites, Battery Compact, Media Compact)
+		curY = drawSectionTitle(curY, tr.SecWidgetsVisual)
+		togH := 5 * settingsSubRowH * s
+		drawCardShell(curY, togH)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:bartheme", tr.ApplyTaskbarTheme, tr.SubTaskbarTheme, cfg.TaskbarTheme)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:baranim", tr.TaskbarAnimLabel, tr.SubTaskbarAnim, cfg.TaskbarAnim)
+		drawCardDivider(curY)
+		curY = drawActionPillRow(curY, settingsSubRowH*s, "cfg:opensprites", tr.CustomSpritesLabel, tr.SubCustomSprites, tr.OpenFolderBtn, 68*s, true, true, false)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:compact", tr.UltraCompactMode, tr.SubCompactMode, cfg.TaskbarCompact)
+		drawCardDivider(curY)
+		drawToggleRow(curY, settingsSubRowH*s, "cfg:mediacompact", tr.MediaCompactLabel, tr.SubMediaCompact, cfg.MediaCompact)
+
 	case settingsTabAlerts:
 		// Section 1: Battery notifications
 		curY = drawSectionTitle(curY, tr.SecBattAlerts)
@@ -469,7 +654,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	case settingsTabSystem:
 		// Section 1: Monitoring
 		curY = drawSectionTitle(curY, tr.SecMonitoring)
-		c1H := 4 * settingsRowH * s
+		c1H := (3*settingsRowH + settingsSubRowH) * s
 		drawCardShell(curY, c1H)
 		curY = drawStepperRow(curY, settingsRowH*s, "cfg:polldec", "cfg:pollinc", tr.PollInterval, "",
 			fmt.Sprintf("%ds", cfg.PollIntervalSec),
@@ -485,13 +670,46 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsRowH*s, "cfg:sysbatt", tr.LaptopBattery, "", cfg.ShowSystemBattery)
 		drawCardDivider(curY)
-		curY = drawToggleRow(curY, settingsRowH*s, "cfg:autostart", tr.StartWithWindows, "", autoOn)
+
+		autoStatus := autostart.CurrentStatus()
+		if autoStatus == autostart.StatusEnabled {
+			f.autostartErr = nil
+		}
+		autoSub, autoCanOpen := formatAutostartStatusMessage(autoStatus, f.autostartErr)
+		if autoCanOpen && !autoOn {
+			curY = drawActionPillRow(curY, settingsSubRowH*s, "cfg:openstartup", tr.StartWithWindows, autoSub, tr.AutostartOpenWin, 64*s, true, true, false)
+		} else if autoSub != "" && !autoOn {
+			// Policy/generic error: show amber warning subtitle right under the toggle
+			rh := settingsSubRowH * s
+			if inViewport(curY, rh) {
+				hitR := rectF{X: padX + 3*s, Y: curY + 2*s, W: cardW - 6*s, H: rh - 4*s}
+				addScrollHit("cfg:autostart", hitR)
+				if f.hoverID == "cfg:autostart" {
+					c.FillRoundedRect(hitR.X, hitR.Y, hitR.W, hitR.H, 9*s, pal.hoverBg)
+				}
+				maxW := cardW - cardPadX*2 - 48*s
+				c.DrawUIText(tr.StartWithWindows, padX+cardPadX, curY+7*s, maxW, 18*s, 12*s, fwMedium, pal.fg, dtLeft)
+				c.DrawUIText(autoSub, padX+cardPadX, curY+25*s, maxW, 16*s, 10.3*s, fwMedium, pal.caution, dtLeft)
+				f.drawWin11Switch(c, padX+cardW-cardPadX-34*s, curY+(rh-18*s)/2, 34*s, 18*s, autoOn, f.hoverID == "cfg:autostart", pal)
+			}
+			curY += rh
+		} else {
+			curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:autostart", tr.StartWithWindows, "", autoOn)
+		}
 
 		curY += settingsSecGap * s
 
-		// Section 2: Devices & updates
-		curY = drawSectionTitle(curY, tr.SecDevicesUpd)
-		c2H := 2 * settingsRowH * s
+		storeManaged := appenv.IsStoreManaged()
+
+		// Section 2: Devices (& updates when standalone)
+		sec2Title := tr.SecDevicesUpd
+		sec2Rows := float32(2)
+		if storeManaged {
+			sec2Title = tr.SecDevices
+			sec2Rows = 1
+		}
+		curY = drawSectionTitle(curY, sec2Title)
+		c2H := sec2Rows * settingsRowH * s
 		drawCardShell(curY, c2H)
 		hidTxt := tr.None
 		if len(hidden) == 1 {
@@ -501,131 +719,152 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:openhidden", tr.HiddenDevices, "",
 			hidTxt, 86*s, len(hidden) > 0, len(hidden) > 0, len(hidden) > 0)
-		drawCardDivider(curY)
-		curY = drawToggleRow(curY, settingsRowH*s, "cfg:autoupd", tr.AutoUpdates, "", cfg.AutoCheckUpdates)
+		if !storeManaged {
+			drawCardDivider(curY)
+			curY = drawToggleRow(curY, settingsRowH*s, "cfg:autoupd", tr.AutoUpdates, "", cfg.AutoCheckUpdates)
+		}
 
 		curY += settingsSecGap * s
 
-		// Section 3: Dedicated Version & 1-click Update Bento Card
+		// Section 3: Version & Update Bento Card
 		uh := settingsUpdCardH * s
 		if inViewport(curY, uh) {
-			hasUpdate := f.updateRelease != nil
-			bdrCol := pal.cardBorder
-			if hasUpdate {
-				_, bdrCol = settingsAccentTint(pal)
-			}
-			c.FillRoundedRect(padX, curY, cardW, uh, 14*s, pal.cardBg)
-			c.StrokeRoundedRect(padX, curY, cardW, uh, 14*s, 1*s, bdrCol)
+			if storeManaged {
+				// Microsoft Store / MSIX build: updates & install/uninstall are managed exclusively by the Store.
+				c.FillRoundedRect(padX, curY, cardW, uh, 14*s, pal.cardBg)
+				c.StrokeRoundedRect(padX, curY, cardW, uh, 14*s, 1*s, pal.cardBorder)
 
-			// Right side: Update action button + subtle Install/Uninstall link
-			updBtnTxt := tr.CheckUpdates
-			updSubTxt := tr.UpdateClickCheck
-			updSubCol := pal.muted
-			updEnabled := true
-			updPrimary := false
+				badgeW := 58 * s
+				badgeH := 24 * s
+				badgeR := rectF{X: padX + cardW - cardPadX - badgeW, Y: curY + (uh-badgeH)/2, W: badgeW, H: badgeH}
+				bgCol, bdrCol := settingsAccentTint(pal)
+				c.FillRoundedRect(badgeR.X, badgeR.Y, badgeR.W, badgeR.H, 7*s, bgCol)
+				c.StrokeRoundedRect(badgeR.X, badgeR.Y, badgeR.W, badgeR.H, 7*s, 1*s, bdrCol)
+				c.DrawUIText(tr.StoreBadge, badgeR.X, badgeR.Y, badgeR.W, badgeR.H, 10.5*s, fwSemibold, pal.accent, dtCenter)
 
-			switch f.updatePhase {
-			case "checking":
-				updBtnTxt = tr.CheckingUpdates
-				updSubTxt = tr.CheckingUpdates
-				updEnabled = false
-			case "downloading":
-				updBtnTxt = fmt.Sprintf("%d%%", f.updateProgress)
-				updSubTxt = fmt.Sprintf(tr.UpdateDownloadFmt, f.updateProgress)
-				updSubCol = pal.accent
-				updEnabled = false
-			case "installing":
-				updBtnTxt = tr.UpdateInstalling
-				updSubTxt = tr.UpdateInstalling
-				updSubCol = pal.accent
-				updEnabled = false
-			case "error":
-				updBtnTxt = tr.CheckUpdates
-				updSubTxt = tr.UpdateFailed
-				updSubCol = pal.caution
-				updEnabled = true
-			default:
-				if f.updateChecking {
+				textMaxW := badgeR.X - (padX + cardPadX) - 8*s
+				verTitle := "Vylt v" + updater.CurrentVersion
+				c.DrawUIText(verTitle, padX+cardPadX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
+				c.DrawUIText(tr.StoreManagedSub, padX+cardPadX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, pal.muted, dtLeft)
+			} else {
+				hasUpdate := f.updateRelease != nil
+				bdrCol := pal.cardBorder
+				if f.updatePhase == "error" {
+					bdrCol = rgbaCol(pal.caution.R, pal.caution.G, pal.caution.B, 110)
+				} else if hasUpdate {
+					_, bdrCol = settingsAccentTint(pal)
+				}
+				c.FillRoundedRect(padX, curY, cardW, uh, 14*s, pal.cardBg)
+				c.StrokeRoundedRect(padX, curY, cardW, uh, 14*s, 1*s, bdrCol)
+
+				// Right side: Update action button + subtle Install/Uninstall link
+				updBtnTxt := tr.CheckUpdates
+				updSubTxt := tr.UpdateClickCheck
+				updSubCol := pal.muted
+				updEnabled := true
+				updPrimary := false
+
+				switch f.updatePhase {
+				case "checking":
 					updBtnTxt = tr.CheckingUpdates
 					updSubTxt = tr.CheckingUpdates
 					updEnabled = false
-				} else if f.updateRelease != nil {
-					updBtnTxt = tr.Update
-					updSubTxt = fmt.Sprintf(tr.UpdateReadyFmt, f.updateRelease.TagName)
-					updSubCol = pal.success
-					updPrimary = true
-				} else if f.updateChecked {
-					updBtnTxt = tr.CheckUpdates
-					updSubTxt = tr.UpToDate
-					updSubCol = pal.success
+				case "downloading":
+					updBtnTxt = fmt.Sprintf("%d%%", f.updateProgress)
+					updSubTxt = fmt.Sprintf(tr.UpdateDownloadFmt, f.updateProgress)
+					updSubCol = pal.accent
+					updEnabled = false
+				case "installing":
+					updBtnTxt = tr.UpdateInstalling
+					updSubTxt = tr.UpdateInstalling
+					updSubCol = pal.accent
+					updEnabled = false
+				case "error":
+					updBtnTxt = tr.UpdateRetry
+					updSubTxt = formatUpdateError(f.updateErrKind, f.updateRelease == nil)
+					updSubCol = pal.caution
+					updEnabled = true
+				default:
+					if f.updateChecking {
+						updBtnTxt = tr.CheckingUpdates
+						updSubTxt = tr.CheckingUpdates
+						updEnabled = false
+					} else if f.updateRelease != nil {
+						updBtnTxt = tr.Update
+						updSubTxt = fmt.Sprintf(tr.UpdateReadyFmt, f.updateRelease.TagName)
+						updSubCol = pal.success
+						updPrimary = true
+					} else if f.updateChecked {
+						updBtnTxt = tr.CheckUpdates
+						updSubTxt = tr.UpToDate
+						updSubCol = pal.success
+					}
 				}
-			}
 
-			btnW := 74 * s
-			btnH := 26 * s
-			btnR := rectF{X: padX + cardW - cardPadX - btnW, Y: curY + (uh-btnH)/2, W: btnW, H: btnH}
-			if updEnabled {
-				f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:checkupd", R: btnR})
-			}
-			if updPrimary {
-				bg := pal.accent
-				if f.hoverID == "cfg:checkupd" {
-					bg = blendRGB(pal.accent, rgb(255, 255, 255), 0.14)
+				btnW := 74 * s
+				btnH := 26 * s
+				btnR := rectF{X: padX + cardW - cardPadX - btnW, Y: curY + (uh-btnH)/2, W: btnW, H: btnH}
+				if updEnabled {
+					f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:checkupd", R: btnR})
 				}
-				c.FillRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 7*s, bg)
-				c.DrawUIText(updBtnTxt, btnR.X, btnR.Y, btnR.W, btnR.H, 10.8*s, fwSemibold, pal.onAccent, dtCenter)
-			} else {
-				bg := pal.subtleBtnBg
-				txtC := pal.fg
-				if !updEnabled {
-					txtC = pal.faint
-				} else if f.hoverID == "cfg:checkupd" {
-					bg = pal.hoverBg
+				if updPrimary {
+					bg := pal.accent
+					if f.hoverID == "cfg:checkupd" {
+						bg = blendRGB(pal.accent, rgb(255, 255, 255), 0.14)
+					}
+					c.FillRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 7*s, bg)
+					c.DrawUIText(updBtnTxt, btnR.X, btnR.Y, btnR.W, btnR.H, 10.8*s, fwSemibold, pal.onAccent, dtCenter)
+				} else {
+					bg := pal.subtleBtnBg
+					txtC := pal.fg
+					if !updEnabled {
+						txtC = pal.faint
+					} else if f.hoverID == "cfg:checkupd" {
+						bg = pal.hoverBg
+					}
+					c.FillRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 7*s, bg)
+					c.StrokeRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 7*s, 1*s, pal.cardBorder)
+					c.DrawUIText(updBtnTxt, btnR.X, btnR.Y, btnR.W, btnR.H, 10.5*s, fwMedium, txtC, dtCenter)
 				}
-				c.FillRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 7*s, bg)
-				c.StrokeRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 7*s, 1*s, pal.cardBorder)
-				c.DrawUIText(updBtnTxt, btnR.X, btnR.Y, btnR.W, btnR.H, 10.5*s, fwMedium, txtC, dtCenter)
-			}
 
-			// Subtle Install / Uninstall link left of the update button
-			instTxt := "Instalar"
-			if i18n.Current() == i18n.LangEN {
-				instTxt = "Install"
-			}
-			instID := "cfg:install"
-			if installer.IsInstalled() {
-				if installer.IsRunningFromInstallDir() {
-					instTxt = tr.Uninstall
-					instID = "cfg:uninstall"
-				} else if !updPrimary {
-					instTxt = tr.Update
+				// Subtle Install / Uninstall link left of the update button
+				instTxt := "Instalar"
+				if i18n.Current() == i18n.LangEN {
+					instTxt = "Install"
 				}
-			}
-			instW := 66 * s
-			instR := rectF{X: btnR.X - instW - 6*s, Y: btnR.Y, W: instW, H: btnH}
-			f.hitAreas = append(f.hitAreas, hitArea{ID: instID, R: instR})
-			instCol := pal.faint
-			if f.hoverID == instID {
-				c.FillRoundedRect(instR.X, instR.Y, instR.W, instR.H, 6*s, pal.hoverBg)
-				instCol = pal.fg
-			}
-			c.DrawUIText(instTxt, instR.X, instR.Y, instR.W, instR.H, 10.3*s, fwMedium, instCol, dtCenter)
+				instID := "cfg:install"
+				if installer.IsInstalled() {
+					if installer.IsRunningFromInstallDir() {
+						instTxt = tr.Uninstall
+						instID = "cfg:uninstall"
+					} else if !updPrimary {
+						instTxt = tr.Update
+					}
+				}
+				instW := 66 * s
+				instR := rectF{X: btnR.X - instW - 6*s, Y: btnR.Y, W: instW, H: btnH}
+				f.hitAreas = append(f.hitAreas, hitArea{ID: instID, R: instR})
+				instCol := pal.faint
+				if f.hoverID == instID {
+					c.FillRoundedRect(instR.X, instR.Y, instR.W, instR.H, 6*s, pal.hoverBg)
+					instCol = pal.fg
+				}
+				c.DrawUIText(instTxt, instR.X, instR.Y, instR.W, instR.H, 10.3*s, fwMedium, instCol, dtCenter)
 
-			// Left: Version title + status subtitle
-			textMaxW := instR.X - (padX + cardPadX) - 6*s
-			verTitle := "Vylt v" + updater.CurrentVersion
-			c.DrawUIText(verTitle, padX+cardPadX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
-			c.DrawUIText(updSubTxt, padX+cardPadX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, updSubCol, dtLeft)
+				// Left: Version title + status subtitle
+				textMaxW := instR.X - (padX + cardPadX) - 6*s
+				verTitle := "Vylt v" + updater.CurrentVersion
+				c.DrawUIText(verTitle, padX+cardPadX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
+				c.DrawUIText(updSubTxt, padX+cardPadX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, updSubCol, dtLeft)
+			}
 		}
 
 	default: // settingsTabGeneral
-		// Section 1: Taskbar
+		// Section 1: Battery taskbar widget (placement, monitor & drag lock)
 		curY = drawSectionTitle(curY, tr.SecTaskbar)
-		c1H := (settingsRowH + settingsSubRowH + settingsRowH + settingsRowH) * s
+		c1H := (3*settingsRowH + settingsSubRowH) * s
 		drawCardShell(curY, c1H)
 		curY = drawToggleRow(curY, settingsRowH*s, "cfg:bar", tr.TaskbarBar, "", cfg.TaskbarWidget)
-		drawCardDivider(curY)
-		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:compact", tr.UltraCompactMode, tr.SubCompactMode, cfg.TaskbarCompact)
 		drawCardDivider(curY)
 
 		// Monitor segmented pill: Principal | Todos (and optional M2..MN if 2+ monitors)
@@ -654,28 +893,30 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY = drawSegmentedRow(curY, settingsRowH*s, tr.TaskbarMonitor, "", monOpts, monActive, cfg.TaskbarWidget, monSegW)
 		drawCardDivider(curY)
-		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resetbar", tr.BarPosition, "", tr.Reset, 74*s, cfg.TaskbarWidgetX >= 0, false, false)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:lockbar", tr.LockBarPos, tr.SubLockBarPos, cfg.TaskbarLocked)
+		drawCardDivider(curY)
+		hasCustomBarPos := cfg.TaskbarWidgetX >= 0 || len(cfg.TaskbarPeerX) > 0
+		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resetbar", tr.BarPosition, "", tr.Reset, 74*s, hasCustomBarPos, false, false)
 
 		curY += settingsSecGap * s
 
-		// Section 2: Appearance & language
-		curY = drawSectionTitle(curY, tr.SecAppearance)
-		c2H := 2 * settingsRowH * s
-		drawCardShell(curY, c2H)
-
-		themePref := strings.ToLower(strings.TrimSpace(cfg.Theme))
-		themeIdx := 0
-		if themePref == "dark" {
-			themeIdx = 1
-		} else if themePref == "light" {
-			themeIdx = 2
-		}
-		curY = drawSegmentedRow(curY, settingsRowH*s, tr.ThemeLabel, "", []segOption{
-			{ID: "cfg:theme:auto", Label: tr.ThemeAuto},
-			{ID: "cfg:theme:dark", Label: tr.ThemeDark},
-			{ID: "cfg:theme:light", Label: tr.ThemeLight},
-		}, themeIdx, true, 162*s)
+		// Section 2: Multimedia taskbar widget
+		curY = drawSectionTitle(curY, tr.SecMedia)
+		cMedH := (settingsSubRowH + settingsSubRowH + settingsRowH) * s
+		drawCardShell(curY, cMedH)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediabar", tr.MediaWidgetLabel, tr.SubMediaWidget, cfg.MediaWidget)
 		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediaautohide", tr.MediaAutoHideLabel, tr.SubMediaAutoHide, cfg.MediaAutoHide)
+		drawCardDivider(curY)
+		hasCustomMediaPos := cfg.MediaWidgetX >= 0 || len(cfg.MediaPeerX) > 0
+		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resetmedia", tr.MediaPosition, "", tr.Reset, 74*s, hasCustomMediaPos, false, false)
+
+		curY += settingsSecGap * s
+
+		// Section 3: Language
+		curY = drawSectionTitle(curY, tr.SecLanguage)
+		cLangH := settingsRowH * s
+		drawCardShell(curY, cLangH)
 
 		langPref := strings.ToLower(strings.TrimSpace(cfg.Language))
 		langIdx := 0
@@ -689,6 +930,29 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			{ID: "cfg:lang:pt", Label: "PT"},
 			{ID: "cfg:lang:en", Label: "EN"},
 		}, langIdx, true, 134*s)
+	}
+
+	// Subtle vertical scroll thumb when current settings tab overflows the viewport
+	if f.maxScrollY > 0 {
+		vpH := footY - contentTop
+		totalContentH := vpH + f.maxScrollY
+		if totalContentH > 0 && vpH > 24*s {
+			trackTop := contentTop + 4*s
+			trackH := vpH - 8*s
+			thumbH := trackH * (vpH / totalContentH)
+			if thumbH < 26*s {
+				thumbH = 26 * s
+			}
+			ratio := f.scrollY / f.maxScrollY
+			if ratio < 0 {
+				ratio = 0
+			} else if ratio > 1 {
+				ratio = 1
+			}
+			thumbY := trackTop + ratio*(trackH-thumbH)
+			thumbCol := rgbaCol(pal.muted.R, pal.muted.G, pal.muted.B, 110)
+			c.FillRoundedRect(w-6*s, thumbY, 3*s, thumbH, 1.5*s, thumbCol)
+		}
 	}
 
 	// === TOP HEADER + SEGMENTED TABS (painted last to cleanly clip any scrolled content) ===
@@ -710,28 +974,38 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	c.DrawUIText(tr.SettingsTitle, padX+16*s, 0, 170*s, headerH, 13.5*s, fwSemibold, pal.fg, dtLeft)
 	c.DrawUIText("v"+updater.CurrentVersion, w-padX-68*s, 0, 68*s, headerH, 10.8*s, fwMedium, pal.faint, dtRight)
 
-	// Segmented Tabs Bar: Geral | Alertas | Sistema
+	// Segmented Tabs Bar: Geral | Visual | Alertas | Sistema
 	tabBarY := headerH + 2*s
 	tabBarH := 32 * s
 	c.FillRoundedRect(padX, tabBarY, cardW, tabBarH, 10*s, segTrackBg)
 	c.StrokeRoundedRect(padX, tabBarY, cardW, tabBarH, 10*s, 1*s, pal.cardBorder)
 
-	tabLabels := []string{tr.TabGeneral, tr.TabAlerts, tr.TabSystem}
+	type settingsTabDef struct {
+		tabID int
+		label string
+	}
+	tabDefs := []settingsTabDef{
+		{settingsTabGeneral, tr.TabGeneral},
+		{settingsTabVisual, tr.TabVisual},
+		{settingsTabAlerts, tr.TabAlerts},
+		{settingsTabSystem, tr.TabSystem},
+	}
 	tPad := 3 * s
 	tGap := 2 * s
-	tW := (cardW - tPad*2 - tGap*2) / 3
+	nTabs := float32(len(tabDefs))
+	tW := (cardW - tPad*2 - tGap*(nTabs-1)) / nTabs
 	tH := tabBarH - tPad*2
-	for i, lbl := range tabLabels {
-		id := fmt.Sprintf("cfg:tab:%d", i)
+	for i, td := range tabDefs {
+		id := fmt.Sprintf("cfg:tab:%d", td.tabID)
 		trRect := rectF{X: padX + tPad + float32(i)*(tW+tGap), Y: tabBarY + tPad, W: tW, H: tH}
 		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: trRect})
 
-		active := f.settingsTab == i
+		active := f.settingsTab == td.tabID
 		txtCol := pal.muted
 		var weight int32 = fwMedium
 		if active {
 			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, segActiveBg)
-			if pal.light {
+			if pal.light || pal.thematic {
 				c.StrokeRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, 0.8*s, pal.cardBorder)
 			}
 			txtCol = pal.fg
@@ -740,42 +1014,24 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, pal.hoverBg)
 			txtCol = pal.fg
 		}
-		c.DrawUIText(lbl, trRect.X, trRect.Y, trRect.W, trRect.H, 11.5*s, weight, txtCol, dtCenter)
+		c.DrawUIText(td.label, trRect.X, trRect.Y, trRect.W, trRect.H, 11.2*s, weight, txtCol, dtCenter)
 	}
 
-	// === FOOTER (42px): Abrir JSON · Diagnóstico | Voltar ===
+	// === FOOTER (42px): Voltar ===
+	f.renderInlineBanner(c, pal, s, w, footY)
 	c.ClearRect(0, footY, w, footerH, pal.bg)
 	c.FillRect(0, footY, w, footerH, pal.footerBg)
 	c.FillRect(0, footY, w, 1, pal.hairline)
 
-	jsonR := rectF{X: padX - 6*s, Y: footY + 6*s, W: 76 * s, H: 30 * s}
-	diagR := rectF{X: jsonR.X + jsonR.W + 4*s, Y: footY + 6*s, W: 84 * s, H: 30 * s}
 	doneR := rectF{X: w - padX - 54*s, Y: footY + 6*s, W: 60 * s, H: 30 * s}
-	f.hitAreas = append(f.hitAreas,
-		hitArea{ID: "cfg:json", R: jsonR},
-		hitArea{ID: "cfg:diag", R: diagR},
-		hitArea{ID: "cfg:back", R: doneR},
-	)
-
-	jsonCol := pal.muted
-	if f.hoverID == "cfg:json" {
-		c.FillRoundedRect(jsonR.X, jsonR.Y, jsonR.W, jsonR.H, 6*s, pal.hoverBg)
-		jsonCol = pal.fg
-	}
-	c.DrawUIText(tr.OpenJSON, jsonR.X+6*s, jsonR.Y, jsonR.W-6*s, jsonR.H, 11.5*s, fwMedium, jsonCol, dtLeft)
-
-	diagCol := pal.muted
-	if f.hoverID == "cfg:diag" {
-		c.FillRoundedRect(diagR.X, diagR.Y, diagR.W, diagR.H, 6*s, pal.hoverBg)
-		diagCol = pal.fg
-	}
-	c.DrawUIText(tr.Diagnostics, diagR.X+6*s, diagR.Y, diagR.W-6*s, diagR.H, 11.5*s, fwMedium, diagCol, dtLeft)
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back", R: doneR})
 
 	doneCol := pal.fg
 	if f.hoverID == "cfg:back" {
 		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 6*s, pal.hoverBg)
 	}
 	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 11.5*s, fwSemibold, doneCol, dtRight)
+	f.drawFocusedHitRing(c, pal, s)
 }
 
 // renderHiddenDevicesToCanvas renders the dedicated per-device Hidden Devices sub-view (06D)
@@ -916,6 +1172,7 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 6*s, pal.hoverBg)
 	}
 	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 11.5*s, fwSemibold, pal.fg, dtRight)
+	f.drawFocusedHitRing(c, pal, s)
 }
 
 // drawWin11Switch renders a crisp Nordic Bento toggle switch.
@@ -939,20 +1196,6 @@ func (f *Flyout) drawWin11Switch(c *canvas, x, y, w, h float32, on, hovered bool
 		}
 		c.FillCircle(x+knobR+3.8*s, y+h/2, knobR, knobCol)
 	}
-}
-
-func (f *Flyout) exportAndOpenDiagnostics() {
-	if f.mgr == nil || f.cfg == nil {
-		return
-	}
-	dir := f.cfg.Dir()
-	go func() {
-		report := f.mgr.BuildDiagnosticsReport("v" + updater.CurrentVersion)
-		diagPath := filepath.Join(dir, "diagnostics.txt")
-		if err := os.WriteFile(diagPath, []byte(report), 0o644); err == nil {
-			openConfigFile(diagPath)
-		}
-	}()
 }
 
 func (f *Flyout) handleSettingsClick(id string) bool {
@@ -1017,17 +1260,42 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:tab:1":
-		f.settingsTab = settingsTabAlerts
+		f.settingsTab = settingsTabVisual
 		f.scrollY = 0
 		f.hoverID = ""
 		f.repositionAndResize(false)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:tab:2":
+		f.settingsTab = settingsTabAlerts
+		f.scrollY = 0
+		f.hoverID = ""
+		f.repositionAndResize(false)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:tab:3":
 		f.settingsTab = settingsTabSystem
 		f.scrollY = 0
 		f.hoverID = ""
 		f.repositionAndResize(false)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:bartheme":
+		_ = f.cfg.SetTaskbarTheme(!c.TaskbarTheme)
+		if f.onThemeChanged != nil {
+			f.onThemeChanged()
+		} else if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:baranim":
+		_ = f.cfg.SetTaskbarAnim(!c.TaskbarAnim)
+		if f.onThemeChanged != nil {
+			f.onThemeChanged()
+		} else if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 
@@ -1089,10 +1357,44 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 
+	case "cfg:lockbar":
+		_ = f.cfg.SetTaskbarLocked(!c.TaskbarLocked)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+
 	case "cfg:resetbar":
 		_ = f.cfg.SetTaskbarWidgetX(-1)
 		if f.onWidgetRefresh != nil {
 			f.onWidgetRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+
+	case "cfg:mediabar":
+		_ = f.cfg.SetMediaWidget(!c.MediaWidget)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:mediacompact":
+		_ = f.cfg.SetMediaCompact(!c.MediaCompact)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:mediaautohide":
+		_ = f.cfg.SetMediaAutoHide(!c.MediaAutoHide)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:resetmedia":
+		_ = f.cfg.SetMediaWidgetX(-1)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
 		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
@@ -1144,14 +1446,37 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:autostart":
-		_ = autostart.SetEnabled(!autostart.IsEnabled())
+		err := autostart.SetEnabled(!autostart.IsEnabled())
+		f.autostartErr = err
+		if err != nil {
+			msg, canOpen := formatAutostartStatusMessage(autostart.CurrentStatus(), err)
+			if msg != "" {
+				actLbl, actID := "", ""
+				if canOpen {
+					actLbl = i18n.T().AutostartOpenWin
+					actID = "banner:openstartup"
+				}
+				f.showBanner(msg, actLbl, actID, true, 6*time.Second)
+			}
+		} else {
+			f.clearBanner()
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
+	case "cfg:openstartup":
+		autostart.OpenWindowsStartupSettings()
+		return true
 	case "cfg:autoupd":
+		if appenv.IsStoreManaged() {
+			return true
+		}
 		_ = f.cfg.SetAutoCheckUpdates(!c.AutoCheckUpdates)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:checkupd":
+		if appenv.IsStoreManaged() {
+			return true
+		}
 		if f.updateRelease != nil {
 			if f.updateRelease.CanApplyInApp() && f.onApplyUpdate != nil {
 				f.onApplyUpdate()
@@ -1167,7 +1492,14 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		}
 		return true
 
-	case "cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light":
+	case "cfg:opensprites":
+		dir := EnsureCustomSpritesDir()
+		openConfigFile(dir)
+		return true
+
+	case "cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light",
+		"cfg:theme:arcade", "cfg:theme:pixelquest", "cfg:theme:neonmaze", "cfg:theme:hyperdash",
+		"cfg:theme:voltspark", "cfg:theme:bonfire", "cfg:theme:starblade", "cfg:theme:voxelcraft":
 		pref := strings.TrimPrefix(id, "cfg:theme:")
 		_ = f.cfg.SetTheme(pref)
 		f.RefreshTheme()
@@ -1208,6 +1540,9 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 
 	case "cfg:install":
+		if appenv.IsStoreManaged() {
+			return true
+		}
 		f.suppressHide = true
 		err := installer.Install(false)
 		f.suppressHide = false
@@ -1217,6 +1552,9 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:uninstall":
+		if appenv.IsStoreManaged() {
+			return true
+		}
 		f.Hide()
 		cmd := exec.Command(installer.TargetExePath(), "--uninstall")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -1224,12 +1562,6 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		if f.onQuit != nil {
 			f.onQuit()
 		}
-		return true
-	case "cfg:json":
-		openConfigFile(f.cfg.Path())
-		return true
-	case "cfg:diag":
-		f.exportAndOpenDiagnostics()
 		return true
 	}
 	return false

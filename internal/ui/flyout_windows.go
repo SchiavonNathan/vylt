@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,7 @@ const (
 	flyoutHeroH         float32 = 90
 	flyoutTileH         float32 = 110
 	flyoutTileGap       float32 = 10
-	detailLogicalHeight float32 = 508
+	detailLogicalHeight float32 = 448
 	flyoutRowH          float32 = 56
 	flyoutDetailH       float32 = 108
 	flyoutRowGap        float32 = 2
@@ -139,6 +140,7 @@ const (
 	dwmwaWindowCornerPreference = 33
 	dwmwaBorderColor            = 34
 	dwmwaSystemBackdropType     = 38
+	dwmwcpDoNotRound            = 1
 	dwmwcpRound                 = 2
 	dwmsbtTransientWindow       = 3 // Windows 11 Flyout Acrylic backdrop
 	dwmwaColorDefault           = 0xFFFFFFFF
@@ -208,6 +210,7 @@ type Flyout struct {
 	onQuit          func()
 	onToggleWidget  func()
 	onWidgetRefresh func()
+	onMediaRefresh  func()
 	onHide          func()
 	onCheckUpdate   func()
 	onApplyUpdate   func()
@@ -216,6 +219,7 @@ type Flyout struct {
 	updateChecked   bool
 	updatePhase     string
 	updateProgress  int
+	updateErrKind   updater.ErrorKind
 	updateRelease   *updater.ReleaseInfo
 	scale           float32
 	hitAreas        []hitArea
@@ -233,7 +237,20 @@ type Flyout struct {
 	acrylicEnabled      bool
 	expandedID      string
 	focusIdx        int
+	focusHitID      string
 	anchorMonitorH  uintptr
+	anchorX         int32
+	anchorY         int32
+	hasAnchor       bool
+
+	// 2-step quit confirmation & inline feedback/undo banner
+	confirmQuitUntil  time.Time
+	bannerText        string
+	bannerActionLabel string
+	bannerActionID    string
+	bannerIsWarning   bool
+	bannerUntil       time.Time
+	autostartErr      error
 
 	// Drag-to-reorder 2x2 Bento card state
 	dragRow    int
@@ -251,10 +268,15 @@ type Flyout struct {
 	animSlidePx int32
 
 	// Inline Nordic Bento rename state (inside Device Details screen)
-	renamingID   string
-	renameBuf    []rune
-	renameCursor int
-	renameBlink  bool
+	renamingID    string
+	renameBuf     []rune
+	renameCursor  int
+	renameBlink   bool
+	themeOverride string // optional override for headless theme preview tests
+
+	// Charging bar shimmer animation (active only while Flyout is visible & a device is charging)
+	shimmerStart   time.Time
+	shimmerRunning bool
 }
 
 var activeFlyout *Flyout
@@ -304,20 +326,42 @@ func newFlyout(hInstance uintptr, mgr *battery.Manager, cfg *config.Store, onQui
 	return f, nil
 }
 
+func (f *Flyout) resolvedPalette(lightTheme bool) uiPalette {
+	pref := f.themeOverride
+	if pref == "" && f.cfg != nil {
+		pref = f.cfg.Get().Theme
+	}
+	if pref == "" || pref == "auto" {
+		return flyoutPalette(lightTheme, f.acrylicEnabled)
+	}
+	return flyoutPaletteForTheme(pref, lightTheme, f.acrylicEnabled)
+}
+
 func (f *Flyout) applyWin11Styling() {
 	light := isEffectiveAppsLightTheme(f.cfg)
+	pal := f.resolvedPalette(light)
 	dark := int32(1)
-	if light {
+	if pal.light {
 		dark = 0
 	}
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 
-	round := int32(dwmwcpRound)
-	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
+	corner := int32(dwmwcpRound)
+	if pal.id == "voxelcraft" {
+		corner = int32(dwmwcpDoNotRound)
+	} else if pal.id == "pixelquest" {
+		corner = int32(dwmwcpRoundSm)
+	}
+	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
 
-	// Let Windows 11 draw its native rounded specular border & shadow over our crisp solid Nordic Bento surface
-	defBdr := uint32(dwmwaColorDefault)
-	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&defBdr)), 4)
+	if pal.thematic && pal.windowBorder.A > 0 {
+		// Windows DWMWA_BORDER_COLOR uses COLORREF 0x00BBGGRR
+		bdr := uint32(pal.windowBorder.R) | (uint32(pal.windowBorder.G) << 8) | (uint32(pal.windowBorder.B) << 16)
+		procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&bdr)), 4)
+	} else {
+		defBdr := uint32(dwmwaColorDefault)
+		procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&defBdr)), 4)
+	}
 	f.acrylicEnabled = false
 }
 
@@ -356,29 +400,93 @@ func (f *Flyout) ToggleOnMonitor(hMon uintptr) {
 	if time.Since(f.lastHideTime) < 220*time.Millisecond {
 		return
 	}
+	f.hasAnchor = false
 	f.anchorMonitorH = hMon
-	f.Show()
+	f.showInternal()
+}
+
+// ToggleAt toggles the flyout anchored horizontally centered above (anchorX, anchorY) on hMon,
+// matching MediaFlyout's taskbar anchoring behavior.
+func (f *Flyout) ToggleAt(anchorX, anchorY int32, hMon uintptr) {
+	if f.IsVisible() {
+		f.Hide()
+		return
+	}
+	if time.Since(f.lastHideTime) < 220*time.Millisecond {
+		return
+	}
+	f.anchorX = anchorX
+	f.anchorY = anchorY
+	f.hasAnchor = true
+	f.anchorMonitorH = hMon
+	f.showInternal()
 }
 
 func (f *Flyout) Show() {
+	f.hasAnchor = false
+	f.anchorMonitorH = 0
+	f.showInternal()
+}
+
+// ShowAt opens the flyout anchored above (anchorX, anchorY) on hMon.
+func (f *Flyout) ShowAt(anchorX, anchorY int32, hMon uintptr) {
+	f.anchorX = anchorX
+	f.anchorY = anchorY
+	f.hasAnchor = true
+	f.anchorMonitorH = hMon
+	f.showInternal()
+}
+
+func (f *Flyout) showInternal() {
 	f.cancelInlineRename()
+	f.clearConfirmQuit()
 	f.settingsMode = false
 	f.settingsHiddenView = false
 	f.expandedID = ""
 	f.scrollY = 0
 	f.focusIdx = -1
+	f.focusHitID = ""
 	f.hoverID = ""
 	tx, ty := f.repositionAndResize(false)
 	f.startOpenAnimation(tx, ty)
 }
 
 func (f *Flyout) ShowSettings() {
+	f.hasAnchor = false
+	f.anchorMonitorH = 0
+	f.showSettingsTab(settingsTabGeneral)
+}
+
+// ShowSettingsAt opens the Settings screen anchored above (anchorX, anchorY) on hMon.
+func (f *Flyout) ShowSettingsAt(anchorX, anchorY int32, hMon uintptr) {
+	f.anchorX = anchorX
+	f.anchorY = anchorY
+	f.hasAnchor = true
+	f.anchorMonitorH = hMon
+	f.showSettingsTab(settingsTabGeneral)
+}
+
+func (f *Flyout) ShowVisualSettings() {
+	f.hasAnchor = false
+	f.anchorMonitorH = 0
+	f.showSettingsTab(settingsTabVisual)
+}
+
+func (f *Flyout) ShowMediaSettings() {
+	f.hasAnchor = false
+	f.anchorMonitorH = 0
+	f.showSettingsTab(settingsTabGeneral)
+}
+
+func (f *Flyout) showSettingsTab(tab int) {
 	f.cancelInlineRename()
+	f.clearConfirmQuit()
 	f.settingsMode = true
-	f.settingsTab = settingsTabGeneral
+	f.settingsTab = tab
 	f.settingsHiddenView = false
 	f.scrollY = 0
 	f.focusIdx = -1
+	f.focusHitID = ""
 	f.hoverID = ""
 	tx, ty := f.repositionAndResize(false)
 	f.startOpenAnimation(tx, ty)
@@ -386,39 +494,92 @@ func (f *Flyout) ShowSettings() {
 
 func (f *Flyout) Hide() {
 	f.stopOpenAnimation()
+	f.stopShimmerTimer()
 	f.cancelInlineRename()
+	f.clearConfirmQuit()
 	if f.IsVisible() {
 		procShowWindow.Call(f.hwnd, swHide)
 		f.lastHideTime = time.Now()
 		f.hoverID = ""
 		f.focusIdx = -1
+		f.focusHitID = ""
 		if f.onHide != nil {
 			f.onHide()
 		}
 	}
 }
 
-func (f *Flyout) SetUpdateState(checking, checked bool, rel *updater.ReleaseInfo) {
+func (f *Flyout) shimmerPhase() float32 {
+	if f.shimmerStart.IsZero() {
+		return -1
+	}
+	return float32(math.Mod(time.Since(f.shimmerStart).Seconds()/2.1, 1.0))
+}
+
+func (f *Flyout) syncShimmerTimer(devices []battery.DeviceBattery) {
+	if f == nil || f.hwnd == 0 {
+		return
+	}
+	anyCharging := false
+	if !f.settingsMode && f.IsVisible() {
+		for _, d := range devices {
+			if d.State == battery.StateCharging {
+				anyCharging = true
+				break
+			}
+		}
+	}
+	if anyCharging && !f.shimmerRunning {
+		if f.shimmerStart.IsZero() {
+			f.shimmerStart = time.Now()
+		}
+		procSetTimer.Call(f.hwnd, timerShimmer, 45, 0)
+		f.shimmerRunning = true
+	} else if !anyCharging && f.shimmerRunning {
+		f.stopShimmerTimer()
+	}
+}
+
+func (f *Flyout) stopShimmerTimer() {
+	if f != nil && f.shimmerRunning {
+		if f.hwnd != 0 {
+			procKillTimer.Call(f.hwnd, timerShimmer)
+		}
+		f.shimmerRunning = false
+	}
+}
+
+func (f *Flyout) SetUpdateState(checking, checked bool, rel *updater.ReleaseInfo, errKind updater.ErrorKind) {
 	f.updateChecking = checking
 	f.updateChecked = checked
 	f.updateRelease = rel
-	if checking {
-		f.updatePhase = "checking"
-	} else if f.updatePhase == "checking" {
-		f.updatePhase = ""
+	if f.updatePhase != "downloading" && f.updatePhase != "installing" {
+		if checking {
+			f.updatePhase = "checking"
+			f.updateErrKind = updater.ErrKindNone
+		} else if errKind != updater.ErrKindNone {
+			f.updatePhase = "error"
+			f.updateErrKind = errKind
+		} else {
+			f.updateErrKind = updater.ErrKindNone
+			if f.updatePhase == "checking" || f.updatePhase == "error" {
+				f.updatePhase = ""
+			}
+		}
 	}
-	if f.IsVisible() && f.settingsMode {
+	if f.hwnd != 0 && f.IsVisible() && f.settingsMode {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
 }
 
-func (f *Flyout) SetUpdateProgress(phase string, pct int) {
+func (f *Flyout) SetUpdateProgress(phase string, pct int, errKind updater.ErrorKind) {
 	f.updatePhase = phase
 	f.updateProgress = pct
+	f.updateErrKind = errKind
 	if phase != "checking" {
 		f.updateChecking = false
 	}
-	if f.IsVisible() && f.settingsMode {
+	if f.hwnd != 0 && f.IsVisible() && f.settingsMode {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
 }
@@ -431,19 +592,39 @@ func (f *Flyout) RefreshUI() {
 	}
 }
 
+const (
+	flyoutTipsCardH      float32 = 116
+	flyoutEmptyCardH     float32 = 206
+	flyoutEmptyHiddenAdd float32 = 38
+)
+
+func (f *Flyout) showOnboardingTips() bool {
+	return f != nil && f.cfg != nil && !f.cfg.Get().OnboardingDone
+}
+
 func flyoutDesiredHeight(numDevices int) (totalLogicalH float32, maxScrollLogical float32) {
-	return flyoutDesiredHeightEx(numDevices, false)
+	return flyoutDesiredHeightWithExtras(numDevices, false, false, 0)
 }
 
 func flyoutDesiredHeightEx(numDevices int, hasExpanded bool) (totalLogicalH float32, maxScrollLogical float32) {
+	return flyoutDesiredHeightWithExtras(numDevices, hasExpanded, false, 0)
+}
+
+func flyoutDesiredHeightWithExtras(numDevices int, hasExpanded, showTips bool, hiddenCount int) (totalLogicalH float32, maxScrollLogical float32) {
 	if hasExpanded && numDevices > 0 {
 		return detailLogicalHeight, 0
 	}
 	var bodyH float32
+	if showTips {
+		bodyH += flyoutTipsCardH + flyoutTileGap
+	}
 	if numDevices == 0 {
-		bodyH = 84
+		bodyH += flyoutEmptyCardH
+		if hiddenCount > 0 {
+			bodyH += flyoutEmptyHiddenAdd
+		}
 	} else {
-		bodyH = flyoutHeroH
+		bodyH += flyoutHeroH
 		rem := numDevices - 1
 		if rem > 0 {
 			gridRows := (rem + 1) / 2
@@ -463,7 +644,10 @@ func flyoutDesiredHeightEx(numDevices int, hasExpanded bool) (totalLogicalH floa
 func (f *Flyout) repositionAndResize(activate bool) (int32, int32) {
 	f.updateScale()
 	s := f.scale
-	devices, _ := f.mgr.Snapshot()
+	var devices []battery.DeviceBattery
+	if f.mgr != nil {
+		devices, _ = f.mgr.Snapshot()
+	}
 
 	var wa rect
 	gotWA := false
@@ -504,7 +688,11 @@ func (f *Flyout) repositionAndResize(activate bool) (int32, int32) {
 				}
 			}
 		}
-		totalLogicalH, maxScrollLog = flyoutDesiredHeightEx(len(devices), hasExp)
+		hiddenCnt := 0
+		if f.cfg != nil {
+			hiddenCnt = f.cfg.HiddenCount()
+		}
+		totalLogicalH, maxScrollLog = flyoutDesiredHeightWithExtras(len(devices), hasExp, f.showOnboardingTips(), hiddenCnt)
 	}
 	f.maxScrollY = maxScrollLog * s
 	if f.maxScrollY == 0 {
@@ -514,21 +702,54 @@ func (f *Flyout) repositionAndResize(activate bool) (int32, int32) {
 	}
 	height := int32(totalLogicalH * s)
 
-	margin := int32(12 * s)
-	x := wa.Right - width - margin
-	y := wa.Bottom - height - margin
+	x, y := computeFlyoutPosition(wa, width, height, s, f.hasAnchor, f.anchorX, f.anchorY)
+
+	flags := uintptr(swpShowWindow)
+	if !activate {
+		flags = swpNoActivate
+	}
+	if f.hwnd != 0 {
+		procSetWindowPos.Call(f.hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(width), uintptr(height), flags)
+	}
+	return x, y
+}
+
+// computeFlyoutPosition computes the top-left (x, y) of a flyout within monitor work area wa.
+// When hasAnchor is true, it centers horizontally over anchorX and positions above anchorY (matching MediaFlyout),
+// clamped cleanly inside wa with margin. Otherwise it anchors to the bottom-right corner near the system tray.
+func computeFlyoutPosition(wa rect, width, height int32, scale float32, hasAnchor bool, anchorX, anchorY int32) (x, y int32) {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	margin := int32(12 * scale)
+	gap := int32(10 * scale)
+
+	if hasAnchor {
+		x = anchorX - width/2
+		y = anchorY - height - gap
+		if x+width > wa.Right-margin {
+			x = wa.Right - margin - width
+		}
+		if x < wa.Left+margin {
+			x = wa.Left + margin
+		}
+		if y+height > wa.Bottom-margin {
+			y = wa.Bottom - margin - height
+		}
+		if y < wa.Top+margin {
+			y = wa.Top + margin
+		}
+		return x, y
+	}
+
+	x = wa.Right - width - margin
+	y = wa.Bottom - height - margin
 	if x < wa.Left+margin {
 		x = wa.Left + margin
 	}
 	if y < wa.Top+margin {
 		y = wa.Top + margin
 	}
-
-	flags := uintptr(swpShowWindow)
-	if !activate {
-		flags = swpNoActivate
-	}
-	procSetWindowPos.Call(f.hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(width), uintptr(height), flags)
 	return x, y
 }
 
@@ -558,8 +779,10 @@ func (f *Flyout) paint() {
 	cCfg := f.cfg.Get()
 	light := isEffectiveAppsLightTheme(f.cfg)
 	if f.settingsMode {
+		f.stopShimmerTimer()
 		f.renderSettingsToCanvas(c, cCfg, autostart.IsEnabled(), f.mgr.HiddenDevices(), light)
 	} else {
+		f.syncShimmerTimer(devices)
 		f.renderToCanvas(c, devices, lastScan, light)
 	}
 	if f.acrylicEnabled {
@@ -635,6 +858,29 @@ func (f *Flyout) pickHeroIndex(devices []battery.DeviceBattery) (idx int, isExpa
 }
 
 func bentoTileBadge(d battery.DeviceBattery, pal uiPalette, tr i18n.Strings) (string, rgba) {
+	if pal.thematic {
+		if len(d.SubBatteries) > 0 && pal.badgeTWS != "" {
+			return pal.badgeTWS, pal.neutralBar
+		}
+		switch d.State {
+		case battery.StateCharging:
+			return pal.badgeCharging, pal.accent
+		case battery.StateFull:
+			return pal.badgeFull, pal.success
+		case battery.StateSleeping:
+			return pal.badgeStandby, pal.muted
+		case battery.StateOffline:
+			return tr.Offline, pal.muted
+		default:
+			if d.EffectiveLevel() >= 0 && d.EffectiveLevel() <= 15 {
+				return pal.badgeActive, pal.critical
+			}
+			if d.Level < 0 && d.LastKnown < 0 {
+				return tr.NoReading, pal.muted
+			}
+			return pal.badgeActive, pal.neutralBar
+		}
+	}
 	if len(d.SubBatteries) > 0 {
 		return "TWS", pal.success
 	}
@@ -705,7 +951,7 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		}
 	}
 
-	pal := flyoutPalette(lightTheme, f.acrylicEnabled)
+	pal := f.resolvedPalette(lightTheme)
 	tr := i18n.T()
 	c.Clear(pal.bg)
 
@@ -731,17 +977,140 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		}
 	}
 
-	// === BODY: ULTRA-CLEAN HERO CARD + 2x2 MODULAR BENTO TILES ===
+	// === BODY: OPTIONAL FIRST-RUN TIPS + EMPTY STATE OR HERO CARD + 2x2 MODULAR BENTO TILES ===
+	curY := listTop - f.scrollY
+
+	if f.showOnboardingTips() {
+		tipsH := flyoutTipsCardH * s
+		tipsR := rectF{X: padX, Y: curY, W: contentW, H: tipsH}
+		if curY+tipsH >= headerH && curY <= listBottom {
+			accFill, accBdr := settingsAccentTint(pal)
+			c.FillRoundedRect(tipsR.X, tipsR.Y, tipsR.W, tipsR.H, 14*s, pal.cardBg)
+			c.StrokeRoundedRect(tipsR.X, tipsR.Y, tipsR.W, tipsR.H, 14*s, 1.1*s, accBdr)
+
+			// Title + Dismiss pill
+			disW := 60 * s
+			disH := 22 * s
+			disR := rectF{X: tipsR.X + tipsR.W - 10*s - disW, Y: tipsR.Y + 9*s, W: disW, H: disH}
+			f.hitAreas = append(f.hitAreas, hitArea{ID: "tip:dismiss", R: disR})
+			disBg := accFill
+			if f.hoverID == "tip:dismiss" || f.focusHitID == "tip:dismiss" {
+				disBg = rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 56)
+			}
+			c.FillRoundedRect(disR.X, disR.Y, disR.W, disR.H, 6*s, disBg)
+			c.StrokeRoundedRect(disR.X, disR.Y, disR.W, disR.H, 6*s, 0.9*s, accBdr)
+			c.DrawUIText(tr.OnboardDismiss, disR.X, disR.Y, disR.W, disR.H, 10.2*s, fwSemibold, pal.accent, dtCenter)
+			c.DrawUIText(tr.OnboardTitle, tipsR.X+12*s, tipsR.Y+10*s, disR.X-(tipsR.X+12*s)-6*s, 18*s, 11.5*s, fwBold, pal.fg, dtLeft)
+
+			tips := []string{
+				tr.OnboardTipDragBar,
+				tr.OnboardTipMiddle,
+				tr.OnboardTipReorder,
+				tr.OnboardTipTray,
+			}
+			ty := tipsR.Y + 34*s
+			for _, tip := range tips {
+				c.FillCircle(tipsR.X+16*s, ty+8.5*s, 2.1*s, pal.accent)
+				c.DrawUIText(tip, tipsR.X+24*s, ty, tipsR.W-34*s, 17*s, 10*s, fwRegular, pal.muted, dtLeft)
+				ty += 18.5 * s
+			}
+		}
+		curY += tipsH + flyoutTileGap*s
+	}
+
 	if len(devices) == 0 {
-		emptyR := rectF{X: padX, Y: listTop + 4*s, W: contentW, H: 76 * s}
-		c.FillRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 16*s, pal.cardBg)
-		c.StrokeRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 16*s, 1*s, pal.cardBorder)
-		c.DrawUIText(tr.NoDevices, emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 12.5*s, fwRegular, pal.muted, dtCenter)
+		hiddenCnt := 0
+		if f.cfg != nil {
+			hiddenCnt = f.cfg.HiddenCount()
+		}
+		emptyH := flyoutEmptyCardH * s
+		if hiddenCnt > 0 {
+			emptyH += flyoutEmptyHiddenAdd * s
+		}
+		emptyR := rectF{X: padX, Y: curY, W: contentW, H: emptyH}
+		if curY+emptyH >= headerH && curY <= listBottom {
+			c.FillRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 16*s, pal.cardBg)
+			c.StrokeRoundedRect(emptyR.X, emptyR.Y, emptyR.W, emptyR.H, 16*s, 1*s, pal.cardBorder)
+
+			inX := emptyR.X + 14*s
+			inW := emptyR.W - 28*s
+			ey := emptyR.Y + 14*s
+
+			// Header: icon + title
+			c.DrawFluentDeviceIcon(battery.TypeMouse, inX, ey+1*s, 18*s, 15*s, pal.muted)
+			c.DrawUIText(tr.NoDevices, inX+24*s, ey, inW-24*s, 20*s, 12.6*s, fwSemibold, pal.fg, dtLeft)
+			ey += 28 * s
+			c.FillRect(inX, ey, inW, 1, pal.hairline)
+			ey += 10 * s
+
+			// Actionable troubleshooting checklist
+			checks := []string{
+				tr.EmptyTipWake,
+				tr.EmptyTipConn,
+				tr.EmptyTipSoftware,
+			}
+			for _, line := range checks {
+				c.FillCircle(inX+4*s, ey+9*s, 2.2*s, pal.accent)
+				c.DrawUITextWrap(line, inX+13*s, ey, inW-13*s, 28*s, 10.3*s, fwRegular, pal.muted, dtLeft)
+				ey += 28 * s
+			}
+
+			// Highlighted shortcut if user has hidden devices
+			if hiddenCnt > 0 {
+				ey += 4 * s
+				hidBarH := 30 * s
+				hidR := rectF{X: inX, Y: ey, W: inW, H: hidBarH}
+				accFill, accBdr := settingsAccentTint(pal)
+				c.FillRoundedRect(hidR.X, hidR.Y, hidR.W, hidR.H, 9*s, accFill)
+				c.StrokeRoundedRect(hidR.X, hidR.Y, hidR.W, hidR.H, 9*s, 0.9*s, accBdr)
+
+				btnW := 76 * s
+				btnH := 22 * s
+				btnR := rectF{X: hidR.X + hidR.W - 5*s - btnW, Y: hidR.Y + (hidBarH-btnH)/2, W: btnW, H: btnH}
+				f.hitAreas = append(f.hitAreas, hitArea{ID: "empty:hidden", R: btnR})
+				btnBg := pal.cardBg
+				if f.hoverID == "empty:hidden" || f.focusHitID == "empty:hidden" {
+					btnBg = pal.hoverBg
+				}
+				c.FillRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 6*s, btnBg)
+				c.StrokeRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 6*s, 0.9*s, accBdr)
+				c.DrawUIText(tr.EmptyViewHidden, btnR.X, btnR.Y, btnR.W, btnR.H, 10*s, fwSemibold, pal.accent, dtCenter)
+				c.DrawUIText(fmt.Sprintf(tr.EmptyHiddenFmt, hiddenCnt), hidR.X+9*s, hidR.Y, btnR.X-(hidR.X+9*s)-6*s, hidBarH, 10.5*s, fwSemibold, pal.fg, dtLeft)
+				ey += hidBarH + 8*s
+			} else {
+				ey += 8 * s
+			}
+
+			// Bottom action pills: Refresh (primary) + Diagnostics (secondary)
+			gap := 8 * s
+			halfW := (inW - gap) / 2
+			btnH := 30 * s
+			refBtnR := rectF{X: inX, Y: emptyR.Y + emptyR.H - 14*s - btnH, W: halfW, H: btnH}
+			diagBtnR := rectF{X: inX + halfW + gap, Y: refBtnR.Y, W: halfW, H: btnH}
+			f.hitAreas = append(f.hitAreas,
+				hitArea{ID: "refresh", R: refBtnR},
+				hitArea{ID: "empty:diag", R: diagBtnR},
+			)
+
+			refBg := pal.accent
+			if f.hoverID == "refresh" || f.focusHitID == "refresh" {
+				refBg = blendRGB(pal.accent, rgb(255, 255, 255), 0.14)
+			}
+			c.FillRoundedRect(refBtnR.X, refBtnR.Y, refBtnR.W, refBtnR.H, 8*s, refBg)
+			c.DrawUIText(tr.EmptyRefreshBtn, refBtnR.X, refBtnR.Y, refBtnR.W, refBtnR.H, 11*s, fwSemibold, pal.onAccent, dtCenter)
+
+			diagBg := pal.subtleBtnBg
+			if f.hoverID == "empty:diag" || f.focusHitID == "empty:diag" {
+				diagBg = pal.hoverBg
+			}
+			c.FillRoundedRect(diagBtnR.X, diagBtnR.Y, diagBtnR.W, diagBtnR.H, 8*s, diagBg)
+			c.StrokeRoundedRect(diagBtnR.X, diagBtnR.Y, diagBtnR.W, diagBtnR.H, 8*s, 1*s, pal.cardBorder)
+			c.DrawUIText(tr.EmptyDiagBtn, diagBtnR.X, diagBtnR.Y, diagBtnR.W, diagBtnR.H, 11*s, fwMedium, pal.fg, dtCenter)
+		}
 	} else {
 		heroIdx, _ := f.pickHeroIndex(devices)
 		heroDev := devices[heroIdx]
 		heroH := flyoutHeroH * s
-		curY := listTop - f.scrollY
 
 		// 1) Full-width Clean Hero Card (no ETA, no voltage, no last-charge clutter)
 		heroR := rectF{X: padX, Y: curY, W: contentW, H: heroH}
@@ -785,16 +1154,40 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		}
 	}
 
-	// === HEADER (48px): Vylt Logo + Title + Active Chip | Refresh & Settings Squircle Buttons ===
+	// === HEADER (48px): Vylt Logo + Title + Active Chip | Refresh & Settings Buttons ===
 	c.ClearRect(0, 0, w, headerH, pal.bg)
 	logoSz := 18 * s
-	logoCol := pal.fg
+	logoCol := pal.logoColor
+	titleX := padX + logoSz + 9*s
 	c.DrawVyltLogo(padX+2*s, (headerH-logoSz)/2, logoSz, logoCol, logoCol)
-	c.DrawUIText("Vylt", padX+logoSz+9*s, 0, 42*s, headerH, 14.5*s, fwBold, pal.fg, dtLeft)
+
+	brandTitle := pal.brandTitle
+	if brandTitle == "" {
+		brandTitle = "Vylt"
+	}
+	brandW := c.MeasureUIText(brandTitle, 14.5*s, fwBold) + 4*s
+	if brandW < 38*s {
+		brandW = 38 * s
+	}
+	c.DrawThemeText(pal, brandTitle, titleX, 0, brandW, headerH, 14.5*s, fwBold, pal.fg, dtLeft)
 
 	if len(devices) > 0 {
-		cntTxt := fmt.Sprintf(tr.ActiveCountFmt, len(devices))
-		c.DrawUIText(cntTxt, padX+logoSz+48*s, 1*s, 96*s, headerH, 11*s, fwMedium, pal.muted, dtLeft)
+		if pal.thematic && pal.headerBadgeFmt != "" {
+			badgeX := titleX + brandW + 4*s
+			txt := fmt.Sprintf(pal.headerBadgeFmt, len(devices))
+			bw := c.MeasureUIText(txt, 9.5*s, fwBold) + 12*s
+			bh := 18 * s
+			by := (headerH - bh) / 2
+			rad := pal.chipRadius * s
+			c.FillRoundedRect(badgeX, by, bw, bh, rad, pal.headerBadgeBg)
+			if pal.id == "voxelcraft" || pal.id == "starblade" || pal.id == "bonfire" {
+				c.StrokeRoundedRect(badgeX, by, bw, bh, rad, 1*s, pal.headerBadgeFg)
+			}
+			c.DrawThemeText(pal, txt, badgeX, by, bw, bh, 9.5*s, fwBold, pal.headerBadgeFg, dtCenter)
+		} else {
+			cntTxt := fmt.Sprintf(tr.ActiveCountFmt, len(devices))
+			c.DrawUIText(cntTxt, padX+logoSz+48*s, 1*s, 96*s, headerH, 11*s, fwMedium, pal.muted, dtLeft)
+		}
 	}
 
 	btnSz := 28 * s
@@ -806,9 +1199,12 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		hitArea{ID: "config", R: cfgR},
 	)
 
-	// Refresh squircle button
+	btnR := pal.btnRadius * s
+	btnBdr := pal.cardBorder
+
+	// Refresh button
 	refBg := pal.cardBg
-	refCol := pal.muted
+	refCol := pal.btnIconColor
 	if f.hoverID == "refresh" {
 		refBg = pal.hoverBg
 		refCol = pal.fg
@@ -816,8 +1212,8 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	if f.refreshing {
 		refCol = pal.accent
 	}
-	c.FillRoundedRect(refR.X, refR.Y, refR.W, refR.H, 8*s, refBg)
-	c.StrokeRoundedRect(refR.X, refR.Y, refR.W, refR.H, 8*s, 1*s, pal.cardBorder)
+	c.FillRoundedRect(refR.X, refR.Y, refR.W, refR.H, btnR, refBg)
+	c.StrokeRoundedRect(refR.X, refR.Y, refR.W, refR.H, btnR, pal.borderWidth*s, btnBdr)
 	if !c.DrawFluentGlyph(glyphRefresh, refR.X, refR.Y, refR.W, refR.H, 12.5*s, refCol) {
 		rcx := refR.X + refR.W/2
 		rcy := refR.Y + refR.H/2
@@ -825,34 +1221,60 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		c.DrawArc(rcx, rcy, rr, -55, 290, 1.4*s, refCol)
 	}
 
-	// Settings squircle button
+	// Settings button
 	cfgBg := pal.cardBg
-	cfgCol := pal.muted
+	cfgCol := pal.btnIconColor
 	if f.hoverID == "config" {
 		cfgBg = pal.hoverBg
 		cfgCol = pal.fg
 	}
-	c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 8*s, cfgBg)
-	c.StrokeRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 8*s, 1*s, pal.cardBorder)
+	c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, btnR, cfgBg)
+	c.StrokeRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, btnR, pal.borderWidth*s, btnBdr)
 	if !c.DrawFluentGlyph(glyphSettings, cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 12.5*s, cfgCol) {
 		c.DrawGearIcon(cfgR.X+cfgR.W/2, cfgR.Y+cfgR.H/2, 5*s, cfgCol)
 	}
 
-	// === MINIMAL ARCHITECTURAL FOOTER (38px) ===
+	// === MINIMAL ARCHITECTURAL FOOTER (38px) WITH 2-STEP QUIT CONFIRMATION ===
 	footY := h - footerH
+	f.renderInlineBanner(c, pal, s, w, footY)
 	c.ClearRect(0, footY, w, footerH, pal.bg)
 
-	exitR := rectF{X: w - padX - 44*s, Y: footY + 5*s, W: 44 * s, H: 28 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "exit", R: exitR})
+	confirmingQuit := f.isConfirmQuitActive()
+	if confirmingQuit {
+		exitW := c.MeasureUIText(tr.QuitConfirmBtn, 10.8*s, fwSemibold) + 18*s
+		if exitW < 92*s {
+			exitW = 92 * s
+		}
+		exitR := rectF{X: w - padX - exitW, Y: footY + 6*s, W: exitW, H: 26 * s}
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "exit", R: exitR})
+		c.DrawThemeText(pal, tr.QuitConfirmHint, padX+2*s, footY, exitR.X-(padX+2*s)-6*s, footerH, 10.2*s, fwMedium, pal.caution, dtLeft)
+		c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, pal.dangerBg)
+		c.StrokeRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, 1.1*s, pal.critical)
+		c.DrawThemeText(pal, tr.QuitConfirmBtn, exitR.X, exitR.Y, exitR.W, exitR.H, 10.8*s, fwSemibold, pal.critical, dtCenter)
+	} else {
+		exitR := rectF{X: w - padX - 44*s, Y: footY + 5*s, W: 44 * s, H: 28 * s}
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "exit", R: exitR})
 
-	c.DrawUIText(tr.FooterHint, padX+2*s, footY, w-padX*2-52*s, footerH, 10.5*s, fwRegular, pal.muted, dtLeft)
+		c.DrawThemeText(pal, tr.FooterHint, padX+2*s, footY, w-padX*2-52*s, footerH, 10.5*s, fwRegular, pal.muted, dtLeft)
 
-	exitCol := pal.muted
-	if f.hoverID == "exit" {
-		c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 6*s, pal.dangerBg)
-		exitCol = pal.critical
+		exitCol := pal.muted
+		if f.hoverID == "exit" || f.focusHitID == "exit" {
+			c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, btnR, pal.dangerBg)
+			exitCol = pal.critical
+		}
+		c.DrawThemeText(pal, tr.Quit, exitR.X, exitR.Y, exitR.W-4*s, exitR.H, 11*s, fwSemibold, exitCol, dtRight)
 	}
-	c.DrawUIText(tr.Quit, exitR.X, exitR.Y, exitR.W-4*s, exitR.H, 11*s, fwSemibold, exitCol, dtRight)
+
+	f.drawFocusedHitRing(c, pal, s)
+
+	// Crisp inner perimeter rim when a game theme is active
+	if pal.thematic && pal.windowBorder.A > 0 {
+		rimR := pal.heroRadius * s
+		if rimR > 10*s {
+			rimR = 10 * s
+		}
+		c.StrokeRoundedRect(0.8*s, 0.8*s, w-1.6*s, h-1.6*s, rimR, 1.4*s, pal.windowBorder)
+	}
 }
 
 func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r rectF, now time.Time, pal uiPalette, tr i18n.Strings) {
@@ -860,19 +1282,25 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 	rowID := fmt.Sprintf("row:%d", idx)
 	f.hitAreas = append(f.hitAreas, hitArea{ID: rowID, R: r})
 
-	c.FillRoundedRect(r.X, r.Y, r.W, r.H, 16*s, pal.heroBg)
+	heroRad := pal.heroRadius * s
+	if pal.heroGradEnd.A > 0 {
+		c.FillRoundedRectGradH(r.X, r.Y, r.W, r.H, heroRad, pal.heroBg, pal.heroGradEnd)
+	} else {
+		c.FillRoundedRect(r.X, r.Y, r.W, r.H, heroRad, pal.heroBg)
+	}
+
 	bdrCol := pal.heroBorder
-	bdrW := 1.1 * s
+	bdrW := pal.heroBorderWidth * s
 	if f.dragMoved && f.dragTarget == idx && f.dragRow != idx {
 		bdrCol = pal.accent
 		bdrW = 2.0 * s
 	} else if f.focusIdx == idx {
 		bdrCol = pal.spark
 	}
-	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, 16*s, bdrW, bdrCol)
+	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, heroRad, bdrW, bdrCol)
 
 	inX := r.X + 14*s
-	inW := r.W - 28*s
+	inW := (r.X + r.W - 14*s) - inX
 
 	effLvl := dev.EffectiveLevel()
 	sparkW := 86 * s
@@ -881,13 +1309,33 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 	sparkY := r.Y + 17*s
 	leftW := sparkX - inX - 8*s
 
-	// Top kicker row: tiny monochrome device icon + MENOR BATERIA + subtle monochrome brand seal
-	kickerY := r.Y + 11*s
-	c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY, 14*s, 11*s, pal.spark)
-	kickerW := c.MeasureUIText(tr.LowestBattery, 9.5*s, fwBold)
-	c.DrawUIText(tr.LowestBattery, inX+17*s, kickerY-1*s, kickerW+4*s, 15*s, 9.5*s, fwBold, pal.heroMuted, dtLeft)
+	// Top kicker row: device icon + kicker label (thematic or MENOR BATERIA) + brand seal
+	kickerY := r.Y + 10*s
+	kickerStr := tr.LowestBattery
+	kickerCol := pal.heroMuted
+	if pal.kickerText != "" {
+		kickerStr = pal.kickerText
+		if pal.kickerFg.A > 0 {
+			kickerCol = pal.kickerFg
+		}
+	}
+	kickerW := c.MeasureUIText(kickerStr, 9.2*s, fwBold)
+	var afterKickerX float32
+	if pal.kickerBg.A > 0 {
+		kx := inX + 16*s
+		c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY+0.5*s, 14*s, 11*s, pal.critical)
+		pillW := kickerW + 10*s
+		pillH := 15 * s
+		c.FillRoundedRect(kx, kickerY-0.5*s, pillW, pillH, 2*s, pal.kickerBg)
+		c.DrawUIText(kickerStr, kx, kickerY-0.5*s, pillW, pillH, 8.8*s, fwBold, kickerCol, dtCenter)
+		afterKickerX = kx + pillW + 6*s
+	} else {
+		c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY, 14*s, 11*s, pal.spark)
+		c.DrawThemeText(pal, kickerStr, inX+17*s, kickerY-1*s, kickerW+8*s, 15*s, 9.5*s, fwBold, kickerCol, dtLeft)
+		afterKickerX = inX + 17*s + kickerW + 7*s
+	}
 	if brand := f.resolveDeviceBrand(dev); brand.ID != battery.BrandUnknown {
-		sealX := inX + 17*s + kickerW + 7*s
+		sealX := afterKickerX
 		sealH := 16 * s
 		avail := (inX + leftW) - sealX
 		showText := c.MeasureBrandSeal(brand, sealH, s, true) <= avail
@@ -896,31 +1344,32 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 		}
 	}
 
-	// Main title: "Device Name · 20%" matching the Figma 05A/05C mockup, keeping "%"" always visible
-	titleSize := 14.5 * s
+	// Main title: "Device Name · 35%" keeping "%" always visible
+	titleSize := 14.2 * s
+	titleY := r.Y + 27*s
 	if effLvl >= 0 {
 		pctSuffix := fmt.Sprintf(" · %d%%", effLvl)
 		fullTitle := dev.Name + pctSuffix
 		if c.MeasureUIText(fullTitle, titleSize, fwBold) <= leftW {
-			c.DrawUIText(fullTitle, inX, r.Y+28*s, leftW, 22*s, titleSize, fwBold, pal.heroFg, dtLeft)
+			c.DrawUIText(fullTitle, inX, titleY, leftW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
 		} else {
 			pctW := c.MeasureUIText(pctSuffix, titleSize, fwBold) + 2*s
 			nameW := leftW - pctW
 			if nameW < 40*s {
 				nameW = 40 * s
 			}
-			c.DrawUIText(dev.Name, inX, r.Y+28*s, nameW, 22*s, titleSize, fwBold, pal.heroFg, dtLeft)
-			c.DrawUIText(pctSuffix, inX+nameW, r.Y+28*s, pctW, 22*s, titleSize, fwBold, pal.heroFg, dtLeft)
+			c.DrawUIText(dev.Name, inX, titleY, nameW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
+			c.DrawUIText(pctSuffix, inX+nameW, titleY, pctW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
 		}
 	} else {
-		c.DrawUIText(dev.Name, inX, r.Y+28*s, leftW, 22*s, titleSize, fwBold, pal.heroFg, dtLeft)
+		c.DrawUIText(dev.Name, inX, titleY, leftW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
 	}
 
-	// Clean minimal subtitle: connection / status only (zero ETA "~Xh", zero voltage, zero "Carga há Xd")
+	// Clean minimal subtitle
 	subTxt := bentoTileSub(dev, now, tr)
-	c.DrawUIText(subTxt, inX, r.Y+49*s, leftW, 16*s, 10.5*s, fwRegular, pal.heroMuted, dtLeft)
+	c.DrawThemeText(pal, subTxt, inX, r.Y+47*s, leftW, 15*s, 10.2*s, fwRegular, pal.heroMuted, dtLeft)
 
-	// Right-side discharge sparkline curve with gradient fill + glowing dot (05A/05C mockup)
+	// Right-side discharge sparkline curve
 	sparkCol := pal.spark
 	if dev.State == battery.StateCharging {
 		sparkCol = pal.accent
@@ -929,30 +1378,26 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 	}
 	c.DrawHeroSparkline(dev.DischargeTrace, effLvl, dev.State == battery.StateCharging, sparkX, sparkY, sparkW, sparkH, 2.2*s, sparkCol)
 
-	// Thick 5.5px rounded pill progress bar
+	// Bottom battery meter (themed vector bar or 16-Bit Pixel Hearts!)
 	barY := r.Y + 71*s
 	barH := 5.5 * s
+	isFull := dev.State == battery.StateFull
+	isCharging := dev.State == battery.StateCharging
+	isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
 	barCol := pal.spark
 	switch {
-	case dev.State == battery.StateFull:
+	case isFull:
 		barCol = pal.success
-	case dev.State == battery.StateCharging:
+	case isCharging:
 		barCol = pal.accent
-	case dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline:
+	case isSleep:
 		barCol = pal.sleepBar
 	case effLvl <= 15:
 		barCol = pal.critical
 	case effLvl <= 35:
 		barCol = pal.caution
 	}
-	c.FillRoundedRect(inX, barY, inW, barH, barH/2, pal.heroTrack)
-	if effLvl > 0 {
-		fillW := inW * (float32(effLvl) / 100.0)
-		if fillW < barH {
-			fillW = barH
-		}
-		c.FillRoundedRect(inX, barY, fillW, barH, barH/2, barCol)
-	}
+	c.DrawThemedBatteryBarEx(inX, barY, inW, barH, effLvl, barCol, pal.heroTrack, pal, true, isFull, isCharging, isSleep, s, f.shimmerPhase())
 }
 
 // renderDeviceDetailScreen renders a dedicated, spacious Nordic Bento screen for a single selected device:
@@ -973,7 +1418,7 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		}
 	}
 
-	pal := flyoutPalette(lightTheme, f.acrylicEnabled)
+	pal := f.resolvedPalette(lightTheme)
 	tr := i18n.T()
 	c.Clear(pal.bg)
 
@@ -1160,27 +1605,23 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 	} else {
 		barY := heroR.Y + heroH - 16*s
 		barH := 6 * s
+		isFull := dev.State == battery.StateFull
+		isCharging := dev.State == battery.StateCharging
+		isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
 		barCol := pal.spark
 		switch {
-		case dev.State == battery.StateFull:
+		case isFull:
 			barCol = pal.success
-		case dev.State == battery.StateCharging:
+		case isCharging:
 			barCol = pal.accent
-		case dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline:
+		case isSleep:
 			barCol = pal.sleepBar
 		case effLvl <= 15:
 			barCol = pal.critical
 		case effLvl <= 35:
 			barCol = pal.caution
 		}
-		c.FillRoundedRect(hInX, barY, hInW, barH, barH/2, pal.heroTrack)
-		if effLvl > 0 {
-			fillW := hInW * (float32(effLvl) / 100.0)
-			if fillW < barH {
-				fillW = barH
-			}
-			c.FillRoundedRect(hInX, barY, fillW, barH, barH/2, barCol)
-		}
+		c.DrawThemedBatteryBarEx(hInX, barY, hInW, barH, effLvl, barCol, pal.heroTrack, pal, true, isFull, isCharging, isSleep, s, f.shimmerPhase())
 	}
 	curY += heroH + 10*s
 
@@ -1226,19 +1667,19 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 	}
 	curY += curveH + 10*s
 
-	// === 3) 2x2 TELEMETRY BENTO CARDS ===
-	tGap := 8 * s
-	tColW := (contentW - tGap) / 2
+	// === 3) 3x1 TELEMETRY BENTO CARDS ===
+	tGap := 7 * s
+	tColW := (contentW - tGap*2) / 3
 	tCardH := 52 * s
 
 	drawStatCard := func(x, y float32, label, value string) {
 		c.FillRoundedRect(x, y, tColW, tCardH, 12*s, pal.cardBg)
 		c.StrokeRoundedRect(x, y, tColW, tCardH, 12*s, 1*s, pal.cardBorder)
-		c.DrawUIText(label, x+11*s, y+8*s, tColW-22*s, 14*s, 9.8*s, fwSemibold, pal.muted, dtLeft)
+		c.DrawUIText(label, x+9*s, y+8*s, tColW-18*s, 14*s, 9.5*s, fwSemibold, pal.muted, dtLeft)
 		if value == "" {
 			value = "—"
 		}
-		c.DrawUIText(value, x+11*s, y+25*s, tColW-22*s, 19*s, 12.2*s, fwBold, pal.fg, dtLeft)
+		c.DrawUIText(value, x+9*s, y+25*s, tColW-18*s, 19*s, 11.4*s, fwBold, pal.fg, dtLeft)
 	}
 
 	var drainParts []string
@@ -1256,16 +1697,6 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 
 	sinceTxt := battery.FormatSinceCharge(dev.LastChargedAt, refNow)
 	drawStatCard(padX+tColW+tGap, curY, tr.DetailLastChargeLbl, sinceTxt)
-	curY += tCardH + tGap
-
-	var voltParts []string
-	if dev.VoltageMV > 0 {
-		voltParts = append(voltParts, fmt.Sprintf("%.2f V", float64(dev.VoltageMV)/1000.0))
-	}
-	if age := formatConfirmedAge(dev.ConfirmedAt, refNow, tr); age != "" {
-		voltParts = append(voltParts, age)
-	}
-	drawStatCard(padX, curY, tr.DetailTelemetryLbl, strings.Join(voltParts, " · "))
 
 	protoTxt := dev.Protocol
 	if len(dev.LinkedIDs) > 0 {
@@ -1275,7 +1706,7 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 			protoTxt = tr.LinkedBadge
 		}
 	}
-	drawStatCard(padX+tColW+tGap, curY, tr.DetailProtocolLbl, protoTxt)
+	drawStatCard(padX+(tColW+tGap)*2, curY, tr.DetailProtocolLbl, protoTxt)
 	curY += tCardH + 12*s
 
 	// === 4) 3x2 QUICK ACTIONS BENTO GRID ===
@@ -1348,17 +1779,19 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		c.DrawUIText(b.label, br.X+3*s, br.Y, br.W-6*s, br.H, 11*s, fwSemibold, fg, dtCenter)
 	}
 
-	// === FOOTER (38px): Sair ===
+	// === FOOTER (38px): Voltar (never quit the whole app from Device Details) ===
 	footY := h - footerH
+	f.renderInlineBanner(c, pal, s, w, footY)
 	c.ClearRect(0, footY, w, footerH, pal.bg)
-	exitR := rectF{X: w - padX - 44*s, Y: footY + 5*s, W: 44 * s, H: 28 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "exit", R: exitR})
-	exitCol := pal.muted
-	if f.hoverID == "exit" {
-		c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 6*s, pal.dangerBg)
-		exitCol = pal.critical
+	backFootR := rectF{X: w - padX - 58*s, Y: footY + 5*s, W: 58 * s, H: 28 * s}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "det:back", R: backFootR})
+	backFootCol := pal.muted
+	if f.hoverID == "det:back" {
+		c.FillRoundedRect(backFootR.X, backFootR.Y, backFootR.W, backFootR.H, 6*s, pal.hoverBg)
+		backFootCol = pal.fg
 	}
-	c.DrawUIText(tr.Quit, exitR.X, exitR.Y, exitR.W-4*s, exitR.H, 11*s, fwSemibold, exitCol, dtRight)
+	c.DrawUIText(tr.Back, backFootR.X, backFootR.Y, backFootR.W-4*s, backFootR.H, 11*s, fwSemibold, backFootCol, dtRight)
+	f.drawFocusedHitRing(c, pal, s)
 }
 
 func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, r rectF, now time.Time, pal uiPalette, tr i18n.Strings) {
@@ -1368,13 +1801,37 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 
 	isHovered := f.hoverID == rowID
 	isFocused := f.focusIdx == idx
+	effLvl := dev.EffectiveLevel()
+	isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
+	isCharging := dev.State == battery.StateCharging
+	isFull := dev.State == battery.StateFull
 
-	c.FillRoundedRect(r.X, r.Y, r.W, r.H, 15*s, pal.cardBg)
-	if isHovered {
-		c.FillRoundedRect(r.X, r.Y, r.W, r.H, 15*s, pal.hoverBg)
+	// State-specific thematic accent color (for Cyberdeck top strips, borders, and icon accents)
+	stateCol := pal.neutralBar
+	switch {
+	case isFull:
+		stateCol = pal.success
+	case isCharging:
+		stateCol = pal.accent
+	case isSleep:
+		stateCol = pal.sleepBar
+	case effLvl >= 0 && effLvl <= 15:
+		stateCol = pal.critical
+	case effLvl >= 0 && effLvl <= 30:
+		stateCol = pal.caution
 	}
+
+	tileRad := pal.cardRadius * s
+	c.FillRoundedRect(r.X, r.Y, r.W, r.H, tileRad, pal.cardBg)
+	if isHovered {
+		c.FillRoundedRect(r.X, r.Y, r.W, r.H, tileRad, pal.hoverBg)
+	}
+
 	bdrCol := pal.cardBorder
-	bdrW := 1.0 * s
+	if pal.thematic && !isSleep && (isCharging || isFull) {
+		bdrCol = rgbaCol(stateCol.R, stateCol.G, stateCol.B, 175)
+	}
+	bdrW := pal.borderWidth * s
 	if f.dragMoved && f.dragTarget == idx && f.dragRow != idx {
 		bdrCol = pal.accent
 		bdrW = 2.0 * s
@@ -1382,20 +1839,26 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 		bdrCol = pal.accent
 		bdrW = 1.4 * s
 	}
-	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, 15*s, bdrW, bdrCol)
+	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, tileRad, bdrW, bdrCol)
 
 	inX := r.X + 12*s
 	inW := r.W - 24*s
-	effLvl := dev.EffectiveLevel()
-	isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
 
-	// 1) Top row: squircle icon box (32x32) + monochrome brand seal + top-right large percentage & status
+	// 1) Top row: icon box (32x32) + brand seal + top-right large percentage & status badge
 	boxSz := 32 * s
 	boxY := r.Y + 11*s
-	c.FillRoundedRect(inX, boxY, boxSz, boxSz, 10*s, pal.iconBoxBg)
+	boxRad := max32(0, pal.cardRadius-5) * s
+	boxBg := pal.iconBoxBg
 	iconCol := pal.fg
 	if isSleep {
 		iconCol = pal.muted
+	} else if pal.thematic {
+		iconCol = stateCol
+	}
+	c.FillRoundedRect(inX, boxY, boxSz, boxSz, boxRad, boxBg)
+	if pal.thematic {
+		boxBdr := rgbaCol(stateCol.R, stateCol.G, stateCol.B, 130)
+		c.StrokeRoundedRect(inX, boxY, boxSz, boxSz, boxRad, 1.0*s, boxBdr)
 	}
 	c.DrawFluentDeviceIcon(dev.Type, inX+4*s, boxY+4*s, boxSz-8*s, 15*s, iconCol)
 
@@ -1408,6 +1871,8 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 		pctCol = pal.muted
 	} else if effLvl >= 0 && effLvl <= 15 && dev.State == battery.StateDischarging {
 		pctCol = pal.critical
+	} else if pal.thematic && (isCharging || isFull) {
+		pctCol = stateCol
 	}
 	badgeTxt, badgeCol := bentoTileBadge(dev, pal, tr)
 
@@ -1432,9 +1897,8 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 			sw := c.DrawBrandSeal(brand, sealX, sealY, sealH, s, showLabel, pal.chipBg, pal.cardBorder, sealFg)
 			sealEndX = sealX + sw
 		} else if availSealW >= 18*s {
-			// Fit compactly inside remaining horizontal clearance without truncating status text
-			c.FillRoundedRect(sealX, sealY, availSealW, sealH, 6*s, pal.chipBg)
-			c.StrokeRoundedRect(sealX, sealY, availSealW, sealH, 6*s, 0.9*s, pal.cardBorder)
+			c.FillRoundedRect(sealX, sealY, availSealW, sealH, pal.chipRadius*s, pal.chipBg)
+			c.StrokeRoundedRect(sealX, sealY, availSealW, sealH, pal.chipRadius*s, 0.9*s, pal.cardBorder)
 			c.DrawBrandIcon(brand.ID, sealX+3*s, sealY+3.5*s, availSealW-6*s, sealH-7*s, sealFg)
 			sealEndX = sealX + availSealW
 		}
@@ -1442,15 +1906,15 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 
 	rightX := sealEndX + 3*s
 	rightW := (inX + inW) - rightX
-	c.DrawUIText(pctStr, rightX, r.Y+9*s, rightW, 21*s, 17*s, fwBold, pctCol, dtRight)
-	c.DrawUIText(badgeTxt, rightX, r.Y+29*s, rightW, 14*s, 9.8*s, fwSemibold, badgeCol, dtRight)
+	c.DrawThemeText(pal, pctStr, rightX, r.Y+9*s, rightW, 21*s, 17*s, fwBold, pctCol, dtRight)
+	c.DrawThemeText(pal, badgeTxt, rightX, r.Y+29*s, rightW, 14*s, 9.5*s, fwBold, badgeCol, dtRight)
 
 	// 2) Middle: Device name + concise subtitle
 	c.DrawUIText(dev.Name, inX, r.Y+51*s, inW, 18*s, 12.2*s, fwSemibold, pal.fg, dtLeft)
 	sub := bentoTileSub(dev, now, tr)
-	c.DrawUIText(sub, inX, r.Y+68*s, inW, 15*s, 10*s, fwRegular, pal.muted, dtLeft)
+	c.DrawThemeText(pal, sub, inX, r.Y+68*s, inW, 15*s, 10*s, fwRegular, pal.muted, dtLeft)
 
-	// 3) Bottom: either clean TWS sub-battery chips (zero emojis) OR thick 5.5px rounded pill bar
+	// 3) Bottom: either clean TWS sub-battery chips OR themed battery progress bar
 	if len(dev.SubBatteries) > 0 {
 		chipY := r.Y + r.H - 23*s
 		chipH := 16 * s
@@ -1470,38 +1934,23 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 			valTxt := fmt.Sprintf("%s %d", lbl, sb.Level)
 			cBg := pal.chipBg
 			cFg := pal.chipFg
+			cBdr := rgbaCol(stateCol.R, stateCol.G, stateCol.B, 140)
 			if sb.Charging {
 				cBg = rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 34)
 				cFg = pal.accent
+				cBdr = pal.accent
 			}
-			c.FillRoundedRect(cx, chipY, chipW, chipH, 5*s, cBg)
-			c.DrawUIText(valTxt, cx, chipY, chipW, chipH, 9*s, fwSemibold, cFg, dtCenter)
+			c.FillRoundedRect(cx, chipY, chipW, chipH, pal.chipRadius*s, cBg)
+			if pal.thematic {
+				c.StrokeRoundedRect(cx, chipY, chipW, chipH, pal.chipRadius*s, 0.9*s, cBdr)
+			}
+			c.DrawThemeText(pal, valTxt, cx, chipY, chipW, chipH, 9*s, fwSemibold, cFg, dtCenter)
 			cx += chipW + gap
 		}
 	} else {
 		barH := 5.5 * s
 		barY := r.Y + r.H - 15*s
-		barCol := pal.neutralBar
-		switch {
-		case dev.State == battery.StateFull:
-			barCol = pal.success
-		case dev.State == battery.StateCharging:
-			barCol = pal.accent
-		case isSleep:
-			barCol = pal.sleepBar
-		case effLvl <= 15:
-			barCol = pal.critical
-		case effLvl <= 30:
-			barCol = pal.caution
-		}
-		c.FillRoundedRect(inX, barY, inW, barH, barH/2, pal.track)
-		if effLvl > 0 {
-			fillW := inW * (float32(effLvl) / 100.0)
-			if fillW < barH {
-				fillW = barH
-			}
-			c.FillRoundedRect(inX, barY, fillW, barH, barH/2, barCol)
-		}
+		c.DrawThemedBatteryBarEx(inX, barY, inW, barH, effLvl, stateCol, pal.track, pal, false, isFull, isCharging, isSleep, s, f.shimmerPhase())
 	}
 }
 
@@ -1527,26 +1976,6 @@ func formatTraceDuration(d time.Duration) string {
 		return fmt.Sprintf("%dh %dm", hrs, mins)
 	}
 	return fmt.Sprintf("%dh", hrs)
-}
-
-func formatConfirmedAge(confirmedAt, now time.Time, tr i18n.Strings) string {
-	if confirmedAt.IsZero() {
-		return ""
-	}
-	d := now.Sub(confirmedAt)
-	if d < 0 {
-		d = 0
-	}
-	if d < 10*time.Second {
-		return tr.DetailUpdatedNow
-	}
-	if d < time.Minute {
-		return fmt.Sprintf(tr.DetailUpdatedSec, int(d.Seconds()))
-	}
-	if d < time.Hour {
-		return fmt.Sprintf(tr.DetailUpdatedMin, int(d.Minutes()))
-	}
-	return fmt.Sprintf(tr.DetailUpdatedHr, int(d.Hours()))
 }
 
 func deviceTypeLabel(t battery.DeviceType) string {
@@ -1583,6 +2012,13 @@ func (f *Flyout) hitTest(x, y float32) string {
 }
 
 func (f *Flyout) handleClick(id string) {
+	if id != "exit" {
+		f.clearConfirmQuit()
+	}
+	if strings.HasPrefix(id, "banner:") {
+		f.handleBannerAction(id)
+		return
+	}
 	if strings.HasPrefix(id, "cfg:") {
 		f.handleSettingsClick(id)
 		return
@@ -1592,11 +2028,32 @@ func (f *Flyout) handleClick(id string) {
 		return
 	}
 	switch id {
+	case "tip:dismiss":
+		if f.cfg != nil {
+			_ = f.cfg.SetOnboardingDone(true)
+		}
+		f.hoverID = ""
+		f.focusHitID = ""
+		f.repositionAndResize(false)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	case "empty:hidden":
+		f.settingsMode = true
+		f.settingsTab = settingsTabSystem
+		f.settingsHiddenView = true
+		f.scrollY = 0
+		f.hoverID = ""
+		f.focusIdx = -1
+		f.focusHitID = ""
+		f.repositionAndResize(false)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	case "empty:diag":
+		f.exportDiagnostics()
 	case "det:back":
 		f.cancelInlineRename()
 		f.expandedID = ""
 		f.scrollY = 0
 		f.hoverID = ""
+		f.focusHitID = ""
 		f.repositionAndResize(false)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	case "det:brand":
@@ -1621,9 +2078,15 @@ func (f *Flyout) handleClick(id string) {
 		f.scrollY = 0
 		f.hoverID = ""
 		f.focusIdx = -1
+		f.focusHitID = ""
 		f.repositionAndResize(false)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	case "exit":
+		if !f.isConfirmQuitActive() {
+			f.armConfirmQuit()
+			return
+		}
+		f.clearConfirmQuit()
 		f.Hide()
 		if f.onQuit != nil {
 			f.onQuit()
@@ -1684,6 +2147,7 @@ func (f *Flyout) handleDetailAction(id string) {
 	case "link":
 		if len(dev.LinkedIDs) > 0 {
 			_ = f.cfg.UnlinkDevice(dev.ID)
+			f.showBanner(i18n.T().BannerUnlinked, "", "", false, 4*time.Second)
 			f.mgr.TriggerRefresh()
 		} else {
 			f.showLinkDeviceMenu(dev, devices)
@@ -1691,8 +2155,11 @@ func (f *Flyout) handleDetailAction(id string) {
 	case "hide":
 		if f.expandedID == dev.ID {
 			f.expandedID = ""
+			f.focusHitID = ""
 		}
 		_ = f.cfg.SetHidden(dev.ID, true)
+		tr := i18n.T()
+		f.showBanner(fmt.Sprintf(tr.BannerHiddenFmt, dev.Name), tr.BannerUndo, "banner:undo:hide:"+dev.ID, false, 6*time.Second)
 		f.mgr.TriggerRefresh()
 	}
 }
@@ -1794,18 +2261,21 @@ func (f *Flyout) showLinkDeviceMenu(dev battery.DeviceBattery, devices []battery
 	}
 	defer procDestroyMenu.Call(menu)
 
-	var targets []battery.DeviceBattery
-	for _, other := range devices {
-		if other.ID == dev.ID {
-			continue
-		}
-		targets = append(targets, other)
-		label := fmt.Sprintf("%s (%s)", other.Name, other.Connection)
-		ptr, _ := syscall.UTF16PtrFromString(label)
-		procAppendMenuW.Call(menu, mfString, uintptr(5000+len(targets)-1), uintptr(unsafe.Pointer(ptr)))
-	}
+	tr := i18n.T()
+	hintPtr, _ := syscall.UTF16PtrFromString(tr.LinkMenuHint)
+	procAppendMenuW.Call(menu, mfString|mfGrayed, 0, uintptr(unsafe.Pointer(hintPtr)))
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+
+	targets := compatibleLinkTargets(dev, devices)
 	if len(targets) == 0 {
-		return
+		nonePtr, _ := syscall.UTF16PtrFromString(tr.LinkNoCompatible)
+		procAppendMenuW.Call(menu, mfString|mfGrayed, 0, uintptr(unsafe.Pointer(nonePtr)))
+	} else {
+		for i, other := range targets {
+			label := fmt.Sprintf("%s (%s)", other.Name, other.Connection)
+			ptr, _ := syscall.UTF16PtrFromString(label)
+			procAppendMenuW.Call(menu, mfString, uintptr(5000+i), uintptr(unsafe.Pointer(ptr)))
+		}
 	}
 
 	var pt point
@@ -1818,6 +2288,7 @@ func (f *Flyout) showLinkDeviceMenu(dev battery.DeviceBattery, devices []battery
 	if cmd >= 5000 && int(cmd-5000) < len(targets) {
 		target := targets[cmd-5000]
 		_ = f.cfg.LinkDevice(target.ID, dev.ID)
+		f.showBanner(fmt.Sprintf(tr.BannerLinkedFmt, target.Name), tr.BannerUndo, "banner:undo:link:"+dev.ID, false, 6*time.Second)
 		f.mgr.TriggerRefresh()
 	}
 }
@@ -1924,23 +2395,24 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		appendTo(menu, mfPopup, brandSub, tr.ChangeBrand)
 	}
 
-	// Dual-mode linking submenu (or Unlink if already linked)
+	// Dual-mode linking submenu (or Unlink if already linked), filtered to compatible device pairs
 	var linkTargets []battery.DeviceBattery
 	if len(dev.LinkedIDs) > 0 {
 		appendTo(menu, mfString, rowCmdUnlink, tr.UnlinkDevices)
-	} else if len(devices) > 1 {
+	} else if dev.Type != battery.TypeLaptop && len(devices) > 1 {
 		linkSub, _, _ := procCreatePopupMenu.Call()
 		if linkSub != 0 {
-			for _, other := range devices {
-				if other.ID == dev.ID {
-					continue
+			appendTo(linkSub, mfString|mfGrayed, 0, tr.LinkMenuHint)
+			appendTo(linkSub, mfSeparator, 0, "")
+			linkTargets = compatibleLinkTargets(dev, devices)
+			if len(linkTargets) == 0 {
+				appendTo(linkSub, mfString|mfGrayed, 0, tr.LinkNoCompatible)
+			} else {
+				for i, other := range linkTargets {
+					appendTo(linkSub, mfString, uintptr(rowCmdLinkBase+i), fmt.Sprintf("%s (%s)", other.Name, other.Connection))
 				}
-				linkTargets = append(linkTargets, other)
-				appendTo(linkSub, mfString, uintptr(rowCmdLinkBase+len(linkTargets)-1), fmt.Sprintf("%s (%s)", other.Name, other.Connection))
 			}
-			if len(linkTargets) > 0 {
-				appendTo(menu, mfPopup, linkSub, tr.LinkWith)
-			}
+			appendTo(menu, mfPopup, linkSub, tr.LinkWith)
 		}
 	}
 
@@ -1983,9 +2455,12 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		f.mgr.TriggerRefresh()
 	case cmd == rowCmdUnlink:
 		_ = f.cfg.UnlinkDevice(dev.ID)
+		f.showBanner(tr.BannerUnlinked, "", "", false, 4*time.Second)
 		f.mgr.TriggerRefresh()
 	case cmd >= rowCmdLinkBase && int(cmd-rowCmdLinkBase) < len(linkTargets):
-		_ = f.cfg.LinkDevice(linkTargets[cmd-rowCmdLinkBase].ID, dev.ID)
+		target := linkTargets[cmd-rowCmdLinkBase]
+		_ = f.cfg.LinkDevice(target.ID, dev.ID)
+		f.showBanner(fmt.Sprintf(tr.BannerLinkedFmt, target.Name), tr.BannerUndo, "banner:undo:link:"+dev.ID, false, 6*time.Second)
 		f.mgr.TriggerRefresh()
 	case cmd == rowCmdBrandAuto:
 		_ = f.cfg.SetCustomBrand(dev.ID, "")
@@ -2004,6 +2479,7 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 			f.expandedID = ""
 		}
 		_ = f.cfg.SetHidden(dev.ID, true)
+		f.showBanner(fmt.Sprintf(tr.BannerHiddenFmt, dev.Name), tr.BannerUndo, "banner:undo:hide:"+dev.ID, false, 6*time.Second)
 		f.mgr.TriggerRefresh()
 	}
 	f.suppressHide = false
@@ -2041,6 +2517,21 @@ func flyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				procKillTimer.Call(hwnd, timerCaret)
 			}
 			return 0
+		case timerShimmer:
+			if f.IsVisible() && !f.settingsMode && !f.animActive {
+				procInvalidateRect.Call(hwnd, 0, 0)
+			} else if !f.IsVisible() || f.settingsMode {
+				f.stopShimmerTimer()
+			}
+			return 0
+		case timerConfirmQuit:
+			f.clearConfirmQuit()
+			procInvalidateRect.Call(hwnd, 0, 0)
+			return 0
+		case timerBanner:
+			f.clearBanner()
+			procInvalidateRect.Call(hwnd, 0, 0)
+			return 0
 		}
 		return 0
 	case wmChar:
@@ -2053,6 +2544,12 @@ func flyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		switch wParam {
 		case vkEscape:
+			if f.isConfirmQuitActive() {
+				f.clearConfirmQuit()
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			f.focusHitID = ""
 			if f.expandedID != "" {
 				f.expandedID = ""
 				f.repositionAndResize(false)
@@ -2080,98 +2577,153 @@ func flyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			f.mgr.TriggerRefresh()
 			return 0
 		case vkTab:
-			f.settingsMode = !f.settingsMode
-			f.settingsHiddenView = false
-			f.scrollY = 0
-			f.focusIdx = -1
-			f.hoverID = ""
-			f.repositionAndResize(false)
+			delta := 1
+			if isShiftKeyDown() {
+				delta = -1
+			}
+			f.moveKeyboardFocus(delta)
 			procInvalidateRect.Call(hwnd, 0, 0)
 			return 0
 		case vkRight:
 			if f.settingsMode && !f.settingsHiddenView {
-				f.settingsTab = (f.settingsTab + 1) % 3
-				f.scrollY = 0
-				f.hoverID = ""
-				f.repositionAndResize(false)
+				if f.focusHitID == "" || strings.HasPrefix(f.focusHitID, "cfg:tab:") {
+					f.settingsTab = (f.settingsTab + 1) % 4
+					f.scrollY = 0
+					f.hoverID = ""
+					if f.focusHitID != "" {
+						f.focusHitID = fmt.Sprintf("cfg:tab:%d", f.settingsTab)
+					}
+					f.repositionAndResize(false)
+					procInvalidateRect.Call(hwnd, 0, 0)
+					return 0
+				}
+				f.moveKeyboardFocus(1)
 				procInvalidateRect.Call(hwnd, 0, 0)
 				return 0
 			}
-			if !f.settingsMode {
-				devices, _ := f.mgr.Snapshot()
-				if len(devices) > 0 {
-					f.focusIdx++
-					if f.focusIdx >= len(devices) {
-						f.focusIdx = 0
-					}
-					f.ensureRowVisible(f.focusIdx, devices)
-					procInvalidateRect.Call(hwnd, 0, 0)
+			if f.settingsMode && f.settingsHiddenView {
+				f.moveKeyboardFocus(1)
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			if f.expandedID != "" {
+				f.moveKeyboardFocus(1)
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			devices, _ := f.mgr.Snapshot()
+			if len(devices) > 0 {
+				f.focusHitID = ""
+				f.focusIdx++
+				if f.focusIdx >= len(devices) {
+					f.focusIdx = 0
 				}
+				f.ensureRowVisible(f.focusIdx, devices)
+				procInvalidateRect.Call(hwnd, 0, 0)
+			} else {
+				f.moveKeyboardFocus(1)
+				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 			return 0
 		case vkLeft:
 			if f.settingsMode && !f.settingsHiddenView {
-				f.settingsTab = (f.settingsTab + 2) % 3
-				f.scrollY = 0
-				f.hoverID = ""
-				f.repositionAndResize(false)
+				if f.focusHitID == "" || strings.HasPrefix(f.focusHitID, "cfg:tab:") {
+					f.settingsTab = (f.settingsTab + 3) % 4
+					f.scrollY = 0
+					f.hoverID = ""
+					if f.focusHitID != "" {
+						f.focusHitID = fmt.Sprintf("cfg:tab:%d", f.settingsTab)
+					}
+					f.repositionAndResize(false)
+					procInvalidateRect.Call(hwnd, 0, 0)
+					return 0
+				}
+				f.moveKeyboardFocus(-1)
 				procInvalidateRect.Call(hwnd, 0, 0)
 				return 0
 			}
-			if !f.settingsMode {
-				devices, _ := f.mgr.Snapshot()
-				if len(devices) > 0 {
-					if f.focusIdx <= 0 {
-						f.focusIdx = len(devices) - 1
-					} else {
-						f.focusIdx--
-					}
-					f.ensureRowVisible(f.focusIdx, devices)
-					procInvalidateRect.Call(hwnd, 0, 0)
+			if f.settingsMode && f.settingsHiddenView {
+				f.moveKeyboardFocus(-1)
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			if f.expandedID != "" {
+				f.moveKeyboardFocus(-1)
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			devices, _ := f.mgr.Snapshot()
+			if len(devices) > 0 {
+				f.focusHitID = ""
+				if f.focusIdx <= 0 {
+					f.focusIdx = len(devices) - 1
+				} else {
+					f.focusIdx--
 				}
+				f.ensureRowVisible(f.focusIdx, devices)
+				procInvalidateRect.Call(hwnd, 0, 0)
+			} else {
+				f.moveKeyboardFocus(-1)
+				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 			return 0
 		case vkDown:
-			if !f.settingsMode {
-				devices, _ := f.mgr.Snapshot()
-				if len(devices) > 0 {
-					f.focusIdx++
-					if f.focusIdx >= len(devices) {
-						f.focusIdx = 0
+			if f.settingsMode || f.expandedID != "" {
+				if !f.moveKeyboardFocus(1) && f.settingsMode && f.maxScrollY > 0 {
+					f.scrollY += 36 * f.scale
+					if f.scrollY > f.maxScrollY {
+						f.scrollY = f.maxScrollY
 					}
-					f.ensureRowVisible(f.focusIdx, devices)
-					procInvalidateRect.Call(hwnd, 0, 0)
 				}
-			} else if f.maxScrollY > 0 {
-				f.scrollY += 36 * f.scale
-				if f.scrollY > f.maxScrollY {
-					f.scrollY = f.maxScrollY
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			devices, _ := f.mgr.Snapshot()
+			if len(devices) > 0 {
+				f.focusHitID = ""
+				f.focusIdx++
+				if f.focusIdx >= len(devices) {
+					f.focusIdx = 0
 				}
+				f.ensureRowVisible(f.focusIdx, devices)
+				procInvalidateRect.Call(hwnd, 0, 0)
+			} else {
+				f.moveKeyboardFocus(1)
 				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 			return 0
 		case vkUp:
-			if !f.settingsMode {
-				devices, _ := f.mgr.Snapshot()
-				if len(devices) > 0 {
-					if f.focusIdx <= 0 {
-						f.focusIdx = len(devices) - 1
-					} else {
-						f.focusIdx--
+			if f.settingsMode || f.expandedID != "" {
+				if !f.moveKeyboardFocus(-1) && f.settingsMode && f.maxScrollY > 0 {
+					f.scrollY -= 36 * f.scale
+					if f.scrollY < 0 {
+						f.scrollY = 0
 					}
-					f.ensureRowVisible(f.focusIdx, devices)
-					procInvalidateRect.Call(hwnd, 0, 0)
 				}
-			} else if f.maxScrollY > 0 {
-				f.scrollY -= 36 * f.scale
-				if f.scrollY < 0 {
-					f.scrollY = 0
+				procInvalidateRect.Call(hwnd, 0, 0)
+				return 0
+			}
+			devices, _ := f.mgr.Snapshot()
+			if len(devices) > 0 {
+				f.focusHitID = ""
+				if f.focusIdx <= 0 {
+					f.focusIdx = len(devices) - 1
+				} else {
+					f.focusIdx--
 				}
+				f.ensureRowVisible(f.focusIdx, devices)
+				procInvalidateRect.Call(hwnd, 0, 0)
+			} else {
+				f.moveKeyboardFocus(-1)
 				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 			return 0
 		case vkReturn, vkSpace:
-			if !f.settingsMode && f.focusIdx >= 0 {
+			if f.focusHitID != "" {
+				f.handleClick(f.focusHitID)
+				return 0
+			}
+			if !f.settingsMode && f.expandedID == "" && f.focusIdx >= 0 {
 				f.toggleExpandRow(f.focusIdx)
 			}
 			return 0
@@ -2268,8 +2820,12 @@ func flyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		x := float32(int16(lParam & 0xFFFF))
 		y := float32(int16((lParam >> 16) & 0xFFFF))
 		id := f.hitTest(x, y)
+		f.focusHitID = ""
 		if id != "" {
 			f.handleClick(id)
+		} else if f.isConfirmQuitActive() {
+			f.clearConfirmQuit()
+			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return 0
 	case wmRButtonUp:
@@ -2351,4 +2907,107 @@ func (f *Flyout) ensureRowVisible(idx int, devices []battery.DeviceBattery) {
 	if f.scrollY > f.maxScrollY {
 		f.scrollY = f.maxScrollY
 	}
+}
+
+// focusableHitIDs returns unique interactive hitArea IDs sorted top-to-bottom, left-to-right
+// so Tab/Shift+Tab and arrow keys move predictably across Home, Details, and Settings.
+func (f *Flyout) focusableHitIDs() []string {
+	if len(f.hitAreas) == 0 {
+		return nil
+	}
+	type item struct {
+		id string
+		y  float32
+		x  float32
+	}
+	seen := make(map[string]bool, len(f.hitAreas))
+	items := make([]item, 0, len(f.hitAreas))
+	for _, ha := range f.hitAreas {
+		if ha.ID == "" || seen[ha.ID] {
+			continue
+		}
+		seen[ha.ID] = true
+		items = append(items, item{id: ha.ID, y: ha.R.Y, x: ha.R.X})
+	}
+	// Stable visual order: group elements within 12px vertically into the same row, then sort left-to-right
+	tol := 12 * f.scale
+	if tol < 8 {
+		tol = 8
+	}
+	for i := 1; i < len(items); i++ {
+		for j := i; j > 0; j-- {
+			a, b := items[j-1], items[j]
+			dy := a.y - b.y
+			swap := false
+			if dy > tol {
+				swap = true
+			} else if dy >= -tol && a.x > b.x {
+				swap = true
+			}
+			if !swap {
+				break
+			}
+			items[j-1], items[j] = items[j], items[j-1]
+		}
+	}
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.id
+	}
+	return out
+}
+
+// moveKeyboardFocus advances keyboard focus across interactive controls in the current view.
+func (f *Flyout) moveKeyboardFocus(delta int) bool {
+	ids := f.focusableHitIDs()
+	if len(ids) == 0 {
+		return false
+	}
+	curIdx := -1
+	for i, id := range ids {
+		if id == f.focusHitID {
+			curIdx = i
+			break
+		}
+	}
+	var nextIdx int
+	if curIdx < 0 {
+		if delta >= 0 {
+			nextIdx = 0
+		} else {
+			nextIdx = len(ids) - 1
+		}
+	} else {
+		nextIdx = (curIdx + delta) % len(ids)
+		if nextIdx < 0 {
+			nextIdx += len(ids)
+		}
+	}
+	f.focusHitID = ids[nextIdx]
+	f.focusIdx = -1
+
+	// If navigating in a scrollable Settings tab and we wrapped or hit viewport edges, nudge scroll
+	if f.settingsMode && f.maxScrollY > 0 {
+		for _, ha := range f.hitAreas {
+			if ha.ID == f.focusHitID {
+				contentTop := (settingsHeaderH + settingsTabsWrapH) * f.scale
+				if f.settingsHiddenView {
+					contentTop = settingsHeaderH * f.scale
+				}
+				if ha.R.Y <= contentTop+8*f.scale && f.scrollY > 0 && delta < 0 {
+					f.scrollY -= 44 * f.scale
+					if f.scrollY < 0 {
+						f.scrollY = 0
+					}
+				} else if ha.R.H < 18*f.scale && f.scrollY < f.maxScrollY && delta > 0 {
+					f.scrollY += 44 * f.scale
+					if f.scrollY > f.maxScrollY {
+						f.scrollY = f.maxScrollY
+					}
+				}
+				break
+			}
+		}
+	}
+	return true
 }

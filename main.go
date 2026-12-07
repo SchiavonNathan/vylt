@@ -141,6 +141,7 @@ func main() {
 	if !*demoMode {
 		mutex, ok := acquireSingleInstance()
 		if !ok {
+			ui.SendShowToRunningInstance()
 			return
 		}
 		if mutex != 0 {

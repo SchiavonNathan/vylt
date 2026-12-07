@@ -254,12 +254,14 @@ func TestTrayIconAndFlyoutRender(t *testing.T) {
 
 	i18n.Apply("pt")
 	renderSettingsPreview("settings_geral_dark.png", settingsTabGeneral, false, false, sampleCfg, nil)
+	renderSettingsPreview("settings_visual_dark.png", settingsTabVisual, false, false, sampleCfg, nil)
 	renderSettingsPreview("settings_alertas_dark.png", settingsTabAlerts, false, false, sampleCfg, nil)
 	renderSettingsPreview("settings_sistema_dark.png", settingsTabSystem, false, false, sampleCfg, &updater.ReleaseInfo{TagName: "v1.4.0"})
 	renderSettingsPreview("settings_hidden_dark.png", settingsTabSystem, true, false, sampleCfg, nil)
 	lightCfg := sampleCfg
 	lightCfg.Theme = "light"
 	renderSettingsPreview("settings_geral_light.png", settingsTabGeneral, false, true, lightCfg, nil)
+	renderSettingsPreview("settings_visual_light.png", settingsTabVisual, false, true, lightCfg, nil)
 
 	i18n.Apply("en")
 	sampleCfg.Language = "en"
@@ -295,10 +297,16 @@ func TestSettingsTabsAndPerDeviceUnhideHitAreas(t *testing.T) {
 	for _, ha := range f.hitAreas {
 		seen[ha.ID] = true
 	}
-	for _, want := range []string{"cfg:tab:0", "cfg:tab:1", "cfg:tab:2", "cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light", "cfg:lang:auto", "cfg:lang:pt", "cfg:lang:en", "cfg:mon:primary", "cfg:mon:all", "cfg:diag", "cfg:json", "cfg:back"} {
+	for _, want := range []string{"cfg:tab:0", "cfg:tab:1", "cfg:tab:2", "cfg:tab:3", "cfg:bar", "cfg:mediabar", "cfg:mediaautohide", "cfg:lang:auto", "cfg:lang:pt", "cfg:lang:en", "cfg:mon:primary", "cfg:mon:all", "cfg:back"} {
 		if !seen[want] {
 			t.Fatalf("General tab missing expected hitArea %q", want)
 		}
+	}
+	if seen["cfg:json"] || seen["cfg:diag"] {
+		t.Fatalf("Settings footer should not expose removed JSON/Diagnostics buttons")
+	}
+	if seen["cfg:theme:auto"] || seen["cfg:compact"] || seen["cfg:mediacompact"] {
+		t.Fatalf("General tab should not duplicate visual personalization controls")
 	}
 
 	// System tab exposes openhidden trigger
@@ -394,6 +402,156 @@ func TestAllEmbeddedBrandLogosRenderCleanly(t *testing.T) {
 	}
 
 	savePNG(t, filepath.Join(previewDir, "brands_catalog_dark.png"), c)
+}
+
+func TestGameThemesRenderAndSettingsTab(t *testing.T) {
+	i18n.Apply("pt")
+	defer i18n.Apply("auto")
+
+	nowRef := time.Date(2026, 12, 6, 23, 20, 0, 0, time.Local)
+	devs := battery.DemoDevices(nowRef)
+
+	themeIDs := []string{"arcade", "pixelquest", "neonmaze", "hyperdash", "voltspark", "bonfire", "starblade", "voxelcraft"}
+	for _, id := range themeIDs {
+		if !isGameThemeID(id) {
+			t.Fatalf("expected %q to be recognized as game theme", id)
+		}
+		if resolveLightTheme(id, true) {
+			t.Fatalf("expected game theme %q to resolve dark mode", id)
+		}
+		pal := flyoutPaletteForTheme(id, false, false)
+		if !pal.thematic || pal.id != id {
+			t.Fatalf("unexpected palette for %q: thematic=%v id=%q", id, pal.thematic, pal.id)
+		}
+	}
+	// Legacy theme IDs map cleanly to canonical original IDs
+	if pal := flyoutPaletteForTheme("streetfighter", false, false); pal.id != "arcade" {
+		t.Fatalf("expected legacy streetfighter to map to arcade, got %q", pal.id)
+	}
+
+	// Verify unified Visual settings tab exposes base mode, all thematic themes, and all widget visual toggles
+	cfg := config.Default()
+	cfg.Theme = "arcade"
+	cfg.TaskbarTheme = true
+	cfg.TaskbarAnim = true
+	hSet, maxScroll := settingsDesiredHeight(settingsTabVisual, false, 0)
+	f := &Flyout{scale: 1.0, settingsMode: true, settingsTab: settingsTabVisual, maxScrollY: maxScroll}
+	cSet := newCanvas(0, int(flyoutWidth), int(hSet))
+	if cSet == nil {
+		t.Fatal("newCanvas failed for settings visual tab")
+	}
+	defer cSet.Close()
+
+	// Collect hitAreas across top and scrolled-bottom viewports
+	seen := make(map[string]bool)
+	for _, sy := range []float32{0, maxScroll} {
+		f.scrollY = sy
+		f.renderSettingsToCanvas(cSet, cfg, true, nil, false)
+		for _, ha := range f.hitAreas {
+			seen[ha.ID] = true
+		}
+	}
+	for _, want := range []string{
+		"cfg:tab:0", "cfg:tab:1", "cfg:tab:2", "cfg:tab:3",
+		"cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light",
+		"cfg:theme:arcade", "cfg:theme:pixelquest", "cfg:theme:neonmaze", "cfg:theme:hyperdash",
+		"cfg:theme:voltspark", "cfg:theme:bonfire", "cfg:theme:starblade", "cfg:theme:voxelcraft",
+		"cfg:bartheme", "cfg:baranim", "cfg:compact", "cfg:mediacompact",
+	} {
+		if !seen[want] {
+			t.Fatalf("Visual settings tab missing expected hitArea %q", want)
+		}
+	}
+
+	s := float32(1.5)
+	hLog, _ := flyoutDesiredHeight(len(devs))
+	previewDir := os.Getenv("PREVIEW_DIR")
+	if previewDir != "" {
+		_ = os.MkdirAll(previewDir, 0o755)
+		fHi := &Flyout{scale: s, settingsMode: true, settingsTab: settingsTabVisual, maxScrollY: maxScroll * s}
+		cSetHi := newCanvas(0, int(flyoutWidth*s), int(hSet*s))
+		if cSetHi != nil {
+			defer cSetHi.Close()
+			fHi.scrollY = 0
+			fHi.renderSettingsToCanvas(cSetHi, cfg, true, nil, false)
+			savePNG(t, filepath.Join(previewDir, "settings_visual_top.png"), cSetHi)
+			fHi.scrollY = maxScroll * s
+			fHi.renderSettingsToCanvas(cSetHi, cfg, true, nil, false)
+			savePNG(t, filepath.Join(previewDir, "settings_visual_bottom.png"), cSetHi)
+		}
+	}
+
+	// Render every game theme Flyout + Borderless Taskbar Widget
+	for _, id := range themeIDs {
+		ft := &Flyout{scale: s, dragRow: -1, dragTarget: -1, focusIdx: -1, themeOverride: id}
+		fc := newCanvas(0, int(flyoutWidth*s), int(hLog*s))
+		if fc == nil {
+			t.Fatalf("newCanvas failed for theme %s", id)
+		}
+		ft.renderToCanvas(fc, devs, nowRef, false)
+		if previewDir != "" {
+			savePNG(t, filepath.Join(previewDir, "theme_"+id+"_flyout.png"), fc)
+		}
+		fc.Close()
+
+		tw := &TaskbarWidget{scale: s, themeOverride: id, animOverride: true, animTick: 28}
+		ww, wh := tw.computeSizeMode(devs, false)
+		tc := newCanvas(0, int(ww), int(wh))
+		if tc == nil {
+			t.Fatalf("newCanvas failed for taskbar theme %s", id)
+		}
+		tw.renderToCanvas(tc, devs, false, false)
+		tc.Close()
+	}
+
+	// Render a Borderless Windows 11 Taskbar contact sheet when PREVIEW_DIR is set
+	if previewDir != "" {
+		tw := &TaskbarWidget{scale: 2.0, themeOverride: "arcade", animOverride: true}
+		ww, wh := tw.computeSizeMode(devs, false)
+		pad := 18
+		rowH := int(wh) + 32
+		sheetW := int(ww) + pad*2 + 24
+		sheetH := pad*2 + len(themeIDs)*rowH
+		sheet := newCanvas(0, sheetW, sheetH)
+		if sheet != nil {
+			defer sheet.Close()
+			sheet.Clear(rgb(11, 13, 20))
+			ticks := map[string]int{
+				"arcade":     28,
+				"pixelquest": 20,
+				"neonmaze":   20,
+				"hyperdash":  16,
+				"voltspark":  10,
+				"bonfire":    14,
+				"starblade":  12,
+				"voxelcraft": 14,
+			}
+			for i, id := range themeIDs {
+				tw.themeOverride = id
+				tw.animTick = ticks[id]
+				fc := newCanvas(0, int(ww), int(wh))
+				if fc == nil {
+					continue
+				}
+				tw.renderToCanvas(fc, devs, false, false)
+				y0 := pad + i*rowH
+				sheet.DrawMonoText(strings.ToUpper(id), float32(pad), float32(y0), float32(sheetW-pad*2), 18, 12, fwBold, rgb(148, 163, 184), dtLeft)
+				// Simulated native dark Windows 11 Acrylic taskbar strip behind our 100% transparent widget
+				tbY := float32(y0 + 20)
+				sheet.FillRoundedRect(float32(pad), tbY, float32(sheetW-pad*2), float32(wh)+8, 8, rgb(24, 29, 41))
+				sheet.StrokeRoundedRect(float32(pad), tbY, float32(sheetW-pad*2), float32(wh)+8, 8, 1, rgbaCol(255, 255, 255, 22))
+				for py := 0; py < int(wh); py++ {
+					for px := 0; px < int(ww); px++ {
+						off := (py*int(ww) + px) * 4
+						col := rgba{R: fc.pixels[off+2], G: fc.pixels[off+1], B: fc.pixels[off], A: fc.pixels[off+3]}
+						sheet.blendPixel(pad+12+px, y0+24+py, col, 1.0)
+					}
+				}
+				fc.Close()
+			}
+			savePNG(t, filepath.Join(previewDir, "all_8_borderless_taskbars.png"), sheet)
+		}
+	}
 }
 
 func TestInlineRenameBrandPickerAnd2DDrag(t *testing.T) {

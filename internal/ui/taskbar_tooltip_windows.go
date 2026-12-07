@@ -233,18 +233,26 @@ func (t *TaskbarTooltip) renderToCanvas(c *canvas, dev battery.DeviceBattery, li
 	w := float32(c.w)
 	h := float32(c.h)
 	pal := flyoutPalette(lightTheme, false)
+	if t.cfg != nil && isGameThemeID(t.cfg.Get().Theme) {
+		pal = flyoutPaletteForTheme(t.cfg.Get().Theme, lightTheme, false)
+	}
 	tr := i18n.T()
 
 	c.Clear(pal.cardBg)
 
-	// Subtle 1px inner border for crisp separation on dark/light wallpapers
-	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, 8*s, 1*s, pal.cardBorder)
+	// Crisp inner border matching active theme geometry
+	bdrR := min32(8, pal.cardRadius) * s
+	bdrCol := pal.cardBorder
+	if pal.thematic && pal.windowBorder.A > 0 {
+		bdrCol = pal.windowBorder
+	}
+	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, pal.borderWidth*s, bdrCol)
 
 	padL := 10 * s
 	padR := 12 * s
 	iconSz := 30 * s
 	iconY := (h - iconSz) / 2
-	c.FillRoundedRect(padL, iconY, iconSz, iconSz, 8*s, pal.iconBoxBg)
+	c.FillRoundedRect(padL, iconY, iconSz, iconSz, bdrR, pal.iconBoxBg)
 
 	effLvl := dev.EffectiveLevel()
 	iconCol := pal.fg

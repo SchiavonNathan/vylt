@@ -3,14 +3,19 @@
 package ui
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"vylt/internal/autostart"
 	"vylt/internal/battery"
 	"vylt/internal/i18n"
+	"vylt/internal/updater"
 )
 
 var (
@@ -20,6 +25,7 @@ var (
 	procOpenClipboard              = modUser32.NewProc("OpenClipboard")
 	procCloseClipboard             = modUser32.NewProc("CloseClipboard")
 	procGetClipboardData           = modUser32.NewProc("GetClipboardData")
+	procGetKeyState                = modUser32.NewProc("GetKeyState")
 	procGlobalLock                 = modKernel.NewProc("GlobalLock")
 	procGlobalUnlock               = modKernel.NewProc("GlobalUnlock")
 )
@@ -29,14 +35,20 @@ const (
 	lwaAlpha      = 0x00000002
 	cfUnicodeText = 13
 
+	mfGrayed = 0x00000001
+
 	wmChar   = 0x0102
 	vkBack   = 0x08
+	vkShift  = 0x10
 	vkEnd    = 0x23
 	vkHome   = 0x24
 	vkDelete = 0x2E
 
-	timerFlyoutAnim = 20
-	timerCaret      = 21
+	timerFlyoutAnim  = 20
+	timerCaret       = 21
+	timerShimmer     = 22
+	timerConfirmQuit = 23
+	timerBanner      = 24
 
 	flyoutAnimDuration = 120 * time.Millisecond
 )
@@ -134,8 +146,22 @@ func (f *Flyout) stopOpenAnimation() {
 // ShowDeviceOnMonitor opens the flyout straight to a specific device's Details screen
 // (or closes the flyout if already open on that same device).
 func (f *Flyout) ShowDeviceOnMonitor(hMon uintptr, deviceID string) {
+	f.showDevice(false, 0, 0, hMon, deviceID)
+}
+
+// ShowDeviceAt opens the flyout straight to a specific device's Details screen,
+// anchored directly above (anchorX, anchorY) on hMon.
+func (f *Flyout) ShowDeviceAt(anchorX, anchorY int32, hMon uintptr, deviceID string) {
+	f.showDevice(true, anchorX, anchorY, hMon, deviceID)
+}
+
+func (f *Flyout) showDevice(hasAnchor bool, anchorX, anchorY int32, hMon uintptr, deviceID string) {
 	if deviceID == "" {
-		f.ToggleOnMonitor(hMon)
+		if hasAnchor {
+			f.ToggleAt(anchorX, anchorY, hMon)
+		} else {
+			f.ToggleOnMonitor(hMon)
+		}
 		return
 	}
 	if f.IsVisible() {
@@ -144,6 +170,9 @@ func (f *Flyout) ShowDeviceOnMonitor(hMon uintptr, deviceID string) {
 			return
 		}
 		f.cancelInlineRename()
+		f.hasAnchor = hasAnchor
+		f.anchorX = anchorX
+		f.anchorY = anchorY
 		f.anchorMonitorH = hMon
 		f.settingsMode = false
 		f.settingsHiddenView = false
@@ -159,6 +188,9 @@ func (f *Flyout) ShowDeviceOnMonitor(hMon uintptr, deviceID string) {
 		return
 	}
 	f.cancelInlineRename()
+	f.hasAnchor = hasAnchor
+	f.anchorX = anchorX
+	f.anchorY = anchorY
 	f.anchorMonitorH = hMon
 	f.settingsMode = false
 	f.settingsHiddenView = false
@@ -440,4 +472,254 @@ func (f *Flyout) showBrandPickerMenu(dev battery.DeviceBattery) {
 		_ = f.cfg.SetCustomBrand(dev.ID, string(brands[cmd-brandCmdBase].ID))
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
+}
+
+// === DUAL-MODE LINK COMPATIBILITY GUARD ===
+
+// isDualModeLinkCompatible reports whether two devices can safely be linked as dual-mode transports
+// of the same physical peripheral (prevents linking laptop battery or mismatched categories).
+func isDualModeLinkCompatible(primary, candidate battery.DeviceBattery) bool {
+	if primary.ID == "" || candidate.ID == "" || primary.ID == candidate.ID {
+		return false
+	}
+	if primary.Type == battery.TypeLaptop || candidate.Type == battery.TypeLaptop {
+		return false
+	}
+	if primary.Type != "" && primary.Type != battery.TypeOther &&
+		candidate.Type != "" && candidate.Type != battery.TypeOther &&
+		primary.Type != candidate.Type {
+		return false
+	}
+	return true
+}
+
+func compatibleLinkTargets(dev battery.DeviceBattery, devices []battery.DeviceBattery) []battery.DeviceBattery {
+	var out []battery.DeviceBattery
+	for _, other := range devices {
+		if isDualModeLinkCompatible(dev, other) {
+			out = append(out, other)
+		}
+	}
+	// Prefer candidates on a different transport (e.g. Bluetooth paired with 2.4 GHz)
+	devConn := strings.ToLower(strings.TrimSpace(dev.Connection))
+	sort.SliceStable(out, func(i, j int) bool {
+		diffI := strings.ToLower(strings.TrimSpace(out[i].Connection)) != devConn
+		diffJ := strings.ToLower(strings.TrimSpace(out[j].Connection)) != devConn
+		return diffI && !diffJ
+	})
+	return out
+}
+
+// === INLINE FEEDBACK / UNDO BANNER & DIAGNOSTICS ===
+
+func (f *Flyout) isConfirmQuitActive() bool {
+	return !f.confirmQuitUntil.IsZero() && time.Now().Before(f.confirmQuitUntil)
+}
+
+func (f *Flyout) armConfirmQuit() {
+	f.confirmQuitUntil = time.Now().Add(4 * time.Second)
+	if f.hwnd != 0 {
+		procSetTimer.Call(f.hwnd, timerConfirmQuit, 4100, 0)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	}
+}
+
+func (f *Flyout) clearConfirmQuit() {
+	if f.confirmQuitUntil.IsZero() {
+		return
+	}
+	f.confirmQuitUntil = time.Time{}
+	if f.hwnd != 0 {
+		procKillTimer.Call(f.hwnd, timerConfirmQuit)
+	}
+}
+
+func (f *Flyout) hasActiveBanner() bool {
+	return f.bannerText != "" && !f.bannerUntil.IsZero() && time.Now().Before(f.bannerUntil)
+}
+
+func (f *Flyout) showBanner(text, actionLabel, actionID string, isWarning bool, dur time.Duration) {
+	if dur <= 0 {
+		dur = 5 * time.Second
+	}
+	f.bannerText = text
+	f.bannerActionLabel = actionLabel
+	f.bannerActionID = actionID
+	f.bannerIsWarning = isWarning
+	f.bannerUntil = time.Now().Add(dur)
+	if f.hwnd != 0 {
+		procSetTimer.Call(f.hwnd, timerBanner, uintptr(dur.Milliseconds()+100), 0)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	}
+}
+
+func (f *Flyout) clearBanner() {
+	f.bannerText = ""
+	f.bannerActionLabel = ""
+	f.bannerActionID = ""
+	f.bannerIsWarning = false
+	f.bannerUntil = time.Time{}
+	if f.hwnd != 0 {
+		procKillTimer.Call(f.hwnd, timerBanner)
+	}
+}
+
+func (f *Flyout) handleBannerAction(id string) bool {
+	switch {
+	case strings.HasPrefix(id, "banner:undo:link:"):
+		primaryID := strings.TrimPrefix(id, "banner:undo:link:")
+		if f.cfg != nil && primaryID != "" {
+			_ = f.cfg.UnlinkDevice(primaryID)
+		}
+		f.clearBanner()
+		if f.mgr != nil {
+			f.mgr.TriggerRefresh()
+		}
+		if f.hwnd != 0 {
+			procInvalidateRect.Call(f.hwnd, 0, 0)
+		}
+		return true
+	case strings.HasPrefix(id, "banner:undo:hide:"):
+		devID := strings.TrimPrefix(id, "banner:undo:hide:")
+		if f.cfg != nil && devID != "" {
+			_ = f.cfg.SetHidden(devID, false)
+		}
+		f.clearBanner()
+		if f.mgr != nil {
+			f.mgr.TriggerRefresh()
+		}
+		if f.hwnd != 0 {
+			procInvalidateRect.Call(f.hwnd, 0, 0)
+		}
+		return true
+	case id == "banner:openstartup":
+		f.clearBanner()
+		autostart.OpenWindowsStartupSettings()
+		if f.hwnd != 0 {
+			procInvalidateRect.Call(f.hwnd, 0, 0)
+		}
+		return true
+	}
+	return false
+}
+
+func (f *Flyout) renderInlineBanner(c *canvas, pal uiPalette, s, w, footY float32) {
+	if !f.hasActiveBanner() {
+		return
+	}
+	padX := 14 * s
+	bh := 34 * s
+	by := footY - bh - 6*s
+	bw := w - padX*2
+	r := rectF{X: padX, Y: by, W: bw, H: bh}
+
+	bdrCol := pal.accent
+	if f.bannerIsWarning {
+		bdrCol = pal.caution
+	}
+	c.FillRoundedRect(r.X, r.Y, r.W, r.H, 10*s, pal.cardBg)
+	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, 10*s, 1.2*s, bdrCol)
+
+	textMaxW := bw - 20*s
+	if f.bannerActionID != "" && f.bannerActionLabel != "" {
+		btnW := c.MeasureUIText(f.bannerActionLabel, 10.5*s, fwSemibold) + 18*s
+		if btnW < 58*s {
+			btnW = 58 * s
+		}
+		btnH := 22 * s
+		btnR := rectF{X: r.X + r.W - 7*s - btnW, Y: r.Y + (bh-btnH)/2, W: btnW, H: btnH}
+		f.hitAreas = append(f.hitAreas, hitArea{ID: f.bannerActionID, R: btnR})
+
+		bg := rgbaCol(bdrCol.R, bdrCol.G, bdrCol.B, 34)
+		if f.hoverID == f.bannerActionID || f.focusHitID == f.bannerActionID {
+			bg = rgbaCol(bdrCol.R, bdrCol.G, bdrCol.B, 56)
+		}
+		c.FillRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 6*s, bg)
+		c.StrokeRoundedRect(btnR.X, btnR.Y, btnR.W, btnR.H, 6*s, 0.9*s, bdrCol)
+		c.DrawUIText(f.bannerActionLabel, btnR.X, btnR.Y, btnR.W, btnR.H, 10.5*s, fwSemibold, bdrCol, dtCenter)
+		textMaxW = btnR.X - (r.X + 10*s) - 6*s
+	}
+
+	txtCol := pal.fg
+	if f.bannerIsWarning {
+		txtCol = pal.caution
+	}
+	c.DrawUIText(f.bannerText, r.X+10*s, r.Y, textMaxW, bh, 10.8*s, fwMedium, txtCol, dtLeft)
+}
+
+func (f *Flyout) drawFocusedHitRing(c *canvas, pal uiPalette, s float32) {
+	if f.focusHitID == "" {
+		return
+	}
+	for i := len(f.hitAreas) - 1; i >= 0; i-- {
+		if f.hitAreas[i].ID == f.focusHitID {
+			r := f.hitAreas[i].R
+			c.StrokeRoundedRect(r.X-1*s, r.Y-1*s, r.W+2*s, r.H+2*s, 8*s, 1.6*s, pal.accent)
+			return
+		}
+	}
+}
+
+func (f *Flyout) exportDiagnostics() {
+	tr := i18n.T()
+	if f.mgr == nil {
+		f.showBanner(tr.DiagFailedNotice, "", "", true, 4*time.Second)
+		return
+	}
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base, _ = os.UserConfigDir()
+	}
+	dir := filepath.Join(base, "Vylt")
+	_ = os.MkdirAll(dir, 0o755)
+	outPath := filepath.Join(dir, "vylt-diagnostics.txt")
+	report := f.mgr.BuildDiagnosticsReport(updater.CurrentVersion)
+	if err := os.WriteFile(outPath, []byte(report), 0o644); err != nil {
+		f.showBanner(tr.DiagFailedNotice, "", "", true, 4*time.Second)
+		return
+	}
+	openConfigFile(outPath)
+	f.showBanner(tr.DiagSavedNotice, "", "", false, 4*time.Second)
+}
+
+func formatAutostartStatusMessage(status autostart.Status, err error) (msg string, canOpenWin bool) {
+	tr := i18n.T()
+	if errors.Is(err, autostart.ErrDisabledByUser) || status == autostart.StatusDisabledByUser {
+		return tr.AutostartBlockedUser, true
+	}
+	if errors.Is(err, autostart.ErrDisabledByPolicy) || status == autostart.StatusDisabledByPolicy {
+		return tr.AutostartBlockedPolicy, false
+	}
+	if err != nil {
+		return tr.AutostartErrGeneric, false
+	}
+	return "", false
+}
+
+// ShowAutostartFeedback opens Settings → System and shows an inline warning banner when Windows blocks autostart.
+func (f *Flyout) ShowAutostartFeedback(err error) {
+	if f == nil {
+		return
+	}
+	f.autostartErr = err
+	msg, canOpen := formatAutostartStatusMessage(autostart.CurrentStatus(), err)
+	if msg != "" {
+		actLbl, actID := "", ""
+		if canOpen {
+			actLbl = i18n.T().AutostartOpenWin
+			actID = "banner:openstartup"
+		}
+		f.showBanner(msg, actLbl, actID, true, 6*time.Second)
+	}
+	f.hasAnchor = false
+	f.anchorMonitorH = 0
+	f.showSettingsTab(settingsTabSystem)
+}
+
+func isShiftKeyDown() bool {
+	if procGetKeyState.Find() != nil {
+		return false
+	}
+	v, _, _ := procGetKeyState.Call(vkShift)
+	return (int16(v) & -0x8000) != 0
 }

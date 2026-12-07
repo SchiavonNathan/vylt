@@ -39,6 +39,7 @@ type Manager struct {
 	alertedFull      map[string]bool
 	wasCharging      map[string]bool
 	firstSeenOffline map[string]time.Time
+	stabilizer       *LevelStabilizer
 	refreshPolicy    RefreshPolicy
 	hidListener      *HIDEventListener
 	bleWatcher       *BLEAdvertWatcher
@@ -60,6 +61,7 @@ func NewManager(cfg *config.Store) *Manager {
 		alertedFull:      make(map[string]bool),
 		wasCharging:      make(map[string]bool),
 		firstSeenOffline: make(map[string]time.Time),
+		stabilizer:       NewLevelStabilizer(),
 		stopCh:           make(chan struct{}),
 		refreshCh:        make(chan struct{}, 1),
 	}
@@ -70,6 +72,13 @@ func (m *Manager) SetDemoMode(enabled bool) {
 	m.mu.Lock()
 	m.demoMode = enabled
 	m.mu.Unlock()
+}
+
+// IsDemoMode reports whether demo mode is currently active.
+func (m *Manager) IsDemoMode() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.demoMode
 }
 
 func (m *Manager) SetCallbacks(onUpdate func([]DeviceBattery), onLowAlert func(DeviceBattery, AlertTier), onFullAlert func(DeviceBattery)) {
@@ -444,6 +453,15 @@ func (m *Manager) Refresh() []DeviceBattery {
 		}
 		if iconOv := ParseDeviceType(m.cfg.CustomIcon(d.ID)); iconOv != "" {
 			d.Type = iconOv
+		}
+
+		// Stabilize noisy voltage-based readings (e.g., coarse 10%-step headsets) before
+		// persisting history, evaluating alerts, or pushing updates to the UI.
+		if !demo && m.stabilizer != nil {
+			d.Level = m.stabilizer.Stabilize(d.ID, d.Level, d.State, now)
+			if d.Level >= 0 {
+				d.LastKnown = d.Level
+			}
 		}
 
 		// Persist last known battery across reboots & last charged time

@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"vylt/internal/battery"
@@ -43,6 +44,7 @@ const (
 
 	timerWidgetSync   = 10
 	timerTooltipDwell = 11
+	timerWidgetAnim   = 12
 
 	// SHQueryUserNotificationState values
 	qunsBusy                 = 2
@@ -157,33 +159,46 @@ func selectTaskbars(all []taskbarTarget, pref string) []taskbarTarget {
 }
 
 type widgetPeer struct {
-	hwnd     uintptr
-	scale    float32
-	hovered  bool
-	tracking bool
-	monitorH uintptr
-	curX     int32
-	curY     int32
-	curW     int32
-	curH     int32
+	hwnd         uintptr
+	scale        float32
+	hovered      bool
+	tracking     bool
+	monitorH     uintptr
+	taskbarHwnd  uintptr
+	targetIndex  int
+	isPrimary    bool
+	dragging     bool
+	dragMoved    bool
+	dragStartPt  point
+	dragStartWin int32
+	curX         int32
+	curY         int32
+	curW         int32
+	curH         int32
 }
 
 type TaskbarWidget struct {
-	hwnd             uintptr
-	hInstance        uintptr
-	className        *uint16
-	mgr              *battery.Manager
-	cfg              *config.Store
+	hwnd              uintptr
+	hInstance         uintptr
+	className         *uint16
+	mgr               *battery.Manager
+	cfg               *config.Store
 	onToggleFly       func()
 	onToggleFlyOnMon  func(uintptr)
 	onOpenDeviceOnMon func(uintptr, string)
+	onToggleFlyAt     func(anchorX, anchorY int32, monH uintptr)
+	onOpenDeviceAt    func(anchorX, anchorY int32, monH uintptr, devID string)
 	onMenu            func()
-	scale            float32
-	hovered          bool
-	tracking         bool
-	enabled          bool
-	hiddenFS         bool
-	monitorH         uintptr
+	onMenuAt          func(anchorX, anchorY int32, monH uintptr)
+	scale             float32
+	hovered           bool
+	tracking          bool
+	enabled           bool
+	hiddenFS          bool
+	monitorH          uintptr
+	taskbarHwnd       uintptr
+	targetIndex       int
+	isPrimary         bool
 
 	// Additional layered windows for secondary monitors when TaskbarMonitor == "all"
 	peers []*widgetPeer
@@ -198,17 +213,49 @@ type TaskbarWidget struct {
 	hoverDwellArmd bool
 
 	// Drag state for sliding horizontally along the taskbar
-	dragging     bool
-	dragMoved    bool
-	dragStartPt  point
-	dragStartWin int32
-	curX         int32
-	curY         int32
-	curW         int32
-	curH         int32
+	dragging      bool
+	dragMoved     bool
+	dragStartPt   point
+	dragStartWin  int32
+	curX          int32
+	curY          int32
+	curW          int32
+	curH          int32
+	themeOverride string // optional override for headless theme preview tests
+	animTick      int
+	animRunning   bool
+	animOverride  bool // optional override for headless animation preview tests
+
+	// Plug-in celebration state: detects discharging/sleeping -> charging transitions
+	lastDevStates  map[string]battery.ChargeState
+	celebrateStart time.Time
+	celebrateDur   time.Duration
+	celebrateDevID string
 }
 
 var activeWidget *TaskbarWidget
+
+// AnchorForMonitor returns the horizontal center and top Y of the taskbar widget on monH
+// (or the primary widget when monH == 0 or not found), if enabled and visible.
+func (w *TaskbarWidget) AnchorForMonitor(monH uintptr) (int32, int32, uintptr, bool) {
+	if w == nil || !w.enabled || w.hiddenFS {
+		return 0, 0, 0, false
+	}
+	if monH != 0 {
+		if w.hwnd != 0 && w.monitorH == monH && w.curW > 0 {
+			return w.curX + w.curW/2, w.curY, w.monitorH, true
+		}
+		for _, p := range w.peers {
+			if p.hwnd != 0 && p.monitorH == monH && p.curW > 0 {
+				return p.curX + p.curW/2, p.curY, p.monitorH, true
+			}
+		}
+	}
+	if w.hwnd != 0 && w.curW > 0 {
+		return w.curX + w.curW/2, w.curY, w.monitorH, true
+	}
+	return 0, 0, 0, false
+}
 
 func newTaskbarWidget(hInstance uintptr, mgr *battery.Manager, cfg *config.Store, onToggleFly func(), onMenu func()) (*TaskbarWidget, error) {
 	w := &TaskbarWidget{
@@ -236,30 +283,49 @@ func newTaskbarWidget(hInstance uintptr, mgr *battery.Manager, cfg *config.Store
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	title, _ := syscall.UTF16PtrFromString("Vylt Bar")
-	hwnd, _, err := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWin|wsExNoActivate|wsExLayered,
-		uintptr(unsafe.Pointer(className)),
-		uintptr(unsafe.Pointer(title)),
-		wsPopup,
-		0, 0, 120, 32,
-		0, 0, hInstance, 0,
-	)
-	if hwnd == 0 {
-		return nil, fmt.Errorf("CreateWindowExW taskbar widget failed: %w", err)
+	if err := w.createMainWindow(); err != nil {
+		return nil, err
 	}
-	w.hwnd = hwnd
-	w.applyStyling()
 	if tip, err := newTaskbarTooltip(hInstance, cfg); err == nil {
 		w.tooltip = tip
 	}
 
-	// Sync position / fullscreen state every 600ms
-	procSetTimer.Call(w.hwnd, timerWidgetSync, 600, 0)
 	if w.enabled {
 		w.SyncAndShow()
 	}
 	return w, nil
+}
+
+func (w *TaskbarWidget) createMainWindow() error {
+	title, _ := syscall.UTF16PtrFromString("Vylt Bar")
+	hwnd, _, err := procCreateWindowExW.Call(
+		wsExTopmost|wsExToolWin|wsExNoActivate|wsExLayered,
+		uintptr(unsafe.Pointer(w.className)),
+		uintptr(unsafe.Pointer(title)),
+		wsPopup,
+		0, 0, 120, 32,
+		0, 0, w.hInstance, 0,
+	)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW taskbar widget failed: %w", err)
+	}
+	w.hwnd = hwnd
+	w.taskbarHwnd = 0
+	w.animRunning = false
+	w.applyStylingTo(hwnd)
+	// Sync position / fullscreen state every 600ms
+	procSetTimer.Call(w.hwnd, timerWidgetSync, 600, 0)
+	return nil
+}
+
+func (w *TaskbarWidget) ensureWindow() bool {
+	if isWinHandleValid(w.hwnd) {
+		return true
+	}
+	w.hwnd = 0
+	w.taskbarHwnd = 0
+	w.animRunning = false
+	return w.createMainWindow() == nil
 }
 
 func (w *TaskbarWidget) applyStylingTo(hwnd uintptr) {
@@ -278,6 +344,7 @@ func (w *TaskbarWidget) applyStylingTo(hwnd uintptr) {
 	// Blend border invisibly with Windows 11 taskbar (DWMWA_COLOR_NONE = 0xFFFFFFFE)
 	noBorder := uint32(0xFFFFFFFE)
 	procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&noBorder)), 4)
+	applyTaskbarOverlayDWM(hwnd)
 }
 
 func (w *TaskbarWidget) applyStyling() {
@@ -293,8 +360,85 @@ func (w *TaskbarWidget) RefreshTheme() {
 		w.tooltip.RefreshTheme()
 	}
 	if w.enabled {
-		w.updateLayeredSurface()
-		w.updatePeerSurfaces()
+		w.SyncAndShow()
+	} else {
+		w.syncAnimTimer()
+	}
+}
+
+func (w *TaskbarWidget) isStageActive(compact bool) bool {
+	if compact {
+		return false
+	}
+	if w.animOverride {
+		return isGameThemeID(w.themeOverride)
+	}
+	if w.cfg == nil {
+		return false
+	}
+	c := w.cfg.Get()
+	return c.TaskbarTheme && c.TaskbarAnim && isGameThemeID(c.Theme)
+}
+
+const defaultPlugInCelebrationDur = 3200 * time.Millisecond
+
+// TriggerPlugInCelebration starts a ~3.2s themed celebration burst on the taskbar widget.
+func (w *TaskbarWidget) TriggerPlugInCelebration(devID string) {
+	w.celebrateStart = time.Now()
+	w.celebrateDur = defaultPlugInCelebrationDur
+	w.celebrateDevID = devID
+}
+
+// celebrateProgress returns [0.0..1.0] while a plug-in celebration is active, or -1 otherwise.
+func (w *TaskbarWidget) celebrateProgress(now time.Time) float32 {
+	if w.celebrateStart.IsZero() {
+		return -1
+	}
+	dur := w.celebrateDur
+	if dur <= 0 {
+		dur = defaultPlugInCelebrationDur
+	}
+	elapsed := now.Sub(w.celebrateStart)
+	if elapsed < 0 || elapsed >= dur {
+		return -1
+	}
+	return float32(elapsed) / float32(dur)
+}
+
+// detectPlugInTransition compares device states against the previous snapshot and triggers
+// a celebration burst whenever any peripheral transitions from non-charging into StateCharging.
+func (w *TaskbarWidget) detectPlugInTransition(devices []battery.DeviceBattery) bool {
+	if w.lastDevStates == nil {
+		w.lastDevStates = make(map[string]battery.ChargeState, len(devices))
+		for _, d := range devices {
+			w.lastDevStates[d.ID] = d.State
+		}
+		return false
+	}
+	triggered := false
+	for _, d := range devices {
+		prev, seen := w.lastDevStates[d.ID]
+		if seen && prev != battery.StateCharging && prev != battery.StateFull && d.State == battery.StateCharging {
+			w.TriggerPlugInCelebration(d.ID)
+			triggered = true
+		}
+		w.lastDevStates[d.ID] = d.State
+	}
+	return triggered
+}
+
+func (w *TaskbarWidget) syncAnimTimer() {
+	if w.hwnd == 0 {
+		return
+	}
+	celebrating := w.celebrateProgress(time.Now()) >= 0
+	want := w.enabled && !w.hiddenFS && (w.isStageActive(w.isCompact()) || celebrating)
+	if want && !w.animRunning {
+		procSetTimer.Call(w.hwnd, timerWidgetAnim, 90, 0)
+		w.animRunning = true
+	} else if !want && w.animRunning {
+		procKillTimer.Call(w.hwnd, timerWidgetAnim)
+		w.animRunning = false
 	}
 }
 
@@ -395,6 +539,7 @@ func (w *TaskbarWidget) SetEnabled(enabled bool) {
 	_ = w.cfg.SetTaskbarWidget(enabled)
 	if !enabled {
 		w.HideTooltip()
+		w.syncAnimTimer()
 		procShowWindow.Call(w.hwnd, swHide)
 		w.hidePeersFrom(0)
 		return
@@ -404,6 +549,10 @@ func (w *TaskbarWidget) SetEnabled(enabled bool) {
 
 func (w *TaskbarWidget) ensurePeer(idx int) *widgetPeer {
 	for len(w.peers) <= idx {
+		w.peers = append(w.peers, &widgetPeer{scale: 1.0})
+	}
+	p := w.peers[idx]
+	if !isWinHandleValid(p.hwnd) {
 		title, _ := syscall.UTF16PtrFromString("Vylt Bar")
 		hwnd, _, _ := procCreateWindowExW.Call(
 			wsExTopmost|wsExToolWin|wsExNoActivate|wsExLayered,
@@ -413,18 +562,23 @@ func (w *TaskbarWidget) ensurePeer(idx int) *widgetPeer {
 			0, 0, 120, 32,
 			0, 0, w.hInstance, 0,
 		)
-		p := &widgetPeer{hwnd: hwnd, scale: 1.0}
+		p.hwnd = hwnd
+		p.taskbarHwnd = 0
+		p.scale = 1.0
 		w.applyStylingTo(hwnd)
-		w.peers = append(w.peers, p)
 	}
-	return w.peers[idx]
+	return p
 }
 
 func (w *TaskbarWidget) hidePeersFrom(start int) {
 	for i := start; i < len(w.peers); i++ {
-		if w.peers[i].hwnd != 0 {
-			procShowWindow.Call(w.peers[i].hwnd, swHide)
+		if isWinHandleValid(w.peers[i].hwnd) {
+			detachTaskbarOwner(w.peers[i].hwnd)
+			if isWinVisible(w.peers[i].hwnd) {
+				procShowWindow.Call(w.peers[i].hwnd, swHide)
+			}
 		}
+		w.peers[i].taskbarHwnd = 0
 	}
 }
 
@@ -534,6 +688,25 @@ func (w *TaskbarWidget) isCompact() bool {
 	return w.cfg != nil && w.cfg.Get().TaskbarCompact
 }
 
+func (w *TaskbarWidget) isLocked() bool {
+	return w.cfg != nil && w.cfg.Get().TaskbarLocked
+}
+
+func (w *TaskbarWidget) anyDragging() bool {
+	if w == nil {
+		return false
+	}
+	if w.dragging {
+		return true
+	}
+	for _, p := range w.peers {
+		if p.dragging {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *TaskbarWidget) ToggleCompact() {
 	if w.cfg == nil {
 		return
@@ -552,7 +725,11 @@ func (w *TaskbarWidget) computeSizeForScale(devices []battery.DeviceBattery, com
 	}
 	items := w.taskbarDevicesToShow(devices)
 
+	stageOn := w.isStageActive(compact)
 	height := int32(30 * s)
+	if stageOn {
+		height = int32(34 * s)
+	}
 	padX := float32(6)
 	logoW := float32(20)
 
@@ -565,6 +742,9 @@ func (w *TaskbarWidget) computeSizeForScale(devices []battery.DeviceBattery, com
 		itemW := float32(58)
 		gap := float32(8)
 		widthLog = padX + logoW + 10 + float32(len(items))*itemW + float32(len(items)-1)*gap + padX
+	}
+	if stageOn {
+		widthLog += taskbarStageGap + taskbarStageWLog
 	}
 	return int32(widthLog * s), height
 }
@@ -623,12 +803,52 @@ func computeWidgetXY(target taskbarTarget, width, height int32, scale float32, s
 	return x, y
 }
 
-// SyncAndShow positions the widget cleanly inside the Windows 11 taskbar(s),
+// SyncAndShow positions and redraws the widget cleanly inside the Windows 11 taskbar(s),
 // respecting fullscreen apps, auto-hide taskbar state, and multi-monitor settings.
 func (w *TaskbarWidget) SyncAndShow() {
+	w.sync(true)
+}
+
+// HandleTaskbarCreated recovers the taskbar widget after an Explorer restart.
+func (w *TaskbarWidget) HandleTaskbarCreated() {
+	if w == nil {
+		return
+	}
+	w.taskbarHwnd = 0
+	for _, p := range w.peers {
+		p.taskbarHwnd = 0
+	}
+	if w.enabled {
+		w.sync(true)
+	}
+}
+
+// EnsureAboveTaskbar immediately verifies and repairs Z-order relative to the taskbar
+// without redrawing or moving the window unless needed.
+func (w *TaskbarWidget) EnsureAboveTaskbar() {
+	if w == nil || !w.enabled || w.hiddenFS || w.anyDragging() {
+		return
+	}
+	ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	for _, p := range w.peers {
+		ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+	}
+}
+
+func (w *TaskbarWidget) sync(forceRedraw bool) {
+	if w == nil {
+		return
+	}
 	if !w.enabled {
-		procShowWindow.Call(w.hwnd, swHide)
+		w.syncAnimTimer()
+		if isWinVisible(w.hwnd) {
+			procShowWindow.Call(w.hwnd, swHide)
+		}
 		w.hidePeersFrom(0)
+		return
+	}
+
+	if !w.ensureWindow() {
 		return
 	}
 
@@ -636,7 +856,10 @@ func (w *TaskbarWidget) SyncAndShow() {
 		if !w.hiddenFS {
 			w.hiddenFS = true
 			w.HideTooltip()
-			procShowWindow.Call(w.hwnd, swHide)
+			w.syncAnimTimer()
+			if isWinVisible(w.hwnd) {
+				procShowWindow.Call(w.hwnd, swHide)
+			}
 			w.hidePeersFrom(0)
 		}
 		return
@@ -652,29 +875,56 @@ func (w *TaskbarWidget) SyncAndShow() {
 	}
 	targets := selectTaskbars(allBars, pref)
 	if len(targets) == 0 {
-		procShowWindow.Call(w.hwnd, swHide)
+		if isWinVisible(w.hwnd) {
+			procShowWindow.Call(w.hwnd, swHide)
+		}
 		w.hidePeersFrom(0)
 		return
 	}
 
 	devices, _ := w.mgr.Snapshot()
+	if w.detectPlugInTransition(devices) {
+		forceRedraw = true
+	}
+	wasHiddenFS := w.hiddenFS
 	w.hiddenFS = false
 
 	// Slot 0 uses the primary widget window (w.hwnd)
 	t0 := targets[0]
+	w.targetIndex = t0.Index
+	w.isPrimary = t0.IsPrimary
 	if isTaskbarAutoHidden(t0.Hwnd, t0.TrayRc, t0.MonRc) {
-		procShowWindow.Call(w.hwnd, swHide)
+		if isWinVisible(w.hwnd) {
+			procShowWindow.Call(w.hwnd, swHide)
+		}
+		w.taskbarHwnd = t0.Hwnd
 	} else {
-		w.scale = dpiScaleForHwnd(t0.Hwnd)
-		width, height := w.computeSizeForScale(devices, w.isCompact(), w.scale)
-		x, y := computeWidgetXY(t0, width, height, w.scale, savedX, t0.IsPrimary)
+		newScale := dpiScaleForHwnd(t0.Hwnd)
+		width, height := w.computeSizeForScale(devices, w.isCompact(), newScale)
+		t0SavedX, t0HasSaved := savedX, savedX >= 0
+		if w.cfg != nil {
+			t0SavedX, t0HasSaved = w.cfg.TaskbarWidgetXFor(t0.Index, t0.IsPrimary)
+		}
+		x, y := computeWidgetXY(t0, width, height, newScale, t0SavedX, t0HasSaved)
+		bounds := probeTaskbarSafeBounds(t0, width, newScale)
+		sib := siblingSpanForTaskbar(false, t0.Hwnd)
+		x = resolveNonOverlappingX(x, width, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
+		geomChanged := x != w.curX || y != w.curY || width != w.curW || height != w.curH || newScale != w.scale
+		wasVisible := isWinVisible(w.hwnd)
+
+		w.scale = newScale
 		w.curX = x
 		w.curY = y
 		w.curW = width
 		w.curH = height
 		w.monitorH = t0.MonitorH
-		procSetWindowPos.Call(w.hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoActivate|swpShowWindow)
-		w.updateLayeredSurface()
+		w.taskbarHwnd = t0.Hwnd
+
+		ownerChanged := ensureTaskbarOwner(w.hwnd, t0.Hwnd)
+		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
+			w.updateLayeredSurface()
+		}
+		syncOverlayWindowPos(w.hwnd, t0.Hwnd, x, y, width, height, geomChanged, ownerChanged, wasVisible)
 	}
 
 	// Additional targets (when TaskbarMonitor == "all") use synchronized peer layered windows
@@ -684,22 +934,44 @@ func (w *TaskbarWidget) SyncAndShow() {
 		if p.hwnd == 0 {
 			continue
 		}
+		p.targetIndex = ti.Index
+		p.isPrimary = ti.IsPrimary
 		if isTaskbarAutoHidden(ti.Hwnd, ti.TrayRc, ti.MonRc) {
-			procShowWindow.Call(p.hwnd, swHide)
+			if isWinVisible(p.hwnd) {
+				procShowWindow.Call(p.hwnd, swHide)
+			}
+			p.taskbarHwnd = ti.Hwnd
 			continue
 		}
-		p.scale = dpiScaleForHwnd(ti.Hwnd)
-		pw, ph := w.computeSizeForScale(devices, w.isCompact(), p.scale)
-		px, py := computeWidgetXY(ti, pw, ph, p.scale, -1, false)
+		newScale := dpiScaleForHwnd(ti.Hwnd)
+		pw, ph := w.computeSizeForScale(devices, w.isCompact(), newScale)
+		pSavedX, pHasSaved := -1, false
+		if w.cfg != nil {
+			pSavedX, pHasSaved = w.cfg.TaskbarWidgetXFor(ti.Index, ti.IsPrimary)
+		}
+		px, py := computeWidgetXY(ti, pw, ph, newScale, pSavedX, pHasSaved)
+		pBounds := probeTaskbarSafeBounds(ti, pw, newScale)
+		pSib := siblingSpanForTaskbar(false, ti.Hwnd)
+		px = resolveNonOverlappingX(px, pw, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
+		geomChanged := px != p.curX || py != p.curY || pw != p.curW || ph != p.curH || newScale != p.scale
+		wasVisible := isWinVisible(p.hwnd)
+
+		p.scale = newScale
 		p.curX = px
 		p.curY = py
 		p.curW = pw
 		p.curH = ph
 		p.monitorH = ti.MonitorH
-		procSetWindowPos.Call(p.hwnd, hwndTopmost, uintptr(px), uintptr(py), uintptr(pw), uintptr(ph), swpNoActivate|swpShowWindow)
-		w.updatePeerSurface(p, devices)
+		p.taskbarHwnd = ti.Hwnd
+
+		ownerChanged := ensureTaskbarOwner(p.hwnd, ti.Hwnd)
+		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
+			w.updatePeerSurface(p, devices)
+		}
+		syncOverlayWindowPos(p.hwnd, ti.Hwnd, px, py, pw, ph, geomChanged, ownerChanged, wasVisible)
 	}
 	w.hidePeersFrom(len(targets) - 1)
+	w.syncAnimTimer()
 }
 
 func (w *TaskbarWidget) updatePeerSurfaces() {
@@ -812,6 +1084,20 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 	w.renderToCanvasEx(c, devices, lightTaskbar, compact, w.scale, w.hovered)
 }
 
+func (w *TaskbarWidget) resolvedPalette(lightTaskbar bool) uiPalette {
+	pref := w.themeOverride
+	if pref == "" && w.cfg != nil {
+		c := w.cfg.Get()
+		if isGameThemeID(c.Theme) && c.TaskbarTheme {
+			pref = c.Theme
+		}
+	}
+	if pref != "" && isGameThemeID(pref) {
+		return flyoutPaletteForTheme(pref, lightTaskbar, false)
+	}
+	return flyoutPalette(lightTaskbar, false)
+}
+
 func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool, s float32, hovered bool) {
 	if s <= 0 {
 		s = 1.0
@@ -819,12 +1105,15 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	cw := float32(c.w)
 	ch := float32(c.h)
 
-	pal := flyoutPalette(lightTaskbar, false)
-	fg := pal.fg
-	muted := pal.muted
+	pal := w.resolvedPalette(lightTaskbar)
+	basePal := flyoutPalette(lightTaskbar, false)
+
+	// Borderless Windows 11 integration: always keep text legible over the REAL OS taskbar surface
+	fg := basePal.fg
+	muted := basePal.muted
 	accent := pal.accent
 	fullGreen := pal.success
-	hitAlpha := rgbaCol(255, 255, 255, 1) // 1/255 alpha keeps transparent surface clickable with no visible background
+	hitAlpha := rgbaCol(255, 255, 255, 1) // 1/255 alpha keeps transparent surface clickable with ZERO visible box
 	if lightTaskbar {
 		hitAlpha = rgbaCol(0, 0, 0, 1)
 	}
@@ -838,6 +1127,10 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	if lightTaskbar {
 		logoCol = rgb(24, 24, 24)
 	}
+	if pal.thematic {
+		logoCol = pal.logoColor
+	}
+	tbFont := "Segoe UI"
 	items := w.taskbarDevicesToShow(devices)
 
 	if compact {
@@ -856,7 +1149,7 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		if lowest >= 0 {
 			pctTxt = fmt.Sprintf("%d%%", lowest)
 		}
-		c.DrawTextAlpha("Segoe UI", pctTxt, padX+logoSz+6*s, -0.8*s, 36*s, ch, 12.5*s, fwSemibold, txtCol, dtLeft)
+		c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+6*s, -0.8*s, 36*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
 		return
 	}
 
@@ -864,7 +1157,7 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	curX := padX + logoSz + 10*s
 
 	if len(items) == 0 {
-		c.DrawTextAlpha("Segoe UI", "—", curX, -0.8*s, 18*s, ch, 12.5*s, fwSemibold, muted, dtCenter)
+		c.DrawTextAlpha(tbFont, "—", curX, -0.8*s, 18*s, ch, 12.5*s, fwSemibold, muted, dtCenter)
 		return
 	}
 
@@ -874,8 +1167,24 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	iconY := (ch-iconBox)/2 + 0.1*s
 	txtY := -0.8 * s
 
+	var anyCharging, anyCritical bool
+	allFull := len(items) > 0
+	allStandby := len(items) > 0
+
 	for _, dev := range items {
 		effLvl := dev.EffectiveLevel()
+		if dev.State == battery.StateCharging {
+			anyCharging = true
+		}
+		if dev.State != battery.StateFull {
+			allFull = false
+		}
+		if dev.State != battery.StateSleeping && dev.State != battery.StateOffline {
+			allStandby = false
+		}
+		if dev.State == battery.StateDischarging && effLvl >= 0 && effLvl <= 15 {
+			anyCritical = true
+		}
 
 		iconCol := fg
 		if dev.State == battery.StateCharging {
@@ -884,8 +1193,12 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 			iconCol = fullGreen
 		} else if effLvl <= 15 && dev.State == battery.StateDischarging {
 			iconCol = pal.critical
-		} else if effLvl <= 30 && dev.State == battery.StateDischarging {
-			iconCol = pal.caution
+		} else if effLvl <= 35 && dev.State == battery.StateDischarging {
+			if pal.thematic {
+				iconCol = pal.critical
+			} else {
+				iconCol = pal.caution
+			}
 		} else if dev.Level < 0 {
 			iconCol = muted
 		}
@@ -895,20 +1208,43 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		txtCol := fg
 		if effLvl <= 15 && dev.State == battery.StateDischarging {
 			txtCol = pal.critical
+		} else if pal.thematic && effLvl <= 35 && dev.State == battery.StateDischarging {
+			txtCol = pal.critical
 		} else if dev.Level < 0 {
 			txtCol = muted
 		}
-		c.DrawTextAlpha("Segoe UI", pctTxt, curX+iconBox+4*s, txtY, itemW-iconBox-4*s, ch, 12.5*s, fwSemibold, txtCol, dtLeft)
+		c.DrawTextAlpha(tbFont, pctTxt, curX+iconBox+4*s, txtY, itemW-iconBox-4*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
 		if dev.State == battery.StateFull {
 			if !c.DrawFluentGlyph(glyphCheck, curX+itemW-9*s, (ch-10*s)/2+0.3*s, 10*s, 10*s, 9.5*s, fullGreen) {
 				c.DrawCheckIcon(curX+itemW-8*s, (ch-9*s)/2+0.3*s, 9*s, fullGreen)
 			}
 		} else if dev.State == battery.StateCharging {
+			if celP := w.celebrateProgress(time.Now()); celP >= 0 && (w.celebrateDevID == "" || w.celebrateDevID == dev.ID) {
+				env := celebrationEnvelope(celP)
+				pulse := float32(1.0 + 0.35*float64(w.animTick%3))
+				c.FillCircle(curX+itemW-4*s, ch/2, (5.5+pulse)*s, rgbaCol(accent.R, accent.G, accent.B, scaleAlpha(90, env)))
+			}
 			if !c.DrawFluentGlyph(glyphBolt, curX+itemW-9*s, (ch-10*s)/2+0.3*s, 10*s, 10*s, 9.5*s, accent) {
 				c.DrawBoltIcon(curX+itemW-8*s, (ch-9*s)/2+0.3*s, 9*s, accent)
 			}
 		}
 		curX += itemW + gap
+	}
+
+	// Render 100% borderless live animation directly over the transparent Windows 11 taskbar
+	if pal.thematic && w.isStageActive(compact) {
+		divCol := rgbaCol(255, 255, 255, 36)
+		if lightTaskbar {
+			divCol = rgbaCol(0, 0, 0, 36)
+		}
+		divX := curX - gap + 3*s
+		c.FillRect(divX, 7*s, 1*s, ch-14*s, divCol)
+		stageX := curX - gap + taskbarStageGap*s
+		stageW := cw - stageX - padX
+		if stageW > 12*s {
+			celP := w.celebrateProgress(time.Now())
+			c.DrawThemeTaskbarStageEx(pal, stageX, 2*s, stageW, ch-4*s, s, w.animTick, anyCharging, anyCritical, allFull, allStandby, celP)
+		}
 	}
 }
 
@@ -922,6 +1258,15 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	peer := w.findPeerByHwnd(hwnd)
 	if peer != nil {
 		switch msg {
+		case wmMouseActivate:
+			return maNoActivate
+		case wmDestroy:
+			peer.hwnd = 0
+			peer.taskbarHwnd = 0
+			peer.dragging = false
+			peer.tracking = false
+			peer.hovered = false
+			return 0
 		case wmEraseBkgnd:
 			return 1
 		case wmPaint:
@@ -946,8 +1291,27 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				devices, _ := w.mgr.Snapshot()
 				w.updatePeerSurface(peer, devices)
 			}
-			mx := float32(int16(lParam & 0xFFFF))
-			w.updateHoverTooltip(mx, peer.curX, peer.curY, peer.monitorH, peer.scale)
+			if peer.dragging {
+				var pt point
+				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+				dx := pt.X - peer.dragStartPt.X
+				if dx > 5 || dx < -5 {
+					peer.dragMoved = true
+				}
+				if peer.dragMoved {
+					newX := peer.dragStartWin + dx
+					if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
+						bounds := probeTaskbarSafeBounds(tb, peer.curW, peer.scale)
+						sib := siblingSpanForTaskbar(false, tb.Hwnd)
+						newX = snapTaskbarDragX(newX, peer.curW, bounds, sib, peer.scale)
+					}
+					peer.curX = newX
+					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(peer.curY), 0, 0, swpNoSize|swpNoActivate)
+				}
+			} else {
+				mx := float32(int16(lParam & 0xFFFF))
+				w.updateHoverTooltip(mx, peer.curX, peer.curY, peer.monitorH, peer.scale)
+			}
 			return 0
 		case wmMouseLeave:
 			peer.tracking = false
@@ -956,11 +1320,41 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			devices, _ := w.mgr.Snapshot()
 			w.updatePeerSurface(peer, devices)
 			return 0
+		case wmLButtonDown:
+			w.HideTooltip()
+			if !w.isLocked() {
+				var pt point
+				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+				peer.dragging = true
+				peer.dragMoved = false
+				peer.dragStartPt = pt
+				peer.dragStartWin = peer.curX
+				procSetCapture.Call(hwnd)
+			}
+			return 0
 		case wmLButtonUp:
 			w.HideTooltip()
+			if peer.dragging {
+				procReleaseCapture.Call()
+				peer.dragging = false
+				if peer.dragMoved {
+					if w.cfg != nil {
+						_ = w.cfg.SetTaskbarWidgetXFor(peer.targetIndex, peer.isPrimary, int(peer.curX))
+					}
+					return 0
+				}
+			}
 			clickX := float32(int16(lParam & 0xFFFF))
-			if devID := w.hitTestDeviceAt(clickX, peer.scale); devID != "" && w.onOpenDeviceOnMon != nil {
-				w.onOpenDeviceOnMon(peer.monitorH, devID)
+			anchorX := peer.curX + peer.curW/2
+			anchorY := peer.curY
+			if devID := w.hitTestDeviceAt(clickX, peer.scale); devID != "" {
+				if w.onOpenDeviceAt != nil {
+					w.onOpenDeviceAt(anchorX, anchorY, peer.monitorH, devID)
+				} else if w.onOpenDeviceOnMon != nil {
+					w.onOpenDeviceOnMon(peer.monitorH, devID)
+				}
+			} else if w.onToggleFlyAt != nil {
+				w.onToggleFlyAt(anchorX, anchorY, peer.monitorH)
 			} else if w.onToggleFlyOnMon != nil {
 				w.onToggleFlyOnMon(peer.monitorH)
 			} else if w.onToggleFly != nil {
@@ -971,7 +1365,9 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			w.ToggleCompact()
 			return 0
 		case wmRButtonUp:
-			if w.onMenu != nil {
+			if w.onMenuAt != nil {
+				w.onMenuAt(peer.curX+peer.curW/2, peer.curY, peer.monitorH)
+			} else if w.onMenu != nil {
 				w.onMenu()
 			}
 			return 0
@@ -981,6 +1377,18 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 
 	switch msg {
+	case wmMouseActivate:
+		return maNoActivate
+	case wmDestroy:
+		if hwnd == w.hwnd {
+			w.hwnd = 0
+			w.taskbarHwnd = 0
+			w.animRunning = false
+			w.dragging = false
+			w.tracking = false
+			w.hovered = false
+		}
+		return 0
 	case wmEraseBkgnd:
 		return 1
 	case wmPaint:
@@ -1007,6 +1415,11 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			if w.dragMoved {
 				newX := w.dragStartWin + dx
+				if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
+					bounds := probeTaskbarSafeBounds(tb, w.curW, w.scale)
+					sib := siblingSpanForTaskbar(false, tb.Hwnd)
+					newX = snapTaskbarDragX(newX, w.curW, bounds, sib, w.scale)
+				}
 				w.curX = newX
 				procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
 			}
@@ -1023,13 +1436,15 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmLButtonDown:
 		w.HideTooltip()
-		var pt point
-		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-		w.dragging = true
-		w.dragMoved = false
-		w.dragStartPt = pt
-		w.dragStartWin = w.curX
-		procSetCapture.Call(hwnd)
+		if !w.isLocked() {
+			var pt point
+			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			w.dragging = true
+			w.dragMoved = false
+			w.dragStartPt = pt
+			w.dragStartWin = w.curX
+			procSetCapture.Call(hwnd)
+		}
 		return 0
 	case wmLButtonUp:
 		w.HideTooltip()
@@ -1037,13 +1452,21 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procReleaseCapture.Call()
 			w.dragging = false
 			if w.dragMoved {
-				_ = w.cfg.SetTaskbarWidgetX(int(w.curX))
+				_ = w.cfg.SetTaskbarWidgetXFor(w.targetIndex, w.isPrimary, int(w.curX))
 				return 0
 			}
 		}
 		clickX := float32(int16(lParam & 0xFFFF))
-		if devID := w.hitTestDeviceAt(clickX, w.scale); devID != "" && w.onOpenDeviceOnMon != nil {
-			w.onOpenDeviceOnMon(w.monitorH, devID)
+		anchorX := w.curX + w.curW/2
+		anchorY := w.curY
+		if devID := w.hitTestDeviceAt(clickX, w.scale); devID != "" {
+			if w.onOpenDeviceAt != nil {
+				w.onOpenDeviceAt(anchorX, anchorY, w.monitorH, devID)
+			} else if w.onOpenDeviceOnMon != nil {
+				w.onOpenDeviceOnMon(w.monitorH, devID)
+			}
+		} else if w.onToggleFlyAt != nil {
+			w.onToggleFlyAt(anchorX, anchorY, w.monitorH)
 		} else if w.onToggleFlyOnMon != nil {
 			w.onToggleFlyOnMon(w.monitorH)
 		} else if w.onToggleFly != nil {
@@ -1055,15 +1478,24 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		w.ToggleCompact()
 		return 0
 	case wmRButtonUp:
-		if w.onMenu != nil {
+		if w.onMenuAt != nil {
+			w.onMenuAt(w.curX+w.curW/2, w.curY, w.monitorH)
+		} else if w.onMenu != nil {
 			w.onMenu()
 		}
 		return 0
 	case wmTimer:
-		if wParam == timerWidgetSync && !w.dragging {
-			w.SyncAndShow()
+		if wParam == timerWidgetSync && !w.anyDragging() {
+			w.sync(false)
 		} else if wParam == timerTooltipDwell {
 			w.fireHoverTooltip()
+		} else if wParam == timerWidgetAnim && !w.anyDragging() {
+			w.animTick++
+			w.updateLayeredSurface()
+			w.updatePeerSurfaces()
+			if !w.isStageActive(w.isCompact()) && w.celebrateProgress(time.Now()) < 0 {
+				w.syncAnimTimer()
+			}
 		}
 		return 0
 	}

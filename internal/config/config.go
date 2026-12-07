@@ -9,7 +9,9 @@ import (
 
 type Config struct {
 	Language           string            `json:"language"` // "auto", "pt", "en"
-	Theme              string            `json:"theme"`    // "auto", "dark", "light"
+	Theme              string            `json:"theme"`         // "auto", "dark", "light", or thematic ID ("arcade", "pixelquest", "neonmaze", "hyperdash", "voltspark", "bonfire", "starblade", "voxelcraft")
+	TaskbarTheme       bool              `json:"taskbar_theme"` // apply thematic styling to the taskbar widget
+	TaskbarAnim        bool              `json:"taskbar_anim"`  // animate theme stage on the taskbar widget
 	PollIntervalSec    int               `json:"poll_interval_sec"`
 	LowBatteryAlert    bool              `json:"low_battery_alert"`
 	LowBatteryPercent  int               `json:"low_battery_percent"`
@@ -20,7 +22,15 @@ type Config struct {
 	TaskbarWidget      bool              `json:"taskbar_widget"`
 	TaskbarCompact     bool              `json:"taskbar_compact"`
 	TaskbarMonitor     string            `json:"taskbar_monitor"` // "primary", "all", or "monitor:<idx>"
-	TaskbarWidgetX     int               `json:"taskbar_widget_x"`      // -1 = auto (left of tray)
+	TaskbarWidgetX     int               `json:"taskbar_widget_x"` // -1 = auto (left of tray)
+	TaskbarPeerX       map[int]int       `json:"taskbar_peer_x,omitempty"` // monitor index (2+) -> custom X
+	TaskbarLocked      bool              `json:"taskbar_locked"`           // prevent accidental taskbar widget dragging
+	MediaWidget        bool              `json:"media_widget"`
+	MediaCompact       bool              `json:"media_compact"`
+	MediaAutoHide      bool              `json:"media_auto_hide"`
+	MediaWidgetX       int               `json:"media_widget_x"` // -1 = auto (left side of taskbar)
+	MediaPeerX         map[int]int       `json:"media_peer_x,omitempty"` // monitor index (2+) -> custom X
+	OnboardingDone     bool              `json:"onboarding_done"`        // true once first-run gesture tips are dismissed
 	AutoHideOfflineMin int               `json:"auto_hide_offline_min"` // 0 = disabled, >0 = hide offline/sleeping after N min
 	DeviceOrder        []string          `json:"device_order,omitempty"`
 	CustomNames        map[string]string `json:"custom_names"`
@@ -33,16 +43,19 @@ type Config struct {
 }
 
 type Store struct {
-	mu   sync.RWMutex
-	dir  string
-	path string
-	cfg  Config
+	mu       sync.RWMutex
+	dir      string
+	path     string
+	cfg      Config
+	firstRun bool
 }
 
 func Default() Config {
 	return Config{
 		Language:           "auto",
 		Theme:              "auto",
+		TaskbarTheme:       true,
+		TaskbarAnim:        true,
 		PollIntervalSec:    15,
 		LowBatteryAlert:    true,
 		LowBatteryPercent:  20,
@@ -54,6 +67,14 @@ func Default() Config {
 		TaskbarCompact:     false,
 		TaskbarMonitor:     "primary",
 		TaskbarWidgetX:     -1,
+		TaskbarPeerX:       map[int]int{},
+		TaskbarLocked:      false,
+		MediaWidget:        true,
+		MediaCompact:       false,
+		MediaAutoHide:      true,
+		MediaWidgetX:       -1,
+		MediaPeerX:         map[int]int{},
+		OnboardingDone:     true,
 		AutoHideOfflineMin: 15,
 		CustomNames:        map[string]string{},
 		CustomIcons:        map[string]string{},
@@ -89,11 +110,15 @@ func Load() *Store {
 			if loaded.LowBatteryPercent <= 0 || loaded.LowBatteryPercent > 50 {
 				loaded.LowBatteryPercent = 20
 			}
-			if loaded.Theme == "" {
-				loaded.Theme = "auto"
-			}
+			loaded.Theme = NormalizeThemeID(loaded.Theme)
 			if loaded.TaskbarMonitor == "" {
 				loaded.TaskbarMonitor = "primary"
+			}
+			if loaded.TaskbarPeerX == nil {
+				loaded.TaskbarPeerX = map[int]int{}
+			}
+			if loaded.MediaPeerX == nil {
+				loaded.MediaPeerX = map[int]int{}
 			}
 			if loaded.CustomNames == nil {
 				loaded.CustomNames = map[string]string{}
@@ -119,10 +144,20 @@ func Load() *Store {
 			s.cfg = loaded
 		}
 	} else {
+		s.firstRun = true
+		s.cfg.OnboardingDone = false
 		_ = s.Save()
 	}
 
 	return s
+}
+
+// IsFirstRun reports whether config.json was freshly created on this launch.
+func (s *Store) IsFirstRun() bool {
+	if s == nil {
+		return false
+	}
+	return s.firstRun
 }
 
 func (s *Store) Dir() string {
@@ -203,6 +238,53 @@ func (s *Store) SetTaskbarWidget(enabled bool) error {
 func (s *Store) SetTaskbarWidgetX(x int) error {
 	s.mu.Lock()
 	s.cfg.TaskbarWidgetX = x
+	if x < 0 {
+		s.cfg.TaskbarPeerX = map[int]int{}
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) TaskbarWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if isPrimary || targetIdx <= 1 {
+		return s.cfg.TaskbarWidgetX, s.cfg.TaskbarWidgetX >= 0
+	}
+	x, ok := s.cfg.TaskbarPeerX[targetIdx]
+	return x, ok
+}
+
+func (s *Store) SetTaskbarWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	s.mu.Lock()
+	if isPrimary || targetIdx <= 1 {
+		s.cfg.TaskbarWidgetX = x
+	} else {
+		if s.cfg.TaskbarPeerX == nil {
+			s.cfg.TaskbarPeerX = map[int]int{}
+		}
+		s.cfg.TaskbarPeerX[targetIdx] = x
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) HasCustomTaskbarPos() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.TaskbarWidgetX >= 0 || len(s.cfg.TaskbarPeerX) > 0
+}
+
+func (s *Store) SetTaskbarLocked(locked bool) error {
+	s.mu.Lock()
+	s.cfg.TaskbarLocked = locked
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetOnboardingDone(done bool) error {
+	s.mu.Lock()
+	s.cfg.OnboardingDone = done
 	s.mu.Unlock()
 	return s.Save()
 }
@@ -212,6 +294,67 @@ func (s *Store) SetTaskbarCompact(compact bool) error {
 	s.cfg.TaskbarCompact = compact
 	s.mu.Unlock()
 	return s.Save()
+}
+
+func (s *Store) SetMediaWidget(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.MediaWidget = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetMediaCompact(compact bool) error {
+	s.mu.Lock()
+	s.cfg.MediaCompact = compact
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetMediaAutoHide(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.MediaAutoHide = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetMediaWidgetX(x int) error {
+	s.mu.Lock()
+	s.cfg.MediaWidgetX = x
+	if x < 0 {
+		s.cfg.MediaPeerX = map[int]int{}
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) MediaWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if isPrimary || targetIdx <= 1 {
+		return s.cfg.MediaWidgetX, s.cfg.MediaWidgetX >= 0
+	}
+	x, ok := s.cfg.MediaPeerX[targetIdx]
+	return x, ok
+}
+
+func (s *Store) SetMediaWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	s.mu.Lock()
+	if isPrimary || targetIdx <= 1 {
+		s.cfg.MediaWidgetX = x
+	} else {
+		if s.cfg.MediaPeerX == nil {
+			s.cfg.MediaPeerX = map[int]int{}
+		}
+		s.cfg.MediaPeerX[targetIdx] = x
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) HasCustomMediaPos() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.MediaWidgetX >= 0 || len(s.cfg.MediaPeerX) > 0
 }
 
 func (s *Store) SetAutoHideOfflineMin(mins int) error {
@@ -325,14 +468,50 @@ func (s *Store) SetAlertOverride(id string, threshold int) error {
 	return s.Save()
 }
 
-func (s *Store) SetTheme(theme string) error {
+// NormalizeThemeID maps standard, thematic, and legacy theme IDs to canonical IDs.
+func NormalizeThemeID(theme string) string {
 	switch theme {
+	case "streetfighter", "arcade":
+		return "arcade"
+	case "mario", "pixelquest":
+		return "pixelquest"
+	case "pacman", "neonmaze":
+		return "neonmaze"
+	case "sonic", "hyperdash":
+		return "hyperdash"
+	case "pokemon", "voltspark":
+		return "voltspark"
+	case "bonfire":
+		return "bonfire"
+	case "lightsaber", "starblade":
+		return "starblade"
+	case "minecraft", "voxelcraft":
+		return "voxelcraft"
 	case "dark", "light", "auto":
+		return theme
 	default:
-		theme = "auto"
+		return "auto"
 	}
+}
+
+func (s *Store) SetTheme(theme string) error {
+	theme = NormalizeThemeID(theme)
 	s.mu.Lock()
 	s.cfg.Theme = theme
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetTaskbarTheme(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.TaskbarTheme = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetTaskbarAnim(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.TaskbarAnim = enabled
 	s.mu.Unlock()
 	return s.Save()
 }

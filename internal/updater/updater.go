@@ -8,14 +8,74 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"vylt/internal/appenv"
 )
 
 // CurrentVersion is embedded at build time (override via -ldflags "-X vylt/internal/updater.CurrentVersion=...").
 var CurrentVersion = "1.4.0"
+
+// ErrStoreManaged is returned when self-updating is blocked because Vylt is packaged for Microsoft Store (MSIX).
+var ErrStoreManaged = errors.New("updates are managed by Microsoft Store")
+
+// Sentinel errors used to classify standalone update failures for clear UI feedback.
+var (
+	ErrRateLimited      = errors.New("update server rate limit exceeded")
+	ErrServerStatus     = errors.New("update server returned error status")
+	ErrChecksumMismatch = errors.New("sha256 verification failed")
+	ErrWriteFailed      = errors.New("failed to write update file")
+)
+
+// ErrorKind categorizes update check/download failures so the UI can show actionable messages.
+type ErrorKind string
+
+const (
+	ErrKindNone       ErrorKind = ""
+	ErrKindNetwork    ErrorKind = "network"
+	ErrKindRateLimit  ErrorKind = "ratelimit"
+	ErrKindChecksum   ErrorKind = "checksum"
+	ErrKindPermission ErrorKind = "permission"
+	ErrKindServer     ErrorKind = "server"
+	ErrKindUnknown    ErrorKind = "unknown"
+)
+
+// ClassifyError maps an update check or download error to a user-facing ErrorKind.
+func ClassifyError(err error) ErrorKind {
+	if err == nil {
+		return ErrKindNone
+	}
+	if errors.Is(err, ErrChecksumMismatch) {
+		return ErrKindChecksum
+	}
+	if errors.Is(err, ErrRateLimited) {
+		return ErrKindRateLimit
+	}
+	if errors.Is(err, ErrWriteFailed) || errors.Is(err, os.ErrPermission) {
+		return ErrKindPermission
+	}
+	if errors.Is(err, ErrServerStatus) {
+		return ErrKindServer
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ErrKindNetwork
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return ErrKindNetwork
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return ErrKindNetwork
+	}
+	return ErrKindUnknown
+}
 
 const LatestReleaseAPI = "https://api.github.com/repos/SchiavonNathan/vylt/releases/latest"
 
@@ -39,7 +99,11 @@ type ghReleasePayload struct {
 
 // CheckLatest contacts GitHub's public releases API (no token required, no telemetry sent)
 // and returns the latest stable release metadata if newer than CurrentVersion.
+// When running as a Microsoft Store / MSIX package, external update checks are disabled.
 func CheckLatest(ctx context.Context) (*ReleaseInfo, bool, error) {
+	if appenv.IsStoreManaged() {
+		return nil, false, ErrStoreManaged
+	}
 	return CheckLatestFromURL(ctx, LatestReleaseAPI, CurrentVersion)
 }
 
@@ -58,8 +122,11 @@ func CheckLatestFromURL(ctx context.Context, apiURL, currentVer string) (*Releas
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+		return nil, false, fmt.Errorf("%w: github api status %d", ErrRateLimited, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("github api status %d", resp.StatusCode)
+		return nil, false, fmt.Errorf("%w: github api status %d", ErrServerStatus, resp.StatusCode)
 	}
 
 	var payload ghReleasePayload
@@ -125,13 +192,13 @@ func parseSemver(s string) [3]int {
 func VerifySHA256(data []byte, checksumContent string) error {
 	fields := strings.Fields(strings.TrimSpace(checksumContent))
 	if len(fields) == 0 || len(fields[0]) != 64 {
-		return errors.New("invalid sha256 checksum file")
+		return fmt.Errorf("%w: invalid sha256 checksum file", ErrChecksumMismatch)
 	}
 	expected := strings.ToLower(fields[0])
 	sum := sha256.Sum256(data)
 	actual := hex.EncodeToString(sum[:])
 	if actual != expected {
-		return fmt.Errorf("sha256 mismatch: expected %s, got %s", expected, actual)
+		return fmt.Errorf("%w: expected %s, got %s", ErrChecksumMismatch, expected, actual)
 	}
 	return nil
 }
@@ -156,8 +223,11 @@ func DownloadVerified(ctx context.Context, assetURL, checksumURL string, onProgr
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: download status %d", ErrRateLimited, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download status %d", resp.StatusCode)
+		return nil, fmt.Errorf("%w: download status %d", ErrServerStatus, resp.StatusCode)
 	}
 
 	total := resp.ContentLength
@@ -210,8 +280,11 @@ func DownloadVerified(ctx context.Context, assetURL, checksumURL string, onProgr
 			return nil, fmt.Errorf("checksum download failed: %w", err)
 		}
 		defer cresp.Body.Close()
+		if cresp.StatusCode == http.StatusTooManyRequests || cresp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: checksum status %d", ErrRateLimited, cresp.StatusCode)
+		}
 		if cresp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("checksum status %d", cresp.StatusCode)
+			return nil, fmt.Errorf("%w: checksum status %d", ErrServerStatus, cresp.StatusCode)
 		}
 		cbytes, err := io.ReadAll(io.LimitReader(cresp.Body, 4096))
 		if err != nil {

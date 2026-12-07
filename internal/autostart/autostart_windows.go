@@ -3,9 +3,29 @@
 package autostart
 
 import (
+	"errors"
 	"os"
 	"syscall"
 	"unsafe"
+
+	"vylt/internal/appenv"
+)
+
+// Status represents the effective Windows startup state for Vylt.
+type Status int
+
+const (
+	StatusDisabled Status = iota
+	StatusEnabled
+	StatusDisabledByUser
+	StatusDisabledByPolicy
+)
+
+var (
+	// ErrDisabledByUser is returned when Windows Startup Apps / Task Manager has disabled Vylt.
+	ErrDisabledByUser = errors.New("startup disabled by user in Windows settings")
+	// ErrDisabledByPolicy is returned when Windows Group Policy blocks Vylt from starting automatically.
+	ErrDisabledByPolicy = errors.New("startup disabled by system policy")
 )
 
 var (
@@ -18,17 +38,24 @@ var (
 )
 
 const (
-	hkeyCurrentUser = uintptr(0x80000001)
-	keyRead         = 0x20019
-	keySetValue     = 0x0002
-	regSZ           = 1
-	runKeyPath      = `Software\Microsoft\Windows\CurrentVersion\Run`
-	valueName       = "Vylt"
-	legacyValueName = "WirelessBatteryTray"
+	hkeyCurrentUser         = uintptr(0x80000001)
+	keyRead                 = 0x20019
+	keySetValue             = 0x0002
+	regSZ                   = 1
+	runKeyPath              = `Software\Microsoft\Windows\CurrentVersion\Run`
+	startupApprovedRunPath  = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
+	valueName               = "Vylt"
+	legacyValueName         = "WirelessBatteryTray"
 )
 
-func IsEnabled() bool {
-	subKey, _ := syscall.UTF16PtrFromString(runKeyPath)
+// OpenWindowsStartupSettings launches the Windows Startup Apps settings page.
+func OpenWindowsStartupSettings() {
+	openWindowsStartupSettings()
+}
+
+// isStartupApprovedDisabled checks if the user disabled Vylt's Run entry via Task Manager / Windows Settings.
+func isStartupApprovedDisabled() bool {
+	subKey, _ := syscall.UTF16PtrFromString(startupApprovedRunPath)
 	valName, _ := syscall.UTF16PtrFromString(valueName)
 
 	var hKey uintptr
@@ -39,17 +66,63 @@ func IsEnabled() bool {
 	defer procRegCloseKey.Call(hKey)
 
 	var typ uint32
+	var buf [16]byte
+	size := uint32(len(buf))
+	r, _, _ = procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if r != 0 || size == 0 {
+		return false
+	}
+	// Windows StartupApproved binary blob: first byte 0x02 or 0x06 means enabled; 0x03/0x01/etc. means disabled by user.
+	return buf[0] != 0x02 && buf[0] != 0x06
+}
+
+// CurrentStatus returns Vylt's effective startup status, including Windows user/policy blocks.
+func CurrentStatus() Status {
+	if appenv.IsStoreManaged() {
+		return startupTaskStatus()
+	}
+	subKey, _ := syscall.UTF16PtrFromString(runKeyPath)
+	valName, _ := syscall.UTF16PtrFromString(valueName)
+
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), 0, keyRead, uintptr(unsafe.Pointer(&hKey)))
+	if r != 0 {
+		return StatusDisabled
+	}
+	defer procRegCloseKey.Call(hKey)
+
+	var typ uint32
 	var size uint32
 	r, _, _ = procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&size)))
-	return r == 0 && size > 0
+	if r != 0 || size == 0 {
+		return StatusDisabled
+	}
+	if isStartupApprovedDisabled() {
+		return StatusDisabledByUser
+	}
+	return StatusEnabled
+}
+
+func IsEnabled() bool {
+	return CurrentStatus() == StatusEnabled
 }
 
 func SetEnabled(enable bool) error {
+	if appenv.IsStoreManaged() {
+		return setStartupTaskEnabled(enable)
+	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	return SetEnabledForPath(exePath, enable)
+	if err := SetEnabledForPath(exePath, enable); err != nil {
+		return err
+	}
+	if enable && isStartupApprovedDisabled() {
+		openWindowsStartupSettings()
+		return ErrDisabledByUser
+	}
+	return nil
 }
 
 func SetEnabledForPath(exePath string, enable bool) error {

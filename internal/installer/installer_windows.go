@@ -3,6 +3,7 @@
 package installer
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,8 +14,10 @@ import (
 	"time"
 	"unsafe"
 
+	"vylt/internal/appenv"
 	"vylt/internal/autostart"
 	"vylt/internal/i18n"
+	"vylt/internal/updater"
 )
 
 var (
@@ -34,7 +37,6 @@ const (
 	regDWORD        = 4
 
 	uninstallKeyPath = `Software\Microsoft\Windows\CurrentVersion\Uninstall\Vylt`
-	appVersion       = "1.0.0"
 
 	mbOK              = 0x00000000
 	mbYesNo           = 0x00000004
@@ -85,6 +87,9 @@ func IsRunningFromInstallDir() bool {
 // Install copies Vylt.exe into %LocalAppData%\Vylt, creates the Start Menu shortcut,
 // registers Vylt in Windows Installed Apps (Add/Remove Programs), and configures autostart.
 func Install(quiet bool) error {
+	if appenv.IsStoreManaged() {
+		return errors.New(i18n.T().InstStoreManagedErr)
+	}
 	srcExe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("failed to resolve executable: %w", err)
@@ -136,6 +141,9 @@ func Install(quiet bool) error {
 // Uninstall removes the Start Menu shortcut, autostart entry, Uninstall registry key,
 // and deletes %LocalAppData%\Vylt cleanly.
 func Uninstall(quiet bool) error {
+	if appenv.IsStoreManaged() {
+		return errors.New(i18n.T().InstStoreManagedErr)
+	}
 	tr := i18n.T()
 	if !quiet {
 		ans := showMessageBox(
@@ -268,8 +276,8 @@ func writeUninstallRegistry(installDir, exePath string, sizeKB uint32) error {
 	}
 
 	setSZ("DisplayName", "Vylt")
-	setSZ("DisplayVersion", appVersion)
-	setSZ("Publisher", "Vylt")
+	setSZ("DisplayVersion", updater.CurrentVersion)
+	setSZ("Publisher", "Nathan Schiavon")
 	setSZ("DisplayIcon", exePath+",0")
 	setSZ("InstallLocation", installDir)
 	setSZ("UninstallString", fmt.Sprintf(`"%s" --uninstall`, exePath))
