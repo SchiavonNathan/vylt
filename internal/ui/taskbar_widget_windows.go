@@ -221,10 +221,8 @@ type TaskbarWidget struct {
 	curY          int32
 	curW          int32
 	curH          int32
-	themeOverride string // optional override for headless theme preview tests
 	animTick      int
 	animRunning   bool
-	animOverride  bool // optional override for headless animation preview tests
 
 	// Plug-in celebration state: detects discharging/sleeping -> charging transitions
 	lastDevStates  map[string]battery.ChargeState
@@ -366,23 +364,33 @@ func (w *TaskbarWidget) RefreshTheme() {
 	}
 }
 
-func (w *TaskbarWidget) isStageActive(compact bool) bool {
-	if compact {
-		return false
-	}
-	if w.animOverride {
-		return isGameThemeID(w.themeOverride)
-	}
-	if w.cfg == nil {
-		return false
-	}
-	c := w.cfg.Get()
-	return c.TaskbarTheme && c.TaskbarAnim && isGameThemeID(c.Theme)
-}
-
 const defaultPlugInCelebrationDur = 3200 * time.Millisecond
 
-// TriggerPlugInCelebration starts a ~3.2s themed celebration burst on the taskbar widget.
+func celebrationEnvelope(p float32) float32 {
+	if p <= 0 || p >= 1 {
+		return 0
+	}
+	if p < 0.12 {
+		return p / 0.12
+	}
+	if p > 0.72 {
+		return (1.0 - p) / 0.28
+	}
+	return 1.0
+}
+
+func scaleAlpha(a uint8, env float32) uint8 {
+	v := float32(a) * env
+	if v <= 0 {
+		return 0
+	}
+	if v >= 255 {
+		return 255
+	}
+	return uint8(v)
+}
+
+// TriggerPlugInCelebration starts a ~3.2s charging-bolt glow pulse on the taskbar widget.
 func (w *TaskbarWidget) TriggerPlugInCelebration(devID string) {
 	w.celebrateStart = time.Now()
 	w.celebrateDur = defaultPlugInCelebrationDur
@@ -432,7 +440,7 @@ func (w *TaskbarWidget) syncAnimTimer() {
 		return
 	}
 	celebrating := w.celebrateProgress(time.Now()) >= 0
-	want := w.enabled && !w.hiddenFS && (w.isStageActive(w.isCompact()) || celebrating)
+	want := w.enabled && !w.hiddenFS && celebrating
 	if want && !w.animRunning {
 		procSetTimer.Call(w.hwnd, timerWidgetAnim, 90, 0)
 		w.animRunning = true
@@ -459,6 +467,32 @@ func (w *TaskbarWidget) HideTooltip() {
 	}
 }
 
+const (
+	taskbarIconBoxLog  = float32(15)
+	taskbarIconGapLog  = float32(4)
+	taskbarBadgeGapLog = float32(3)
+	taskbarBadgeWLog   = float32(10)
+	taskbarItemGapLog  = float32(10)
+)
+
+// taskbarItemWidthLog returns the logical width (at 96 DPI) reserved for a single device slot
+// on the taskbar bar, sizing dynamically for 1/2/3-digit percentages and the optional charging
+// or full-charge badge so the status glyph never overlaps the "%" character (e.g. "100%⚡").
+func taskbarItemWidthLog(dev battery.DeviceBattery) float32 {
+	eff := dev.EffectiveLevel()
+	textW := float32(28) // 2-digit e.g. "85%"
+	if eff >= 100 {
+		textW = 36 // 3-digit "100%"
+	} else if eff >= 0 && eff < 10 {
+		textW = 22 // 1-digit e.g. "5%"
+	}
+	w := taskbarIconBoxLog + taskbarIconGapLog + textW
+	if dev.State == battery.StateCharging || dev.State == battery.StateFull {
+		w += taskbarBadgeGapLog + taskbarBadgeWLog
+	}
+	return w
+}
+
 // hitTestDeviceItem returns the hovered device and its slot center X in client pixels.
 func (w *TaskbarWidget) hitTestDeviceItem(clickX float32, s float32) (battery.DeviceBattery, float32, bool) {
 	if w.isCompact() || w.mgr == nil {
@@ -478,9 +512,9 @@ func (w *TaskbarWidget) hitTestDeviceItem(clickX float32, s float32) (battery.De
 	if clickX < curX-4*s {
 		return battery.DeviceBattery{}, 0, false
 	}
-	itemW := 58 * s
-	gap := 8 * s
+	gap := taskbarItemGapLog * s
 	for _, dev := range items {
+		itemW := taskbarItemWidthLog(dev) * s
 		if clickX >= curX-4*s && clickX <= curX+itemW+4*s {
 			return dev, curX + itemW/2, true
 		}
@@ -656,32 +690,11 @@ func (w *TaskbarWidget) taskbarDevicesToShow(devices []battery.DeviceBattery) []
 // hitTestDeviceAt maps a client-space X click inside the taskbar widget to the clicked device ID,
 // or "" if the click landed on the Vylt logo or in ultra-compact mode (which opens the Home view).
 func (w *TaskbarWidget) hitTestDeviceAt(clickX float32, s float32) string {
-	if w.isCompact() || w.mgr == nil {
+	dev, _, ok := w.hitTestDeviceItem(clickX, s)
+	if !ok {
 		return ""
 	}
-	if s <= 0 {
-		s = 1.0
-	}
-	devices, _ := w.mgr.Snapshot()
-	items := w.taskbarDevicesToShow(devices)
-	if len(items) == 0 {
-		return ""
-	}
-	padX := 6 * s
-	logoSz := 20 * s
-	curX := padX + logoSz + 10*s
-	if clickX < curX-4*s {
-		return ""
-	}
-	itemW := 58 * s
-	gap := 8 * s
-	for _, dev := range items {
-		if clickX >= curX-4*s && clickX <= curX+itemW+4*s {
-			return dev.ID
-		}
-		curX += itemW + gap
-	}
-	return ""
+	return dev.ID
 }
 
 func (w *TaskbarWidget) isCompact() bool {
@@ -725,26 +738,24 @@ func (w *TaskbarWidget) computeSizeForScale(devices []battery.DeviceBattery, com
 	}
 	items := w.taskbarDevicesToShow(devices)
 
-	stageOn := w.isStageActive(compact)
 	height := int32(30 * s)
-	if stageOn {
-		height = int32(34 * s)
-	}
 	padX := float32(6)
 	logoW := float32(20)
 
 	var widthLog float32
 	if compact {
-		widthLog = padX + logoW + 6 + 34 + padX
+		widthLog = padX + logoW + 6 + 38 + padX
 	} else if len(items) == 0 {
 		widthLog = padX + logoW + 6 + 18 + padX
 	} else {
-		itemW := float32(58)
-		gap := float32(8)
-		widthLog = padX + logoW + 10 + float32(len(items))*itemW + float32(len(items)-1)*gap + padX
-	}
-	if stageOn {
-		widthLog += taskbarStageGap + taskbarStageWLog
+		widthLog = padX + logoW + 10
+		for i, dev := range items {
+			if i > 0 {
+				widthLog += taskbarItemGapLog
+			}
+			widthLog += taskbarItemWidthLog(dev)
+		}
+		widthLog += padX
 	}
 	return int32(widthLog * s), height
 }
@@ -1085,16 +1096,6 @@ func (w *TaskbarWidget) renderToCanvas(c *canvas, devices []battery.DeviceBatter
 }
 
 func (w *TaskbarWidget) resolvedPalette(lightTaskbar bool) uiPalette {
-	pref := w.themeOverride
-	if pref == "" && w.cfg != nil {
-		c := w.cfg.Get()
-		if isGameThemeID(c.Theme) && c.TaskbarTheme {
-			pref = c.Theme
-		}
-	}
-	if pref != "" && isGameThemeID(pref) {
-		return flyoutPaletteForTheme(pref, lightTaskbar, false)
-	}
 	return flyoutPalette(lightTaskbar, false)
 }
 
@@ -1106,11 +1107,10 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	ch := float32(c.h)
 
 	pal := w.resolvedPalette(lightTaskbar)
-	basePal := flyoutPalette(lightTaskbar, false)
 
 	// Borderless Windows 11 integration: always keep text legible over the REAL OS taskbar surface
-	fg := basePal.fg
-	muted := basePal.muted
+	fg := pal.fg
+	muted := pal.muted
 	accent := pal.accent
 	fullGreen := pal.success
 	hitAlpha := rgbaCol(255, 255, 255, 1) // 1/255 alpha keeps transparent surface clickable with ZERO visible box
@@ -1126,9 +1126,6 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	logoCol := rgb(255, 255, 255)
 	if lightTaskbar {
 		logoCol = rgb(24, 24, 24)
-	}
-	if pal.thematic {
-		logoCol = pal.logoColor
 	}
 	tbFont := "Segoe UI"
 	items := w.taskbarDevicesToShow(devices)
@@ -1149,7 +1146,7 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		if lowest >= 0 {
 			pctTxt = fmt.Sprintf("%d%%", lowest)
 		}
-		c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+6*s, -0.8*s, 36*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
+		c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+6*s, -0.8*s, 38*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
 		return
 	}
 
@@ -1161,30 +1158,14 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		return
 	}
 
-	itemW := 58 * s
-	gap := 8 * s
-	iconBox := 15 * s
+	gap := taskbarItemGapLog * s
+	iconBox := taskbarIconBoxLog * s
 	iconY := (ch-iconBox)/2 + 0.1*s
 	txtY := -0.8 * s
 
-	var anyCharging, anyCritical bool
-	allFull := len(items) > 0
-	allStandby := len(items) > 0
-
 	for _, dev := range items {
+		itemW := taskbarItemWidthLog(dev) * s
 		effLvl := dev.EffectiveLevel()
-		if dev.State == battery.StateCharging {
-			anyCharging = true
-		}
-		if dev.State != battery.StateFull {
-			allFull = false
-		}
-		if dev.State != battery.StateSleeping && dev.State != battery.StateOffline {
-			allStandby = false
-		}
-		if dev.State == battery.StateDischarging && effLvl >= 0 && effLvl <= 15 {
-			anyCritical = true
-		}
 
 		iconCol := fg
 		if dev.State == battery.StateCharging {
@@ -1194,11 +1175,7 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		} else if effLvl <= 15 && dev.State == battery.StateDischarging {
 			iconCol = pal.critical
 		} else if effLvl <= 35 && dev.State == battery.StateDischarging {
-			if pal.thematic {
-				iconCol = pal.critical
-			} else {
-				iconCol = pal.caution
-			}
+			iconCol = pal.caution
 		} else if dev.Level < 0 {
 			iconCol = muted
 		}
@@ -1208,43 +1185,46 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		txtCol := fg
 		if effLvl <= 15 && dev.State == battery.StateDischarging {
 			txtCol = pal.critical
-		} else if pal.thematic && effLvl <= 35 && dev.State == battery.StateDischarging {
-			txtCol = pal.critical
 		} else if dev.Level < 0 {
 			txtCol = muted
 		}
-		c.DrawTextAlpha(tbFont, pctTxt, curX+iconBox+4*s, txtY, itemW-iconBox-4*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
-		if dev.State == battery.StateFull {
-			if !c.DrawFluentGlyph(glyphCheck, curX+itemW-9*s, (ch-10*s)/2+0.3*s, 10*s, 10*s, 9.5*s, fullGreen) {
-				c.DrawCheckIcon(curX+itemW-8*s, (ch-9*s)/2+0.3*s, 9*s, fullGreen)
+		txtX := curX + iconBox + taskbarIconGapLog*s
+		txtW := c.MeasureUIText(pctTxt, 12.2*s, fwSemibold)
+		hasBadge := dev.State == battery.StateFull || dev.State == battery.StateCharging
+		maxTxtW := itemW - iconBox - taskbarIconGapLog*s
+		if hasBadge {
+			maxTxtW -= (taskbarBadgeGapLog + taskbarBadgeWLog) * s
+		}
+		if maxTxtW < txtW+2*s {
+			maxTxtW = txtW + 2*s
+		}
+		c.DrawTextAlpha(tbFont, pctTxt, txtX, txtY, maxTxtW, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
+		if hasBadge {
+			badgeX := txtX + txtW + taskbarBadgeGapLog*s
+			maxBadgeX := curX + itemW - taskbarBadgeWLog*s
+			if badgeX > maxBadgeX {
+				if txtX+txtW+2*s > maxBadgeX {
+					badgeX = txtX + txtW + 2*s
+				} else {
+					badgeX = maxBadgeX
+				}
 			}
-		} else if dev.State == battery.StateCharging {
-			if celP := w.celebrateProgress(time.Now()); celP >= 0 && (w.celebrateDevID == "" || w.celebrateDevID == dev.ID) {
-				env := celebrationEnvelope(celP)
-				pulse := float32(1.0 + 0.35*float64(w.animTick%3))
-				c.FillCircle(curX+itemW-4*s, ch/2, (5.5+pulse)*s, rgbaCol(accent.R, accent.G, accent.B, scaleAlpha(90, env)))
-			}
-			if !c.DrawFluentGlyph(glyphBolt, curX+itemW-9*s, (ch-10*s)/2+0.3*s, 10*s, 10*s, 9.5*s, accent) {
-				c.DrawBoltIcon(curX+itemW-8*s, (ch-9*s)/2+0.3*s, 9*s, accent)
+			if dev.State == battery.StateFull {
+				if !c.DrawFluentGlyph(glyphCheck, badgeX, (ch-10*s)/2+0.3*s, 10*s, 10*s, 9.5*s, fullGreen) {
+					c.DrawCheckIcon(badgeX+0.5*s, (ch-9*s)/2+0.3*s, 9*s, fullGreen)
+				}
+			} else if dev.State == battery.StateCharging {
+				if celP := w.celebrateProgress(time.Now()); celP >= 0 && (w.celebrateDevID == "" || w.celebrateDevID == dev.ID) {
+					env := celebrationEnvelope(celP)
+					pulse := float32(1.0 + 0.35*float64(w.animTick%3))
+					c.FillCircle(badgeX+5*s, ch/2, (5.5+pulse)*s, rgbaCol(accent.R, accent.G, accent.B, scaleAlpha(90, env)))
+				}
+				if !c.DrawFluentGlyph(glyphBolt, badgeX, (ch-10*s)/2+0.3*s, 10*s, 10*s, 9.5*s, accent) {
+					c.DrawBoltIcon(badgeX+0.5*s, (ch-9*s)/2+0.3*s, 9*s, accent)
+				}
 			}
 		}
 		curX += itemW + gap
-	}
-
-	// Render 100% borderless live animation directly over the transparent Windows 11 taskbar
-	if pal.thematic && w.isStageActive(compact) {
-		divCol := rgbaCol(255, 255, 255, 36)
-		if lightTaskbar {
-			divCol = rgbaCol(0, 0, 0, 36)
-		}
-		divX := curX - gap + 3*s
-		c.FillRect(divX, 7*s, 1*s, ch-14*s, divCol)
-		stageX := curX - gap + taskbarStageGap*s
-		stageW := cw - stageX - padX
-		if stageW > 12*s {
-			celP := w.celebrateProgress(time.Now())
-			c.DrawThemeTaskbarStageEx(pal, stageX, 2*s, stageW, ch-4*s, s, w.animTick, anyCharging, anyCritical, allFull, allStandby, celP)
-		}
 	}
 }
 
@@ -1493,7 +1473,7 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			w.animTick++
 			w.updateLayeredSurface()
 			w.updatePeerSurfaces()
-			if !w.isStageActive(w.isCompact()) && w.celebrateProgress(time.Now()) < 0 {
+			if w.celebrateProgress(time.Now()) < 0 {
 				w.syncAnimTimer()
 			}
 		}

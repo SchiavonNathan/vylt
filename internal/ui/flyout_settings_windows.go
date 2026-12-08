@@ -65,12 +65,9 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 
 	switch tab {
 	case settingsTabVisual:
-		rows := float32((len(gameThemeCatalog) + 1) / 2)
-		gridH := rows*settingsThemeCardH + (rows-1)*settingsThemeGap
-		// Sec1: Base mode + Sec2: Theme cards + Sec3: Widget visuals (5 rows incl. custom sprites folder)
+		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Widget visuals (Battery Compact, Media Compact)
 		bodyH = (settingsSecTitleH + 34) +
-			settingsSecGap + (settingsSecTitleH + gridH) +
-			settingsSecGap + (settingsSecTitleH + 5*settingsSubRowH) + 14
+			settingsSecGap + (settingsSecTitleH + 2*settingsSubRowH) + 14
 	case settingsTabAlerts:
 		// Sec1: title(22) + 3 rows(48+40+48=136) + gap(12) + Sec2: title(22) + 1 row(48) + gap(12) + note(54) + bot(14)
 		bodyH = (settingsSecTitleH + settingsSubRowH + settingsRowH + settingsSubRowH) +
@@ -223,9 +220,6 @@ type segOption struct {
 }
 
 func settingsSegColors(pal uiPalette) (trackBg, activeBg rgba) {
-	if pal.thematic {
-		return pal.footerBg, pal.iconBoxBg
-	}
 	if pal.light {
 		return rgb(236, 234, 228), rgb(255, 255, 255)
 	}
@@ -233,9 +227,6 @@ func settingsSegColors(pal uiPalette) (trackBg, activeBg rgba) {
 }
 
 func settingsAccentTint(pal uiPalette) (fillCol, strokeCol rgba) {
-	if pal.thematic {
-		return rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 34), rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 110)
-	}
 	if pal.light {
 		return rgbaCol(2, 132, 199, 28), rgbaCol(2, 132, 199, 84)
 	}
@@ -553,79 +544,13 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY += baseBarH + settingsSecGap*s
 
-		// Section 3: 2x4 Interactive Game Theme Preview Cards (8 validated borderless themes)
-		curY = drawSectionTitle(curY, tr.SecGameThemes)
-		tGap := settingsThemeGap * s
-		tColW := (cardW - tGap) / 2
-		tCardH := settingsThemeCardH * s
-		for idx, entry := range gameThemeCatalog {
-			row := idx / 2
-			col := idx % 2
-			tx := padX + float32(col)*(tColW+tGap)
-			ty := curY + float32(row)*(tCardH+tGap)
-			if !inViewport(ty, tCardH) {
-				continue
-			}
-			id := "cfg:theme:" + entry.ID
-			trR := rectF{X: tx, Y: ty, W: tColW, H: tCardH}
-			addScrollHit(id, trR)
-
-			isActive := curTheme == entry.ID
-			isHover := f.hoverID == id
-			bdrCol := rgb(43, 47, 59)
-			bdrW := 1.0 * s
-			if isActive {
-				bdrCol = entry.ActiveBd
-				bdrW = 1.8 * s
-			} else if isHover {
-				bdrCol = rgbaCol(entry.ActiveBd.R, entry.ActiveBd.G, entry.ActiveBd.B, 175)
-				bdrW = 1.3 * s
-			}
-
-			c.FillRoundedRect(tx, ty, tColW, tCardH, 10*s, entry.Bg)
-			c.StrokeRoundedRect(tx, ty, tColW, tCardH, 10*s, bdrW, bdrCol)
-
-			// Top-left 3 mini palette color-bar swatches
-			swX := tx + 9*s
-			swY := ty + 8*s
-			for _, swCol := range []rgba{entry.C1, entry.C2, entry.C3} {
-				c.FillRoundedRect(swX, swY, 16*s, 4.5*s, 2*s, swCol)
-				swX += 19 * s
-			}
-
-			// Top-right active checkmark circle
-			if isActive {
-				ckSz := 13 * s
-				ckX := tx + tColW - 9*s - ckSz
-				ckY := ty + 6.5*s
-				c.FillCircle(ckX+ckSz/2, ckY+ckSz/2, ckSz/2, entry.ActiveBd)
-				ckFg := rgb(12, 14, 22)
-				if relativeLuminance(entry.ActiveBd) < 0.35 {
-					ckFg = rgb(255, 255, 255)
-				}
-				c.DrawCheckIcon(ckX+2.8*s, ckY+2.8*s, ckSz-5.6*s, ckFg)
-			}
-
-			// Theme title + game animation subtitle
-			c.DrawUIText(entry.Name, tx+9*s, ty+20*s, tColW-18*s, 15*s, 11.2*s, fwBold, rgb(248, 250, 252), dtLeft)
-			c.DrawUIText(entry.Sub, tx+9*s, ty+34*s, tColW-18*s, 13*s, 9.2*s, fwRegular, rgb(148, 163, 184), dtLeft)
-		}
-		rows := float32((len(gameThemeCatalog) + 1) / 2)
-		curY += rows*tCardH + (rows-1)*tGap + settingsSecGap*s
-
-		// Section 4: Unified Widget Visual Styling (Theme on Bar, Animation, Custom Sprites, Battery Compact, Media Compact)
+		// Section 2: Unified Widget Visual Styling (Battery Compact, Media Compact)
 		curY = drawSectionTitle(curY, tr.SecWidgetsVisual)
-		togH := 5 * settingsSubRowH * s
+		togH := 2 * settingsSubRowH * s
 		drawCardShell(curY, togH)
-		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:bartheme", tr.ApplyTaskbarTheme, tr.SubTaskbarTheme, cfg.TaskbarTheme)
-		drawCardDivider(curY)
-		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:baranim", tr.TaskbarAnimLabel, tr.SubTaskbarAnim, cfg.TaskbarAnim)
-		drawCardDivider(curY)
-		curY = drawActionPillRow(curY, settingsSubRowH*s, "cfg:opensprites", tr.CustomSpritesLabel, tr.SubCustomSprites, tr.OpenFolderBtn, 68*s, true, true, false)
-		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:compact", tr.UltraCompactMode, tr.SubCompactMode, cfg.TaskbarCompact)
 		drawCardDivider(curY)
-		drawToggleRow(curY, settingsSubRowH*s, "cfg:mediacompact", tr.MediaCompactLabel, tr.SubMediaCompact, cfg.MediaCompact)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediacompact", tr.MediaCompactLabel, tr.SubMediaCompact, cfg.MediaCompact)
 
 	case settingsTabAlerts:
 		// Section 1: Battery notifications
@@ -1005,7 +930,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		var weight int32 = fwMedium
 		if active {
 			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, segActiveBg)
-			if pal.light || pal.thematic {
+			if pal.light {
 				c.StrokeRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, 0.8*s, pal.cardBorder)
 			}
 			txtCol = pal.fg
@@ -1280,24 +1205,6 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		f.repositionAndResize(false)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
-	case "cfg:bartheme":
-		_ = f.cfg.SetTaskbarTheme(!c.TaskbarTheme)
-		if f.onThemeChanged != nil {
-			f.onThemeChanged()
-		} else if f.onWidgetRefresh != nil {
-			f.onWidgetRefresh()
-		}
-		procInvalidateRect.Call(f.hwnd, 0, 0)
-		return true
-	case "cfg:baranim":
-		_ = f.cfg.SetTaskbarAnim(!c.TaskbarAnim)
-		if f.onThemeChanged != nil {
-			f.onThemeChanged()
-		} else if f.onWidgetRefresh != nil {
-			f.onWidgetRefresh()
-		}
-		procInvalidateRect.Call(f.hwnd, 0, 0)
-		return true
 
 	case "cfg:bar":
 		if f.onToggleWidget != nil {
@@ -1492,14 +1399,7 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		}
 		return true
 
-	case "cfg:opensprites":
-		dir := EnsureCustomSpritesDir()
-		openConfigFile(dir)
-		return true
-
-	case "cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light",
-		"cfg:theme:arcade", "cfg:theme:pixelquest", "cfg:theme:neonmaze", "cfg:theme:hyperdash",
-		"cfg:theme:voltspark", "cfg:theme:bonfire", "cfg:theme:starblade", "cfg:theme:voxelcraft":
+	case "cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light":
 		pref := strings.TrimPrefix(id, "cfg:theme:")
 		_ = f.cfg.SetTheme(pref)
 		f.RefreshTheme()

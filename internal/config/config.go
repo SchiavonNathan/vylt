@@ -9,9 +9,7 @@ import (
 
 type Config struct {
 	Language           string            `json:"language"` // "auto", "pt", "en"
-	Theme              string            `json:"theme"`         // "auto", "dark", "light", or thematic ID ("arcade", "pixelquest", "neonmaze", "hyperdash", "voltspark", "bonfire", "starblade", "voxelcraft")
-	TaskbarTheme       bool              `json:"taskbar_theme"` // apply thematic styling to the taskbar widget
-	TaskbarAnim        bool              `json:"taskbar_anim"`  // animate theme stage on the taskbar widget
+	Theme              string            `json:"theme"`    // "auto", "dark", or "light"
 	PollIntervalSec    int               `json:"poll_interval_sec"`
 	LowBatteryAlert    bool              `json:"low_battery_alert"`
 	LowBatteryPercent  int               `json:"low_battery_percent"`
@@ -54,8 +52,6 @@ func Default() Config {
 	return Config{
 		Language:           "auto",
 		Theme:              "auto",
-		TaskbarTheme:       true,
-		TaskbarAnim:        true,
 		PollIntervalSec:    15,
 		LowBatteryAlert:    true,
 		LowBatteryPercent:  20,
@@ -468,25 +464,9 @@ func (s *Store) SetAlertOverride(id string, threshold int) error {
 	return s.Save()
 }
 
-// NormalizeThemeID maps standard, thematic, and legacy theme IDs to canonical IDs.
+// NormalizeThemeID maps theme preferences to "auto", "dark", or "light".
 func NormalizeThemeID(theme string) string {
 	switch theme {
-	case "streetfighter", "arcade":
-		return "arcade"
-	case "mario", "pixelquest":
-		return "pixelquest"
-	case "pacman", "neonmaze":
-		return "neonmaze"
-	case "sonic", "hyperdash":
-		return "hyperdash"
-	case "pokemon", "voltspark":
-		return "voltspark"
-	case "bonfire":
-		return "bonfire"
-	case "lightsaber", "starblade":
-		return "starblade"
-	case "minecraft", "voxelcraft":
-		return "voxelcraft"
 	case "dark", "light", "auto":
 		return theme
 	default:
@@ -498,20 +478,6 @@ func (s *Store) SetTheme(theme string) error {
 	theme = NormalizeThemeID(theme)
 	s.mu.Lock()
 	s.cfg.Theme = theme
-	s.mu.Unlock()
-	return s.Save()
-}
-
-func (s *Store) SetTaskbarTheme(enabled bool) error {
-	s.mu.Lock()
-	s.cfg.TaskbarTheme = enabled
-	s.mu.Unlock()
-	return s.Save()
-}
-
-func (s *Store) SetTaskbarAnim(enabled bool) error {
-	s.mu.Lock()
-	s.cfg.TaskbarAnim = enabled
 	s.mu.Unlock()
 	return s.Save()
 }

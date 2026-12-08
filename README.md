@@ -11,9 +11,8 @@
 
 ## Features
 
-- **Distraction-free Windows 11 UI & Themes:**
-  - Nordic Bento 2×2 device grid with 35 official monochrome brand emblems, crisp vector icons, transparent layered taskbar widgets (`WS_EX_LAYERED` + `UpdateLayeredWindow`), and automatic Light/Dark theme sync (`AppsUseLightTheme` / `SystemUsesLightTheme`).
-  - **8 Arcade & Sci-Fi themes** (`Retro Arcade`, `Pixel Quest`, `Neon Maze`, `Hyper Dash`, `Volt Spark`, `Bonfire Zen`, `Star Blade`, `Voxel Craft`) with animated taskbar stages and support for **custom user GIFs / PNG sprite sheets** (`%AppData%\Vylt\sprites`).
+- **Distraction-free Windows 11 UI:**
+  - Nordic Bento 2×2 device grid with 35 official monochrome brand emblems, crisp vector icons, transparent layered taskbar widgets (`WS_EX_LAYERED` + `UpdateLayeredWindow`), and **Auto / Dark / Light** appearance modes synced with Windows (`AppsUseLightTheme` / `SystemUsesLightTheme`).
 - **Live Taskbar Battery Bar (2 density modes):**
   - **All active devices:** shows each active peripheral's icon, percentage, charging bolt, and green full-charge checkmark (`✓`) directly on the taskbar, with per-device hover tooltips and direct click to open Device Details.
   - **Ultra-compact mode:** shows only the Vylt mark + lowest battery percentage (`middle-click` on the bar to toggle).
@@ -42,7 +41,7 @@
 | Category | Protocols / Brands |
 | :--- | :--- |
 | **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt), Razer Wireless, Glorious, ASUS ROG, Rapoo, Nordic 65B (Pulsar / Lamzu / Endgame Gear) |
-| **2.4 GHz Headsets** | MCHOSE (`V9 PRO`, `S9 PRO`, `G9 PRO`, `X9` BLK), HyperX Wireless, SteelSeries, Corsair, JBL Quantum, Astro, Sony INZONE |
+| **2.4 GHz Headsets** | MCHOSE (`V9 PRO`, `S9 PRO`, `G9 PRO`, `X9` BLK), HyperX Wireless (`Cloud Flight`, `Cloud Flight S`, `Cloud II`, `Cloud Alpha`, `Cloud III` / `III S`), SteelSeries, Corsair, JBL Quantum, Astro, Sony INZONE |
 | **Keyboards** | Keychron (VIA Raw HID), SONiX / Aula / Ajazz 2.4 GHz & Bluetooth keyboards |
 | **Controllers** | Sony DualSense / DualSense Edge / DualShock 4 (USB & BT), Nintendo Switch Pro, 8BitDo 2.4G, XInput Wireless |
 | **Universal & Bluetooth** | Standard USB HID Battery Strength (`UP=0x06`/`U=0x20`, `0x84`/`0x85`), Native Windows Bluetooth PnP (`DEVPKEY_Bluetooth_Battery` keyed by `ContainerId`), BLE GATT Battery Service (`0x180F`/`0x2A19`), Google Fast Pair (`0xFE2C`) & Apple Continuity (`0x004C`) TWS decoders, Laptop ACPI battery |

@@ -639,6 +639,25 @@ func (d *Device) GetFeature(reportID byte) ([]byte, error) {
 	return buf, nil
 }
 
+// GetInputReport reads a HID Input Report via HidD_GetInputReport (control transfer).
+func (d *Device) GetInputReport(reportID byte) ([]byte, error) {
+	length := int(d.Info.InputReportLen)
+	if length <= 0 {
+		length = 65
+	}
+	buf := make([]byte, length)
+	buf[0] = reportID
+	r, _, err := procHidDGetInputReport.Call(
+		uintptr(d.handle),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if r == 0 {
+		return nil, err
+	}
+	return buf, nil
+}
+
 // SetOutputReport sends a HID Output Report via HidD_SetOutputReport (control transfer).
 func (d *Device) SetOutputReport(data []byte) error {
 	buf := data

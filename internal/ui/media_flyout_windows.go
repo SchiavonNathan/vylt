@@ -138,9 +138,6 @@ func (f *MediaFlyout) applyDWMStyling() {
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
 
 	bdrCol := uint32(dwmwaColorDefault)
-	if pal.thematic && pal.windowBorder.A > 0 {
-		bdrCol = uint32(pal.windowBorder.R) | uint32(pal.windowBorder.G)<<8 | uint32(pal.windowBorder.B)<<16
-	}
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&bdrCol)), 4)
 }
 
@@ -519,7 +516,7 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	heroOnAccent := pal.onAccent
 	hasAlbumGlow := false
 	var rawAlbumCol rgba
-	if !pal.thematic && hasActive && sn.Active.Thumb != nil {
+	if hasActive && sn.Active.Thumb != nil {
 		if col, ok := ExtractAlbumAccentCached(sn.Active.ThumbKey, sn.Active.Thumb); ok {
 			rawAlbumCol = col
 			heroAccent, heroOnAccent = tuneAlbumAccent(col, false)

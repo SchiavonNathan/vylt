@@ -143,14 +143,6 @@ type Strings struct {
 	SecLanguage         string
 	SecAppearance       string
 	SecBaseMode         string
-	SecGameThemes       string
-	ApplyTaskbarTheme   string
-	SubTaskbarTheme     string
-	TaskbarAnimLabel    string
-	SubTaskbarAnim      string
-	CustomSpritesLabel  string
-	SubCustomSprites    string
-	OpenFolderBtn       string
 	SecNotifications  string
 	SecBattAlerts     string
 	SecFocusGames     string
@@ -414,15 +406,7 @@ var ptStrings = Strings{
 	SecWidgetsVisual:    "Estilo dos widgets",
 	SecLanguage:         "Idioma",
 	SecAppearance:       "Aparência e idioma",
-	SecBaseMode:         "Modo padrão",
-	SecGameThemes:       "Temas (Arcade & Sci-Fi)",
-	ApplyTaskbarTheme:   "Aplicar na Barra de Tarefas",
-	SubTaskbarTheme:     "Cores e estilo do tema no widget",
-	TaskbarAnimLabel:    "Animação na Barra de Tarefas",
-	SubTaskbarAnim:      "Animações do tema e sprites customizados",
-	CustomSpritesLabel:  "Sprites & GIFs customizados",
-	SubCustomSprites:    "Coloque seus próprios GIFs/PNGs por tema",
-	OpenFolderBtn:       "Pasta",
+	SecBaseMode:         "Tema",
 	SecNotifications:  "Notificações",
 	SecBattAlerts:     "Notificações de bateria",
 	SecFocusGames:     "Foco e jogos",
@@ -682,15 +666,7 @@ var enStrings = Strings{
 	SecWidgetsVisual:    "Widget appearance",
 	SecLanguage:         "Language",
 	SecAppearance:       "Appearance & language",
-	SecBaseMode:         "Standard mode",
-	SecGameThemes:       "Themes (Arcade & Sci-Fi)",
-	ApplyTaskbarTheme:   "Apply to Taskbar",
-	SubTaskbarTheme:     "Theme colors and style on widget",
-	TaskbarAnimLabel:    "Taskbar Animation",
-	SubTaskbarAnim:      "Animated theme stage & custom sprites",
-	CustomSpritesLabel:  "Custom Sprites & GIFs",
-	SubCustomSprites:    "Drop your own animated GIFs/PNGs per theme",
-	OpenFolderBtn:       "Folder",
+	SecBaseMode:         "Theme",
 	SecNotifications:  "Notifications",
 	SecBattAlerts:     "Battery notifications",
 	SecFocusGames:     "Focus & gaming",

@@ -60,8 +60,8 @@ func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map
 			}
 		}
 
-		// 5) HyperX Wireless Headsets (VID 0x0951 or 0x03F0, vendor page >= 0xFF00)
-		if (ep.VendorID == 0x0951 || ep.VendorID == 0x03F0) && ep.UsagePage >= 0xFF00 && !handled[vidPid] {
+		// 5) HyperX Wireless Headsets (Cloud Flight / Flight S / Cloud II / Alpha / Cloud III)
+		if isHyperXCandidateEndpoint(ep) && !handled[vidPid] {
 			if dev, ok := queryHyperXHeadset(ep); ok {
 				handled[vidPid] = true
 				results = append(results, dev)
@@ -594,56 +594,6 @@ func razerCommand(dev *hid.Device, cmdClass, cmdID, dataSize byte) ([]byte, bool
 		return nil, false
 	}
 	return resp, true
-}
-
-// queryHyperXHeadset supports common HyperX wireless headsets (Cloud II / Alpha / Flight / III).
-func queryHyperXHeadset(ep hid.DeviceInfo) (DeviceBattery, bool) {
-	if ep.OutputReportLen < 20 || ep.InputReportLen < 20 {
-		return DeviceBattery{}, false
-	}
-	dev, err := hid.Open(ep)
-	if err != nil {
-		return DeviceBattery{}, false
-	}
-	defer dev.Close()
-
-	dev.Flush()
-	// Cloud II Wireless / Alpha Wireless query: 0x06 0xFF 0xBB 0x02
-	req := make([]byte, int(ep.OutputReportLen))
-	req[0] = 0x06
-	req[1] = 0xFF
-	req[2] = 0xBB
-	req[3] = 0x02
-	if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
-		return DeviceBattery{}, false
-	}
-	resp, err := dev.Read(250 * time.Millisecond)
-	if err != nil || len(resp) < 8 || resp[0] != 0x06 {
-		return DeviceBattery{}, false
-	}
-	lvl := int(resp[7])
-	if lvl < 0 || lvl > 100 {
-		return DeviceBattery{}, false
-	}
-
-	name := strings.TrimSpace(ep.Product)
-	if name == "" {
-		name = "HyperX Wireless Headset"
-	}
-	return DeviceBattery{
-		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
-		Name:        name,
-		Vendor:      "HyperX",
-		Type:        TypeHeadset,
-		Connection:  "2.4 GHz",
-		Level:       lvl,
-		LastKnown:   lvl,
-		State:       StateDischarging,
-		VID:         ep.VendorID,
-		PID:         ep.ProductID,
-		Protocol:    "HyperX HID",
-		LastUpdated: time.Now(),
-	}, true
 }
 
 // querySteelSeries supports common SteelSeries wireless headsets (Arctis / Nova) via 0x06 0xB0.

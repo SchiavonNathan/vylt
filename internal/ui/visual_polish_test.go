@@ -5,6 +5,8 @@ package ui
 import (
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -96,16 +98,15 @@ func TestDrawTextAlphaMarqueeAndShimmer(t *testing.T) {
 		t.Fatalf("expected long title to overflow 90px box, measured %v", fullW)
 	}
 
-	// Exercise charging shimmer across Nordic + all thematic themes
-	themes := []string{"dark", "light", "arcade", "pixelquest", "neonmaze", "hyperdash", "voltspark", "bonfire", "starblade", "voxelcraft"}
-	for _, th := range themes {
+	// Exercise charging shimmer across Nordic Dark and Light palettes
+	for _, th := range []string{"dark", "light"} {
 		pal := flyoutPaletteForTheme(th, th == "light", false)
 		c.DrawThemedBatteryBarEx(10, 44, 180, 7, 68, pal.accent, pal.track, pal, false, false, true, false, 1.0, 0.32)
 	}
 }
 
-func TestPlugInCelebrationDetectionAndAllThemes(t *testing.T) {
-	w := &TaskbarWidget{scale: 2.0, animTick: 12, animOverride: true}
+func TestPlugInCelebrationDetection(t *testing.T) {
+	w := &TaskbarWidget{scale: 2.0, animTick: 12}
 
 	// 1) Initial snapshot seeds states without triggering celebration
 	initial := []battery.DeviceBattery{
@@ -139,18 +140,14 @@ func TestPlugInCelebrationDetectionAndAllThemes(t *testing.T) {
 		t.Fatal("continuing to charge should not re-trigger celebration")
 	}
 
-	// 4) Render celebration overlay across all 8 game themes headlessly
-	c := newCanvas(0, 240, 72)
+	// 4) Render taskbar widget during active charging pulse
+	bw, bh := w.computeSizeMode(plugged, false)
+	c := newCanvas(0, int(bw), int(bh))
 	if c == nil {
 		t.Fatal("newCanvas failed")
 	}
 	defer c.Close()
-
-	for _, entry := range gameThemeCatalog {
-		c.Clear(rgbaCol(0, 0, 0, 0))
-		pal := flyoutPaletteForTheme(entry.ID, false, false)
-		c.DrawThemeTaskbarStageEx(pal, 4, 4, 210, 62, 2.0, 14, true, false, false, false, 0.38)
-	}
+	w.renderToCanvas(c, plugged, false, false)
 }
 
 func TestTaskbarAntiCollisionAndSmartSnap(t *testing.T) {
@@ -251,5 +248,72 @@ func TestComputeFlyoutPositionAnchoring(t *testing.T) {
 	}
 	if ax, ay, mon, ok := tw.AnchorForMonitor(200); !ok || ax != 2070 || ay != 1036 || mon != 200 {
 		t.Fatalf("unexpected peer anchor: (%d,%d,%d,%v)", ax, ay, mon, ok)
+	}
+}
+
+func TestTaskbarChargingBadgeNoOverlap(t *testing.T) {
+	devs := []battery.DeviceBattery{
+		{ID: "pad-100-chg", Name: "DualSense", Type: battery.TypeGamepad, Level: 100, LastKnown: 100, State: battery.StateCharging},
+		{ID: "mouse-100-full", Name: "ATK A9", Type: battery.TypeMouse, Level: 100, LastKnown: 100, State: battery.StateFull},
+		{ID: "headset-82-chg", Name: "MCHOSE V9", Type: battery.TypeHeadset, Level: 82, LastKnown: 82, State: battery.StateCharging},
+		{ID: "kb-7-dis", Name: "Keychron", Type: battery.TypeKeyboard, Level: 7, LastKnown: 7, State: battery.StateDischarging},
+	}
+
+	tw := &TaskbarWidget{}
+	for _, s := range []float32{1.0, 1.25, 1.5, 2.0} {
+		w, h := tw.computeSizeForScale(devs, false, s)
+		c := newCanvas(0, int(w), int(h))
+		if c == nil {
+			t.Fatalf("newCanvas failed at scale %.2f", s)
+		}
+		tw.renderToCanvasEx(c, devs, false, false, s, false)
+
+		curX := (6 + 20 + 10) * s
+		for _, dev := range devs {
+			itemW := taskbarItemWidthLog(dev) * s
+			pctTxt := "100%"
+			if dev.Level == 82 {
+				pctTxt = "82%"
+			} else if dev.Level == 7 {
+				pctTxt = "7%"
+			}
+			txtX := curX + (taskbarIconBoxLog+taskbarIconGapLog)*s
+			txtW := c.MeasureUIText(pctTxt, 12.2*s, fwSemibold)
+			hasBadge := dev.State == battery.StateCharging || dev.State == battery.StateFull
+			if hasBadge {
+				badgeX := txtX + txtW + taskbarBadgeGapLog*s
+				if badgeX < txtX+txtW+2*s {
+					t.Fatalf("scale=%.2f dev=%s: badgeX=%.1f overlaps text end=%.1f", s, dev.ID, badgeX, txtX+txtW)
+				}
+				if badgeX+taskbarBadgeWLog*s > curX+itemW+0.5 {
+					t.Fatalf("scale=%.2f dev=%s: badge right=%.1f exceeds slot right=%.1f (txtW=%.1f itemW=%.1f)",
+						s, dev.ID, badgeX+taskbarBadgeWLog*s, curX+itemW, txtW, itemW)
+				}
+			}
+			if curX+itemW > float32(w) {
+				t.Fatalf("scale=%.2f dev=%s: slot right=%.1f exceeds canvas width=%d", s, dev.ID, curX+itemW, w)
+			}
+			curX += itemW + taskbarItemGapLog*s
+		}
+		if s == 1.5 {
+			if previewDir := os.Getenv("PREVIEW_DIR"); previewDir != "" {
+				bg := newCanvas(0, int(w)+24, int(h)+16)
+				if bg != nil {
+					bg.Clear(rgb(28, 28, 30))
+					for py := 0; py < int(h); py++ {
+						for px := 0; px < int(w); px++ {
+							off := (py*int(w) + px) * 4
+							a := c.pixels[off+3]
+							if a > 0 {
+								bg.blendPixel(px+12, py+8, rgba{R: c.pixels[off+2], G: c.pixels[off+1], B: c.pixels[off], A: 255}, float32(a)/255.0)
+							}
+						}
+					}
+					savePNG(t, filepath.Join(previewDir, "taskbar_100_charging_fix.png"), bg)
+					bg.Close()
+				}
+			}
+		}
+		c.Close()
 	}
 }

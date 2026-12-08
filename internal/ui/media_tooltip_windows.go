@@ -162,17 +162,10 @@ func (t *MediaTooltip) renderToCanvas(c *canvas, sn media.Snapshot, lightTheme b
 	w := float32(c.w)
 	h := float32(c.h)
 	pal := flyoutPalette(lightTheme, false)
-	if t.cfg != nil && isGameThemeID(t.cfg.Get().Theme) {
-		pal = flyoutPaletteForTheme(t.cfg.Get().Theme, lightTheme, false)
-	}
 
 	c.Clear(pal.cardBg)
 	bdrR := min32(8, pal.cardRadius) * s
-	bdrCol := pal.cardBorder
-	if pal.thematic && pal.windowBorder.A > 0 {
-		bdrCol = pal.windowBorder
-	}
-	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, pal.borderWidth*s, bdrCol)
+	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, pal.borderWidth*s, pal.cardBorder)
 
 	if sn.Active == nil {
 		return

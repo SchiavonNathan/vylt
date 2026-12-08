@@ -45,6 +45,11 @@ func (l *HIDEventListener) Stop() {
 	})
 }
 
+func isCloudFlightPID(vid, pid uint16) bool {
+	return (vid == 0x0951 && (pid == 0x16C4 || pid == 0x1723 || pid == 0x1749)) ||
+		(vid == 0x03F0 && pid == 0x0E90)
+}
+
 func isPushCapableReceiver(ep hid.DeviceInfo) bool {
 	// Logitech HID++ 2.0 receiver notifications (VID 0x046D, UP=0xFF00)
 	if ep.VendorID == 0x046D && ep.UsagePage == 0xFF00 && (ep.InputReportLen == 7 || ep.InputReportLen == 20) {
@@ -54,11 +59,19 @@ func isPushCapableReceiver(ep hid.DeviceInfo) bool {
 	if ep.UsagePage == 0xFF02 && ep.InputReportLen == 17 && ep.OutputReportLen == 17 {
 		return true
 	}
+	// HyperX Cloud Flight Wireless power-on/power-off notification collection (UP=0xFFC0, 2-byte reports)
+	if isCloudFlightPID(ep.VendorID, ep.ProductID) && ep.UsagePage == 0xFFC0 && ep.InputReportLen == 2 {
+		return true
+	}
 	return false
 }
 
 // isRelevantHIDEvent filters raw input reports to wake / link / battery notifications.
 func isRelevantHIDEvent(ep hid.DeviceInfo, report []byte) bool {
+	// HyperX Cloud Flight 2-byte power state push: 0x64 0x01 (on) / 0x64 0x03 (off)
+	if isCloudFlightPID(ep.VendorID, ep.ProductID) && ep.UsagePage == 0xFFC0 && len(report) >= 2 {
+		return report[0] == 0x64 && (report[1] == 0x01 || report[1] == 0x03)
+	}
 	if len(report) < 4 {
 		return false
 	}

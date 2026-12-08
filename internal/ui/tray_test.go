@@ -411,29 +411,31 @@ func TestGameThemesRenderAndSettingsTab(t *testing.T) {
 	nowRef := time.Date(2026, 12, 6, 23, 20, 0, 0, time.Local)
 	devs := battery.DemoDevices(nowRef)
 
-	themeIDs := []string{"arcade", "pixelquest", "neonmaze", "hyperdash", "voltspark", "bonfire", "starblade", "voxelcraft"}
-	for _, id := range themeIDs {
-		if !isGameThemeID(id) {
-			t.Fatalf("expected %q to be recognized as game theme", id)
-		}
-		if resolveLightTheme(id, true) {
-			t.Fatalf("expected game theme %q to resolve dark mode", id)
-		}
-		pal := flyoutPaletteForTheme(id, false, false)
-		if !pal.thematic || pal.id != id {
-			t.Fatalf("unexpected palette for %q: thematic=%v id=%q", id, pal.thematic, pal.id)
-		}
+	// Only "auto", "dark", and "light" themes exist; legacy game theme IDs normalize to "auto"
+	if resolveLightTheme("light", false) != true {
+		t.Fatal("expected light theme to resolve light")
 	}
-	// Legacy theme IDs map cleanly to canonical original IDs
-	if pal := flyoutPaletteForTheme("streetfighter", false, false); pal.id != "arcade" {
-		t.Fatalf("expected legacy streetfighter to map to arcade, got %q", pal.id)
+	if resolveLightTheme("dark", true) != false {
+		t.Fatal("expected dark theme to resolve dark")
+	}
+	if resolveLightTheme("auto", true) != true || resolveLightTheme("auto", false) != false {
+		t.Fatal("expected auto theme to follow OS light/dark state")
+	}
+	for _, legacy := range []string{"arcade", "streetfighter", "pixelquest", "mario", "voxelcraft"} {
+		if got := normalizeThemeID(legacy); got != "auto" {
+			t.Fatalf("expected legacy theme %q to normalize to auto, got %q", legacy, got)
+		}
+		if pal := flyoutPaletteForTheme(legacy, false, false); pal.id != "dark" {
+			t.Fatalf("expected legacy %q with dark fallback to resolve dark palette, got %q", legacy, pal.id)
+		}
+		if pal := flyoutPaletteForTheme(legacy, true, false); pal.id != "light" {
+			t.Fatalf("expected legacy %q with light fallback to resolve light palette, got %q", legacy, pal.id)
+		}
 	}
 
-	// Verify unified Visual settings tab exposes base mode, all thematic themes, and all widget visual toggles
+	// Verify Visual settings tab exposes ONLY Auto/Dark/Light and widget compact toggles
 	cfg := config.Default()
-	cfg.Theme = "arcade"
-	cfg.TaskbarTheme = true
-	cfg.TaskbarAnim = true
+	cfg.Theme = "dark"
 	hSet, maxScroll := settingsDesiredHeight(settingsTabVisual, false, 0)
 	f := &Flyout{scale: 1.0, settingsMode: true, settingsTab: settingsTabVisual, maxScrollY: maxScroll}
 	cSet := newCanvas(0, int(flyoutWidth), int(hSet))
@@ -442,115 +444,48 @@ func TestGameThemesRenderAndSettingsTab(t *testing.T) {
 	}
 	defer cSet.Close()
 
-	// Collect hitAreas across top and scrolled-bottom viewports
 	seen := make(map[string]bool)
-	for _, sy := range []float32{0, maxScroll} {
-		f.scrollY = sy
-		f.renderSettingsToCanvas(cSet, cfg, true, nil, false)
-		for _, ha := range f.hitAreas {
-			seen[ha.ID] = true
-		}
+	f.scrollY = 0
+	f.renderSettingsToCanvas(cSet, cfg, true, nil, false)
+	for _, ha := range f.hitAreas {
+		seen[ha.ID] = true
 	}
 	for _, want := range []string{
 		"cfg:tab:0", "cfg:tab:1", "cfg:tab:2", "cfg:tab:3",
 		"cfg:theme:auto", "cfg:theme:dark", "cfg:theme:light",
-		"cfg:theme:arcade", "cfg:theme:pixelquest", "cfg:theme:neonmaze", "cfg:theme:hyperdash",
-		"cfg:theme:voltspark", "cfg:theme:bonfire", "cfg:theme:starblade", "cfg:theme:voxelcraft",
-		"cfg:bartheme", "cfg:baranim", "cfg:compact", "cfg:mediacompact",
+		"cfg:compact", "cfg:mediacompact",
 	} {
 		if !seen[want] {
 			t.Fatalf("Visual settings tab missing expected hitArea %q", want)
 		}
 	}
+	for _, unwanted := range []string{
+		"cfg:theme:arcade", "cfg:theme:pixelquest", "cfg:bartheme", "cfg:baranim", "cfg:opensprites",
+	} {
+		if seen[unwanted] {
+			t.Fatalf("Visual settings tab should not expose removed hitArea %q", unwanted)
+		}
+	}
 
 	s := float32(1.5)
 	hLog, _ := flyoutDesiredHeight(len(devs))
-	previewDir := os.Getenv("PREVIEW_DIR")
-	if previewDir != "" {
-		_ = os.MkdirAll(previewDir, 0o755)
-		fHi := &Flyout{scale: s, settingsMode: true, settingsTab: settingsTabVisual, maxScrollY: maxScroll * s}
-		cSetHi := newCanvas(0, int(flyoutWidth*s), int(hSet*s))
-		if cSetHi != nil {
-			defer cSetHi.Close()
-			fHi.scrollY = 0
-			fHi.renderSettingsToCanvas(cSetHi, cfg, true, nil, false)
-			savePNG(t, filepath.Join(previewDir, "settings_visual_top.png"), cSetHi)
-			fHi.scrollY = maxScroll * s
-			fHi.renderSettingsToCanvas(cSetHi, cfg, true, nil, false)
-			savePNG(t, filepath.Join(previewDir, "settings_visual_bottom.png"), cSetHi)
-		}
-	}
-
-	// Render every game theme Flyout + Borderless Taskbar Widget
-	for _, id := range themeIDs {
-		ft := &Flyout{scale: s, dragRow: -1, dragTarget: -1, focusIdx: -1, themeOverride: id}
+	for _, mode := range []string{"dark", "light"} {
+		ft := &Flyout{scale: s, dragRow: -1, dragTarget: -1, focusIdx: -1, themeOverride: mode}
 		fc := newCanvas(0, int(flyoutWidth*s), int(hLog*s))
 		if fc == nil {
-			t.Fatalf("newCanvas failed for theme %s", id)
+			t.Fatalf("newCanvas failed for theme %s", mode)
 		}
-		ft.renderToCanvas(fc, devs, nowRef, false)
-		if previewDir != "" {
-			savePNG(t, filepath.Join(previewDir, "theme_"+id+"_flyout.png"), fc)
-		}
+		ft.renderToCanvas(fc, devs, nowRef, mode == "light")
 		fc.Close()
 
-		tw := &TaskbarWidget{scale: s, themeOverride: id, animOverride: true, animTick: 28}
+		tw := &TaskbarWidget{scale: s}
 		ww, wh := tw.computeSizeMode(devs, false)
 		tc := newCanvas(0, int(ww), int(wh))
 		if tc == nil {
-			t.Fatalf("newCanvas failed for taskbar theme %s", id)
+			t.Fatalf("newCanvas failed for taskbar theme %s", mode)
 		}
-		tw.renderToCanvas(tc, devs, false, false)
+		tw.renderToCanvas(tc, devs, mode == "light", false)
 		tc.Close()
-	}
-
-	// Render a Borderless Windows 11 Taskbar contact sheet when PREVIEW_DIR is set
-	if previewDir != "" {
-		tw := &TaskbarWidget{scale: 2.0, themeOverride: "arcade", animOverride: true}
-		ww, wh := tw.computeSizeMode(devs, false)
-		pad := 18
-		rowH := int(wh) + 32
-		sheetW := int(ww) + pad*2 + 24
-		sheetH := pad*2 + len(themeIDs)*rowH
-		sheet := newCanvas(0, sheetW, sheetH)
-		if sheet != nil {
-			defer sheet.Close()
-			sheet.Clear(rgb(11, 13, 20))
-			ticks := map[string]int{
-				"arcade":     28,
-				"pixelquest": 20,
-				"neonmaze":   20,
-				"hyperdash":  16,
-				"voltspark":  10,
-				"bonfire":    14,
-				"starblade":  12,
-				"voxelcraft": 14,
-			}
-			for i, id := range themeIDs {
-				tw.themeOverride = id
-				tw.animTick = ticks[id]
-				fc := newCanvas(0, int(ww), int(wh))
-				if fc == nil {
-					continue
-				}
-				tw.renderToCanvas(fc, devs, false, false)
-				y0 := pad + i*rowH
-				sheet.DrawMonoText(strings.ToUpper(id), float32(pad), float32(y0), float32(sheetW-pad*2), 18, 12, fwBold, rgb(148, 163, 184), dtLeft)
-				// Simulated native dark Windows 11 Acrylic taskbar strip behind our 100% transparent widget
-				tbY := float32(y0 + 20)
-				sheet.FillRoundedRect(float32(pad), tbY, float32(sheetW-pad*2), float32(wh)+8, 8, rgb(24, 29, 41))
-				sheet.StrokeRoundedRect(float32(pad), tbY, float32(sheetW-pad*2), float32(wh)+8, 8, 1, rgbaCol(255, 255, 255, 22))
-				for py := 0; py < int(wh); py++ {
-					for px := 0; px < int(ww); px++ {
-						off := (py*int(ww) + px) * 4
-						col := rgba{R: fc.pixels[off+2], G: fc.pixels[off+1], B: fc.pixels[off], A: fc.pixels[off+3]}
-						sheet.blendPixel(pad+12+px, y0+24+py, col, 1.0)
-					}
-				}
-				fc.Close()
-			}
-			savePNG(t, filepath.Join(previewDir, "all_8_borderless_taskbars.png"), sheet)
-		}
 	}
 }
 

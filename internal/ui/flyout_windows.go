@@ -347,21 +347,10 @@ func (f *Flyout) applyWin11Styling() {
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 
 	corner := int32(dwmwcpRound)
-	if pal.id == "voxelcraft" {
-		corner = int32(dwmwcpDoNotRound)
-	} else if pal.id == "pixelquest" {
-		corner = int32(dwmwcpRoundSm)
-	}
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&corner)), 4)
 
-	if pal.thematic && pal.windowBorder.A > 0 {
-		// Windows DWMWA_BORDER_COLOR uses COLORREF 0x00BBGGRR
-		bdr := uint32(pal.windowBorder.R) | (uint32(pal.windowBorder.G) << 8) | (uint32(pal.windowBorder.B) << 16)
-		procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&bdr)), 4)
-	} else {
-		defBdr := uint32(dwmwaColorDefault)
-		procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&defBdr)), 4)
-	}
+	defBdr := uint32(dwmwaColorDefault)
+	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&defBdr)), 4)
 	f.acrylicEnabled = false
 }
 
@@ -858,29 +847,6 @@ func (f *Flyout) pickHeroIndex(devices []battery.DeviceBattery) (idx int, isExpa
 }
 
 func bentoTileBadge(d battery.DeviceBattery, pal uiPalette, tr i18n.Strings) (string, rgba) {
-	if pal.thematic {
-		if len(d.SubBatteries) > 0 && pal.badgeTWS != "" {
-			return pal.badgeTWS, pal.neutralBar
-		}
-		switch d.State {
-		case battery.StateCharging:
-			return pal.badgeCharging, pal.accent
-		case battery.StateFull:
-			return pal.badgeFull, pal.success
-		case battery.StateSleeping:
-			return pal.badgeStandby, pal.muted
-		case battery.StateOffline:
-			return tr.Offline, pal.muted
-		default:
-			if d.EffectiveLevel() >= 0 && d.EffectiveLevel() <= 15 {
-				return pal.badgeActive, pal.critical
-			}
-			if d.Level < 0 && d.LastKnown < 0 {
-				return tr.NoReading, pal.muted
-			}
-			return pal.badgeActive, pal.neutralBar
-		}
-	}
 	if len(d.SubBatteries) > 0 {
 		return "TWS", pal.success
 	}
@@ -1172,22 +1138,8 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	c.DrawThemeText(pal, brandTitle, titleX, 0, brandW, headerH, 14.5*s, fwBold, pal.fg, dtLeft)
 
 	if len(devices) > 0 {
-		if pal.thematic && pal.headerBadgeFmt != "" {
-			badgeX := titleX + brandW + 4*s
-			txt := fmt.Sprintf(pal.headerBadgeFmt, len(devices))
-			bw := c.MeasureUIText(txt, 9.5*s, fwBold) + 12*s
-			bh := 18 * s
-			by := (headerH - bh) / 2
-			rad := pal.chipRadius * s
-			c.FillRoundedRect(badgeX, by, bw, bh, rad, pal.headerBadgeBg)
-			if pal.id == "voxelcraft" || pal.id == "starblade" || pal.id == "bonfire" {
-				c.StrokeRoundedRect(badgeX, by, bw, bh, rad, 1*s, pal.headerBadgeFg)
-			}
-			c.DrawThemeText(pal, txt, badgeX, by, bw, bh, 9.5*s, fwBold, pal.headerBadgeFg, dtCenter)
-		} else {
-			cntTxt := fmt.Sprintf(tr.ActiveCountFmt, len(devices))
-			c.DrawUIText(cntTxt, padX+logoSz+48*s, 1*s, 96*s, headerH, 11*s, fwMedium, pal.muted, dtLeft)
-		}
+		cntTxt := fmt.Sprintf(tr.ActiveCountFmt, len(devices))
+		c.DrawUIText(cntTxt, padX+logoSz+48*s, 1*s, 96*s, headerH, 11*s, fwMedium, pal.muted, dtLeft)
 	}
 
 	btnSz := 28 * s
@@ -1266,15 +1218,6 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	}
 
 	f.drawFocusedHitRing(c, pal, s)
-
-	// Crisp inner perimeter rim when a game theme is active
-	if pal.thematic && pal.windowBorder.A > 0 {
-		rimR := pal.heroRadius * s
-		if rimR > 10*s {
-			rimR = 10 * s
-		}
-		c.StrokeRoundedRect(0.8*s, 0.8*s, w-1.6*s, h-1.6*s, rimR, 1.4*s, pal.windowBorder)
-	}
 }
 
 func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r rectF, now time.Time, pal uiPalette, tr i18n.Strings) {
@@ -1283,11 +1226,7 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 	f.hitAreas = append(f.hitAreas, hitArea{ID: rowID, R: r})
 
 	heroRad := pal.heroRadius * s
-	if pal.heroGradEnd.A > 0 {
-		c.FillRoundedRectGradH(r.X, r.Y, r.W, r.H, heroRad, pal.heroBg, pal.heroGradEnd)
-	} else {
-		c.FillRoundedRect(r.X, r.Y, r.W, r.H, heroRad, pal.heroBg)
-	}
+	c.FillRoundedRect(r.X, r.Y, r.W, r.H, heroRad, pal.heroBg)
 
 	bdrCol := pal.heroBorder
 	bdrW := pal.heroBorderWidth * s
@@ -1309,31 +1248,14 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 	sparkY := r.Y + 17*s
 	leftW := sparkX - inX - 8*s
 
-	// Top kicker row: device icon + kicker label (thematic or MENOR BATERIA) + brand seal
+	// Top kicker row: device icon + kicker label + brand seal
 	kickerY := r.Y + 10*s
 	kickerStr := tr.LowestBattery
 	kickerCol := pal.heroMuted
-	if pal.kickerText != "" {
-		kickerStr = pal.kickerText
-		if pal.kickerFg.A > 0 {
-			kickerCol = pal.kickerFg
-		}
-	}
 	kickerW := c.MeasureUIText(kickerStr, 9.2*s, fwBold)
-	var afterKickerX float32
-	if pal.kickerBg.A > 0 {
-		kx := inX + 16*s
-		c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY+0.5*s, 14*s, 11*s, pal.critical)
-		pillW := kickerW + 10*s
-		pillH := 15 * s
-		c.FillRoundedRect(kx, kickerY-0.5*s, pillW, pillH, 2*s, pal.kickerBg)
-		c.DrawUIText(kickerStr, kx, kickerY-0.5*s, pillW, pillH, 8.8*s, fwBold, kickerCol, dtCenter)
-		afterKickerX = kx + pillW + 6*s
-	} else {
-		c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY, 14*s, 11*s, pal.spark)
-		c.DrawThemeText(pal, kickerStr, inX+17*s, kickerY-1*s, kickerW+8*s, 15*s, 9.5*s, fwBold, kickerCol, dtLeft)
-		afterKickerX = inX + 17*s + kickerW + 7*s
-	}
+	c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY, 14*s, 11*s, pal.spark)
+	c.DrawThemeText(pal, kickerStr, inX+17*s, kickerY-1*s, kickerW+8*s, 15*s, 9.5*s, fwBold, kickerCol, dtLeft)
+	afterKickerX := inX + 17*s + kickerW + 7*s
 	if brand := f.resolveDeviceBrand(dev); brand.ID != battery.BrandUnknown {
 		sealX := afterKickerX
 		sealH := 16 * s
@@ -1828,9 +1750,6 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 	}
 
 	bdrCol := pal.cardBorder
-	if pal.thematic && !isSleep && (isCharging || isFull) {
-		bdrCol = rgbaCol(stateCol.R, stateCol.G, stateCol.B, 175)
-	}
 	bdrW := pal.borderWidth * s
 	if f.dragMoved && f.dragTarget == idx && f.dragRow != idx {
 		bdrCol = pal.accent
@@ -1852,14 +1771,8 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 	iconCol := pal.fg
 	if isSleep {
 		iconCol = pal.muted
-	} else if pal.thematic {
-		iconCol = stateCol
 	}
 	c.FillRoundedRect(inX, boxY, boxSz, boxSz, boxRad, boxBg)
-	if pal.thematic {
-		boxBdr := rgbaCol(stateCol.R, stateCol.G, stateCol.B, 130)
-		c.StrokeRoundedRect(inX, boxY, boxSz, boxSz, boxRad, 1.0*s, boxBdr)
-	}
 	c.DrawFluentDeviceIcon(dev.Type, inX+4*s, boxY+4*s, boxSz-8*s, 15*s, iconCol)
 
 	pctStr := "—"
@@ -1871,8 +1784,6 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 		pctCol = pal.muted
 	} else if effLvl >= 0 && effLvl <= 15 && dev.State == battery.StateDischarging {
 		pctCol = pal.critical
-	} else if pal.thematic && (isCharging || isFull) {
-		pctCol = stateCol
 	}
 	badgeTxt, badgeCol := bentoTileBadge(dev, pal, tr)
 
@@ -1934,16 +1845,11 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 			valTxt := fmt.Sprintf("%s %d", lbl, sb.Level)
 			cBg := pal.chipBg
 			cFg := pal.chipFg
-			cBdr := rgbaCol(stateCol.R, stateCol.G, stateCol.B, 140)
 			if sb.Charging {
 				cBg = rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 34)
 				cFg = pal.accent
-				cBdr = pal.accent
 			}
 			c.FillRoundedRect(cx, chipY, chipW, chipH, pal.chipRadius*s, cBg)
-			if pal.thematic {
-				c.StrokeRoundedRect(cx, chipY, chipW, chipH, pal.chipRadius*s, 0.9*s, cBdr)
-			}
 			c.DrawThemeText(pal, valTxt, cx, chipY, chipW, chipH, 9*s, fwSemibold, cFg, dtCenter)
 			cx += chipW + gap
 		}
