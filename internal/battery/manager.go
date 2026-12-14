@@ -325,6 +325,65 @@ func (m *Manager) BuildDiagnosticsReport(version string) string {
 	return sb.String()
 }
 
+// BuildCompactDiagnosticsSummary builds a concise, deduplicated hardware summary suitable
+// for pre-filling a GitHub "Device Support" issue body without exceeding browser URL limits.
+func (m *Manager) BuildCompactDiagnosticsSummary(version string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Vylt: v%s\n", version)
+
+	devs, _ := m.Snapshot()
+	fmt.Fprintf(&sb, "Detected devices (%d):", len(devs))
+	if len(devs) == 0 {
+		sb.WriteString(" none\n")
+	} else {
+		sb.WriteString("\n")
+		for _, d := range devs {
+			fmt.Fprintf(&sb, "- %s (%s, %s, %d%%)\n", d.Name, d.Type, d.Connection, d.EffectiveLevel())
+		}
+	}
+
+	endpoints, _, err := hid.EnumerateWithDiagnostics()
+	if err == nil && len(endpoints) > 0 {
+		type hidKey struct {
+			vid uint16
+			pid uint16
+		}
+		seen := make(map[hidKey]bool)
+		var unique []string
+		for _, d := range endpoints {
+			k := hidKey{vid: d.VendorID, pid: d.ProductID}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			label := strings.TrimSpace(strings.TrimSpace(d.Manufacturer) + " " + strings.TrimSpace(d.Product))
+			if label == "" {
+				label = "Unknown HID"
+			}
+			unique = append(unique, fmt.Sprintf("- VID=%04X PID=%04X (%s)", d.VendorID, d.ProductID, label))
+			if len(unique) >= 18 {
+				break
+			}
+		}
+		if len(unique) > 0 {
+			fmt.Fprintf(&sb, "\nUnique HID devices (%d):\n%s\n", len(unique), strings.Join(unique, "\n"))
+		}
+	}
+
+	btLines := DiagnoseBluetooth()
+	if len(btLines) > 0 {
+		maxBT := len(btLines)
+		if maxBT > 10 {
+			maxBT = 10
+		}
+		fmt.Fprintf(&sb, "\nBluetooth (%d):\n", len(btLines))
+		for i := 0; i < maxBT; i++ {
+			fmt.Fprintf(&sb, "- %s\n", strings.TrimSpace(btLines[i]))
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
 // Reorder moves a device from fromIdx to toIdx, persists the custom order, and updates UI immediately.
 func (m *Manager) Reorder(fromIdx, toIdx int) {
 	m.mu.Lock()

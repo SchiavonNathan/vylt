@@ -305,21 +305,9 @@ func (f *MediaFlyout) computeWindowBounds(sn media.Snapshot) (x, y, w, h int32) 
 		procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
 	}
 
-	x = f.anchorX - w/2
-	y = f.anchorY - h - gap
 	margin := int32(12 * s)
-	if x < wa.Left+margin {
-		x = wa.Left + margin
-	}
-	if x+w > wa.Right-margin {
-		x = wa.Right - margin - w
-	}
-	if y < wa.Top+margin {
-		y = wa.Top + margin
-	}
-	if y+h > wa.Bottom-margin {
-		y = wa.Bottom - margin - h
-	}
+	edge := inferAnchorEdge(wa, f.anchorX, f.anchorY)
+	x, y = computeAnchoredPopupPos(wa, w, h, f.anchorX, f.anchorY, edge, gap, margin)
 	return x, y, w, h
 }
 

@@ -9,6 +9,28 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="assets/screenshots/taskbar-battery.png" alt="Vylt Taskbar Battery Bar" height="44" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="assets/screenshots/taskbar-media.png" alt="Vylt Taskbar Multimedia Widget" height="44" />
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/flyout-dark.png" alt="Vylt Battery Flyout (Dark)" width="280" />
+  &nbsp;
+  <img src="assets/screenshots/flyout-light.png" alt="Vylt Battery Flyout (Light)" width="280" />
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/media-flyout.png" alt="Vylt Media Flyout & Audio Mixer" width="280" />
+  &nbsp;
+  <img src="assets/screenshots/settings.png" alt="Vylt Native Settings" width="280" />
+</p>
+
+---
+
 ## Features
 
 - **Distraction-free Windows 11 UI:**
@@ -40,7 +62,7 @@
 
 | Category | Protocols / Brands |
 | :--- | :--- |
-| **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt), Razer Wireless, Glorious, ASUS ROG, Rapoo, Nordic 65B (Pulsar / Lamzu / Endgame Gear) |
+| **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), **Delux** (`M900 Pro`, `M800` / `M800 Pro`, M-series & Xenta `1D57` / `248A` / `3554:FB23` siblings including Attack Shark `X3/X6/X8/X11/V3/V6/R1`, Inphic `IN10`, Ninjutso Sora), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt), Razer Wireless, Glorious, ASUS ROG, Rapoo, Nordic 65B (Pulsar / Lamzu / Endgame Gear) |
 | **2.4 GHz Headsets** | MCHOSE (`V9 PRO`, `S9 PRO`, `G9 PRO`, `X9` BLK), HyperX Wireless (`Cloud Flight`, `Cloud Flight S`, `Cloud II`, `Cloud Alpha`, `Cloud III` / `III S`), SteelSeries, Corsair, JBL Quantum, Astro, Sony INZONE |
 | **Keyboards** | Keychron (VIA Raw HID), SONiX / Aula / Ajazz 2.4 GHz & Bluetooth keyboards |
 | **Controllers** | Sony DualSense / DualSense Edge / DualShock 4 (USB & BT), Nintendo Switch Pro, 8BitDo 2.4G, XInput Wireless |
@@ -89,13 +111,13 @@ Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
 
 ```powershell
-.\installer\build-msi.ps1 -Version 1.4.0
+.\installer\build-msi.ps1 -Version 1.5.0
 ```
 
 To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and use `Windows.ApplicationModel.StartupTask`):
 
 ```powershell
-.\packaging\msix\build-msix.ps1 -Version 1.4.0 -Arch both
+.\packaging\msix\build-msix.ps1 -Version 1.5.0 -Arch both
 ```
 
 ### CLI Diagnostics & Integration
@@ -111,7 +133,7 @@ go run . --quit   # cleanly close a running Vylt instance
 
 ## Releases (GitHub Actions)
 
-Pushing a version tag (e.g., `git tag v1.4.0 && git push origin v1.4.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
+Pushing a version tag (e.g., `git tag v1.5.0 && git push origin v1.5.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
 ## Privacy & License
 

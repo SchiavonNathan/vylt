@@ -268,7 +268,7 @@ func TestTaskbarChargingBadgeNoOverlap(t *testing.T) {
 		}
 		tw.renderToCanvasEx(c, devs, false, false, s, false)
 
-		curX := (6 + 20 + 10) * s
+		curX := (taskbarPadXLog + taskbarLogoSzLog + taskbarSepPreLog + 1 + taskbarSepPostLog) * s
 		for _, dev := range devs {
 			itemW := taskbarItemWidthLog(dev) * s
 			pctTxt := "100%"
@@ -315,5 +315,130 @@ func TestTaskbarChargingBadgeNoOverlap(t *testing.T) {
 			}
 		}
 		c.Close()
+	}
+}
+
+func TestDetectTaskbarEdgeAndVerticalLayout(t *testing.T) {
+	mon := rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080}
+
+	cases := []struct {
+		name string
+		tray rect
+		want taskbarEdge
+	}{
+		{"bottom", rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080}, taskbarEdgeBottom},
+		{"top", rect{Left: 0, Top: 0, Right: 1920, Bottom: 48}, taskbarEdgeTop},
+		{"left", rect{Left: 0, Top: 0, Right: 62, Bottom: 1080}, taskbarEdgeLeft},
+		{"right", rect{Left: 1858, Top: 0, Right: 1920, Bottom: 1080}, taskbarEdgeRight},
+	}
+	for _, tc := range cases {
+		got := detectTaskbarEdge(tc.tray, mon)
+		if got != tc.want {
+			t.Fatalf("%s: detectTaskbarEdge = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	devs := []battery.DeviceBattery{
+		{ID: "m1", Name: "ATK A9", Type: battery.TypeMouse, Level: 84, LastKnown: 84, State: battery.StateDischarging},
+		{ID: "h1", Name: "MCHOSE V9", Type: battery.TypeHeadset, Level: 100, LastKnown: 100, State: battery.StateCharging},
+		{ID: "k1", Name: "Aula F75", Type: battery.TypeKeyboard, Level: 45, LastKnown: 45, State: battery.StateDischarging},
+	}
+
+	leftBar := taskbarTarget{
+		Index:     1,
+		IsPrimary: true,
+		TrayRc:    rect{Left: 0, Top: 0, Right: 62, Bottom: 1080},
+		MonRc:     mon,
+	}
+	rightBar := taskbarTarget{
+		Index:     1,
+		IsPrimary: true,
+		TrayRc:    rect{Left: 1858, Top: 0, Right: 1920, Bottom: 1080},
+		MonRc:     mon,
+	}
+
+	tw := &TaskbarWidget{scale: 1.0}
+	for _, tb := range []taskbarTarget{leftBar, rightBar} {
+		bw, bh := tw.computeSizeForTarget(devs, false, tb, 1.0)
+		trayW := tb.TrayRc.Right - tb.TrayRc.Left
+		if bw <= 0 || bw > trayW {
+			t.Fatalf("vertical battery bar width %d out of taskbar width %d", bw, trayW)
+		}
+		if bh < 80 {
+			t.Fatalf("expected stacked vertical battery bar height >= 80, got %d", bh)
+		}
+		x, y := computeWidgetXY(tb, bw, bh, 1.0, -1, false)
+		if x < tb.TrayRc.Left || x+bw > tb.TrayRc.Right {
+			t.Fatalf("vertical battery bar x=[%d,%d] overflows taskbar [%d,%d]", x, x+bw, tb.TrayRc.Left, tb.TrayRc.Right)
+		}
+		if y < tb.TrayRc.Top || y+bh > tb.TrayRc.Bottom {
+			t.Fatalf("vertical battery bar y=[%d,%d] overflows taskbar [%d,%d]", y, y+bh, tb.TrayRc.Top, tb.TrayRc.Bottom)
+		}
+
+		// Headless render in both normal and compact vertical modes
+		c := newCanvas(0, int(bw), int(bh))
+		if c == nil {
+			t.Fatal("newCanvas failed for vertical battery widget")
+		}
+		tw.renderToCanvasOriented(c, devs, false, false, 1.0, true, true)
+		c.Close()
+
+		cbw, cbh := tw.computeSizeForTarget(devs, true, tb, 1.0)
+		cc := newCanvas(0, int(cbw), int(cbh))
+		if cc == nil {
+			t.Fatal("newCanvas failed for compact vertical battery widget")
+		}
+		tw.renderToCanvasOriented(cc, devs, true, true, 1.0, false, true)
+		cc.Close()
+	}
+
+	// Vertical MediaWidget sizing, placement, button hit-testing, and rendering
+	mw := &MediaWidget{scale: 1.0}
+	for _, tb := range []taskbarTarget{leftBar, rightBar} {
+		w, h := mw.computeSizeForTarget(false, tb, 1.0)
+		trayW := tb.TrayRc.Right - tb.TrayRc.Left
+		if w <= 0 || w > trayW {
+			t.Fatalf("vertical media bar width %d out of taskbar width %d", w, trayW)
+		}
+		x, y := computeMediaWidgetXY(tb, w, h, 1.0, -1, false)
+		if x < tb.TrayRc.Left || x+w > tb.TrayRc.Right {
+			t.Fatalf("vertical media bar x=[%d,%d] overflows taskbar [%d,%d]", x, x+w, tb.TrayRc.Left, tb.TrayRc.Right)
+		}
+		if y < tb.TrayRc.Top || y+h > tb.TrayRc.Bottom {
+			t.Fatalf("vertical media bar y=[%d,%d] overflows taskbar [%d,%d]", y, y+h, tb.TrayRc.Top, tb.TrayRc.Bottom)
+		}
+
+		prevR, playR, nextR := mw.buttonRectsOriented(float32(w), float32(h), 1.0, false, true)
+		if got := mw.hitTestBtnOriented(playR.X+playR.W/2, playR.Y+playR.H/2, float32(w), float32(h), 1.0, false, true); got != "play" {
+			t.Fatalf("vertical media play hit-test = %q, want play", got)
+		}
+		if got := mw.hitTestBtnOriented(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, float32(w), float32(h), 1.0, false, true); got != "prev" {
+			t.Fatalf("vertical media prev hit-test = %q, want prev", got)
+		}
+		if got := mw.hitTestBtnOriented(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, float32(w), float32(h), 1.0, false, true); got != "next" {
+			t.Fatalf("vertical media next hit-test = %q, want next", got)
+		}
+	}
+
+	// Edge-aware flyout positioning for Left, Right, and Top taskbars
+	waLeft := rect{Left: 62, Top: 0, Right: 1920, Bottom: 1080}
+	fxL, fyL := computeFlyoutPosition(waLeft, 364, 448, 1.0, true, 59, 600)
+	if fxL < waLeft.Left+12 {
+		t.Fatalf("left taskbar flyout x=%d overlapped left taskbar (wa.Left=%d)", fxL, waLeft.Left)
+	}
+	if fyL < waLeft.Top+12 || fyL+448 > waLeft.Bottom-12 {
+		t.Fatalf("left taskbar flyout y=%d out of vertical bounds", fyL)
+	}
+
+	waRight := rect{Left: 0, Top: 0, Right: 1858, Bottom: 1080}
+	fxR, _ := computeFlyoutPosition(waRight, 364, 448, 1.0, true, 1861, 600)
+	if fxR+364 > waRight.Right-12 {
+		t.Fatalf("right taskbar flyout right=%d overlapped right taskbar (wa.Right=%d)", fxR+364, waRight.Right)
+	}
+
+	waTop := rect{Left: 0, Top: 48, Right: 1920, Bottom: 1080}
+	_, fyT := computeFlyoutPosition(waTop, 364, 448, 1.0, true, 1500, 44)
+	if fyT < waTop.Top+10 {
+		t.Fatalf("top taskbar flyout y=%d overlapped top taskbar (wa.Top=%d)", fyT, waTop.Top)
 	}
 }

@@ -74,9 +74,9 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH) +
 			settingsSecGap + settingsNoteCardH + 14
 	case settingsTabSystem:
-		sec2Rows := float32(2)
+		sec2Rows := float32(3)
 		if appenv.IsStoreManaged() {
-			sec2Rows = 1
+			sec2Rows = 2
 		}
 		// Sec1: title(22) + 3*40 + 1*48 (autostart w/ status sub) + gap(12) + Sec2: title(22) + sec2Rows*40 + gap(12) + updCard(58) + bot(14)
 		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
@@ -628,10 +628,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 		// Section 2: Devices (& updates when standalone)
 		sec2Title := tr.SecDevicesUpd
-		sec2Rows := float32(2)
+		sec2Rows := float32(3)
 		if storeManaged {
 			sec2Title = tr.SecDevices
-			sec2Rows = 1
+			sec2Rows = 2
 		}
 		curY = drawSectionTitle(curY, sec2Title)
 		c2H := sec2Rows * settingsRowH * s
@@ -644,6 +644,9 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:openhidden", tr.HiddenDevices, "",
 			hidTxt, 86*s, len(hidden) > 0, len(hidden) > 0, len(hidden) > 0)
+		drawCardDivider(curY)
+		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:reportdevice", tr.ReportDeviceTitle, "",
+			tr.ReportDeviceBtn, 74*s, true, true, false)
 		if !storeManaged {
 			drawCardDivider(curY)
 			curY = drawToggleRow(curY, settingsRowH*s, "cfg:autoupd", tr.AutoUpdates, "", cfg.AutoCheckUpdates)
@@ -1372,6 +1375,9 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 	case "cfg:openstartup":
 		autostart.OpenWindowsStartupSettings()
+		return true
+	case "cfg:reportdevice":
+		f.reportMissingDevice()
 		return true
 	case "cfg:autoupd":
 		if appenv.IsStoreManaged() {

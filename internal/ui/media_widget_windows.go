@@ -38,6 +38,7 @@ type mediaPeer struct {
 	taskbarHwnd  uintptr
 	targetIndex  int
 	isPrimary    bool
+	edge         taskbarEdge
 	dragging     bool
 	dragMoved    bool
 	dragStartPt  point
@@ -69,6 +70,7 @@ type MediaWidget struct {
 	taskbarHwnd uintptr
 	targetIndex int
 	isPrimary   bool
+	edge        taskbarEdge
 
 	peers []*mediaPeer
 
@@ -354,15 +356,101 @@ func (w *MediaWidget) computeSizeForScale(compact bool, s float32) (int32, int32
 	return int32(252 * s), h
 }
 
-// computeMediaWidgetXY anchors Concept A independently on the LEFT side of the Windows 11 taskbar
-// (away from the right-side battery bar), or at the user's freely dragged X coordinate.
-func computeMediaWidgetXY(target taskbarTarget, width, height int32, scale float32, savedX int, allowSaved bool) (int32, int32) {
+func (w *MediaWidget) computeSizeForTarget(compact bool, target taskbarTarget, s float32) (int32, int32) {
+	if s <= 0 {
+		s = 1.0
+	}
+	if !target.isVertical() {
+		bw, bh := w.computeSizeForScale(compact, s)
+		trayH := target.TrayRc.Bottom - target.TrayRc.Top
+		if trayH > 0 {
+			maxH := trayH - int32(4*s)
+			minH := int32(28 * s)
+			if maxH < minH {
+				maxH = trayH
+			}
+			if bh > maxH && maxH > 0 {
+				bh = maxH
+			}
+		}
+		return bw, bh
+	}
+
+	trayW := target.TrayRc.Right - target.TrayRc.Left
+	bw := trayW - int32(6*s)
+	minW := int32(44 * s)
+	maxW := int32(72 * s)
+	if bw < minW {
+		bw = minW
+	}
+	if bw > maxW {
+		bw = maxW
+	}
+	if trayW > 0 && bw > trayW-2 {
+		bw = trayW - 2
+	}
+	if compact {
+		return bw, int32(74 * s)
+	}
+	return bw, int32(102 * s)
+}
+
+// computeMediaWidgetXY anchors Concept A independently on the taskbar (left side on horizontal
+// taskbars, above the battery/tray region on vertical taskbars), or at the user's freely dragged position.
+func computeMediaWidgetXY(target taskbarTarget, width, height int32, scale float32, savedPos int, allowSaved bool) (int32, int32) {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if target.isVertical() {
+		trayW := target.TrayRc.Right - target.TrayRc.Left
+		x := target.TrayRc.Left + (trayW-width)/2
+
+		var y int32
+		if allowSaved && savedPos >= 0 {
+			y = int32(savedPos)
+		} else {
+			// Place cleanly in the lower-middle zone above the System Tray and battery bar,
+			// avoiding the Start button and pinned apps at the top of a vertical taskbar.
+			y = target.TrayRc.Bottom - height - int32(260*scale)
+			if target.Hwnd != 0 && target.IsPrimary {
+				notifyCls, _ := syscall.UTF16PtrFromString("TrayNotifyWnd")
+				notifyHwnd, _, _ := procFindWindowExW.Call(target.Hwnd, 0, uintptr(unsafe.Pointer(notifyCls)), 0)
+				if notifyHwnd != 0 {
+					var notifyRc rect
+					procGetWindowRect.Call(notifyHwnd, uintptr(unsafe.Pointer(&notifyRc)))
+					if notifyRc.Top > target.TrayRc.Top && notifyRc.Top < target.TrayRc.Bottom {
+						y = notifyRc.Top - height - int32(160*scale)
+					}
+				}
+			}
+		}
+
+		minY := target.TrayRc.Top + int32(6*scale)
+		maxY := target.TrayRc.Bottom - height - int32(6*scale)
+		if target.MonRc.Top+int32(6*scale) > minY {
+			minY = target.MonRc.Top + int32(6*scale)
+		}
+		if target.MonRc.Bottom-height-int32(6*scale) < maxY {
+			maxY = target.MonRc.Bottom - height - int32(6*scale)
+		}
+		if maxY < minY {
+			maxY = minY
+		}
+		if y < minY {
+			y = minY
+		}
+		if y > maxY {
+			y = maxY
+		}
+		return x, y
+	}
+
 	trayH := target.TrayRc.Bottom - target.TrayRc.Top
 	y := target.TrayRc.Top + (trayH-height)/2
 
 	var x int32
-	if allowSaved && savedX >= 0 {
-		x = int32(savedX)
+	if allowSaved && savedPos >= 0 {
+		x = int32(savedPos)
 	} else {
 		// Left side of taskbar — completely detached from the right-side Vylt battery bar
 		x = target.TrayRc.Left + int32(14*scale)
@@ -375,6 +463,9 @@ func computeMediaWidgetXY(target taskbarTarget, width, height int32, scale float
 	}
 	if target.MonRc.Right-width-6 < maxX {
 		maxX = target.MonRc.Right - width - 6
+	}
+	if maxX < minX {
+		maxX = minX
 	}
 	if x < minX {
 		x = minX
@@ -470,6 +561,7 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 	playing := sn.Active != nil && sn.Active.Status == media.StatusPlaying
 
 	t0 := targets[0]
+	t0Edge := t0.edge()
 	w.targetIndex = t0.Index
 	w.isPrimary = t0.IsPrimary
 	if isTaskbarAutoHidden(t0.Hwnd, t0.TrayRc, t0.MonRc) {
@@ -477,18 +569,25 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 			procShowWindow.Call(w.hwnd, swHide)
 		}
 		w.taskbarHwnd = t0.Hwnd
+		w.edge = t0Edge
 	} else {
 		newScale := dpiScaleForHwnd(t0.Hwnd)
-		width, height := w.computeSizeForScale(w.isCompact(), newScale)
+		width, height := w.computeSizeForTarget(w.isCompact(), t0, newScale)
 		t0SavedX, t0HasSaved := savedX, savedX >= 0
 		if w.cfg != nil {
 			t0SavedX, t0HasSaved = w.cfg.MediaWidgetXFor(t0.Index, t0.IsPrimary)
 		}
 		x, y := computeMediaWidgetXY(t0, width, height, newScale, t0SavedX, t0HasSaved)
-		bounds := probeTaskbarSafeBounds(t0, width, newScale)
-		sib := siblingSpanForTaskbar(true, t0.Hwnd)
-		x = resolveNonOverlappingX(x, width, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
-		geomChanged := x != w.curX || y != w.curY || width != w.curW || height != w.curH || newScale != w.scale
+		if t0Edge.isVertical() {
+			bounds := probeTaskbarSafeBounds(t0, height, newScale)
+			sib := siblingAxisSpanForTaskbar(true, t0.Hwnd, true)
+			y = resolveNonOverlappingX(y, height, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
+		} else {
+			bounds := probeTaskbarSafeBounds(t0, width, newScale)
+			sib := siblingAxisSpanForTaskbar(true, t0.Hwnd, false)
+			x = resolveNonOverlappingX(x, width, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
+		}
+		geomChanged := x != w.curX || y != w.curY || width != w.curW || height != w.curH || newScale != w.scale || t0Edge != w.edge
 		wasVisible := isWinVisible(w.hwnd)
 
 		w.scale = newScale
@@ -498,6 +597,7 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 		w.curH = height
 		w.monitorH = t0.MonitorH
 		w.taskbarHwnd = t0.Hwnd
+		w.edge = t0Edge
 
 		ownerChanged := ensureTaskbarOwner(w.hwnd, t0.Hwnd)
 		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
@@ -508,6 +608,7 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 
 	for i := 1; i < len(targets); i++ {
 		ti := targets[i]
+		tiEdge := ti.edge()
 		p := w.ensurePeer(i - 1)
 		if p.hwnd == 0 {
 			continue
@@ -519,19 +620,26 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 				procShowWindow.Call(p.hwnd, swHide)
 			}
 			p.taskbarHwnd = ti.Hwnd
+			p.edge = tiEdge
 			continue
 		}
 		newScale := dpiScaleForHwnd(ti.Hwnd)
-		pw, ph := w.computeSizeForScale(w.isCompact(), newScale)
+		pw, ph := w.computeSizeForTarget(w.isCompact(), ti, newScale)
 		pSavedX, pHasSaved := -1, false
 		if w.cfg != nil {
 			pSavedX, pHasSaved = w.cfg.MediaWidgetXFor(ti.Index, ti.IsPrimary)
 		}
 		px, py := computeMediaWidgetXY(ti, pw, ph, newScale, pSavedX, pHasSaved)
-		pBounds := probeTaskbarSafeBounds(ti, pw, newScale)
-		pSib := siblingSpanForTaskbar(true, ti.Hwnd)
-		px = resolveNonOverlappingX(px, pw, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
-		geomChanged := px != p.curX || py != p.curY || pw != p.curW || ph != p.curH || newScale != p.scale
+		if tiEdge.isVertical() {
+			pBounds := probeTaskbarSafeBounds(ti, ph, newScale)
+			pSib := siblingAxisSpanForTaskbar(true, ti.Hwnd, true)
+			py = resolveNonOverlappingX(py, ph, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
+		} else {
+			pBounds := probeTaskbarSafeBounds(ti, pw, newScale)
+			pSib := siblingAxisSpanForTaskbar(true, ti.Hwnd, false)
+			px = resolveNonOverlappingX(px, pw, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
+		}
+		geomChanged := px != p.curX || py != p.curY || pw != p.curW || ph != p.curH || newScale != p.scale || tiEdge != p.edge
 		wasVisible := isWinVisible(p.hwnd)
 
 		p.scale = newScale
@@ -541,6 +649,7 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 		p.curH = ph
 		p.monitorH = ti.MonitorH
 		p.taskbarHwnd = ti.Hwnd
+		p.edge = tiEdge
 
 		ownerChanged := ensureTaskbarOwner(p.hwnd, ti.Hwnd)
 		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
@@ -572,7 +681,7 @@ func (w *MediaWidget) updateLayeredSurface(sn media.Snapshot) {
 	}
 	defer c.Close()
 
-	w.renderToCanvasEx(c, sn, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), w.scale, w.hovered, w.hoverBtn)
+	w.renderToCanvasOriented(c, sn, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), w.scale, w.hovered, w.hoverBtn, w.edge.isVertical())
 	c.PremultiplyAlpha()
 
 	ptDst := point{X: w.curX, Y: w.curY}
@@ -611,7 +720,7 @@ func (w *MediaWidget) updatePeerSurface(p *mediaPeer, sn media.Snapshot) {
 	}
 	defer c.Close()
 
-	w.renderToCanvasEx(c, sn, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), p.scale, p.hovered, p.hoverBtn)
+	w.renderToCanvasOriented(c, sn, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), p.scale, p.hovered, p.hoverBtn, p.edge.isVertical())
 	c.PremultiplyAlpha()
 
 	ptDst := point{X: p.curX, Y: p.curY}
@@ -635,6 +744,30 @@ func (w *MediaWidget) updatePeerSurface(p *mediaPeer, sn media.Snapshot) {
 }
 
 func (w *MediaWidget) buttonRects(cw, ch, s float32, compact bool) (prevR, playR, nextR rectF) {
+	return w.buttonRectsOriented(cw, ch, s, compact, false)
+}
+
+func (w *MediaWidget) buttonRectsOriented(cw, ch, s float32, compact, vertical bool) (prevR, playR, nextR rectF) {
+	if vertical {
+		if compact {
+			btnSz := 22 * s
+			playR = rectF{X: (cw - btnSz) / 2, Y: 7*s + 28*s + 6*s, W: btnSz, H: btnSz}
+			return rectF{}, playR, rectF{}
+		}
+		playSz := 24 * s
+		playR = rectF{X: (cw - playSz) / 2, Y: 7*s + 30*s + 5*s, W: playSz, H: playSz}
+		navSz := 19 * s
+		navGap := 4 * s
+		if navSz*2+navGap > cw-4*s {
+			navSz = (cw - 6*s) / 2
+			navGap = 2 * s
+		}
+		navY := playR.Y + playR.H + 3*s
+		navStartX := (cw - (navSz*2 + navGap)) / 2
+		prevR = rectF{X: navStartX, Y: navY, W: navSz, H: navSz}
+		nextR = rectF{X: navStartX + navSz + navGap, Y: navY, W: navSz, H: navSz}
+		return prevR, playR, nextR
+	}
 	if compact {
 		btnSz := 22 * s
 		playR = rectF{X: cw - 6*s - btnSz, Y: (ch - 2*s - btnSz) / 2, W: btnSz, H: btnSz}
@@ -651,7 +784,11 @@ func (w *MediaWidget) buttonRects(cw, ch, s float32, compact bool) (prevR, playR
 }
 
 func (w *MediaWidget) hitTestBtn(mx, my, cw, ch, s float32, compact bool) string {
-	prevR, playR, nextR := w.buttonRects(cw, ch, s, compact)
+	return w.hitTestBtnOriented(mx, my, cw, ch, s, compact, false)
+}
+
+func (w *MediaWidget) hitTestBtnOriented(mx, my, cw, ch, s float32, compact, vertical bool) string {
+	prevR, playR, nextR := w.buttonRectsOriented(cw, ch, s, compact, vertical)
 	if !compact && prevR.W > 0 && (hitArea{R: prevR}).contains(mx, my) {
 		return "prev"
 	}
@@ -667,6 +804,10 @@ func (w *MediaWidget) hitTestBtn(mx, my, cw, ch, s float32, compact bool) string
 // renderToCanvasEx renders Concept A ("Borderless Now Playing") directly onto a transparent
 // layered canvas over the Windows 11 taskbar in Default, Hover, and Ultra-Compact states.
 func (w *MediaWidget) renderToCanvasEx(c *canvas, sn media.Snapshot, lightTaskbar bool, compact bool, s float32, hovered bool, hoverBtn string) {
+	w.renderToCanvasOriented(c, sn, lightTaskbar, compact, s, hovered, hoverBtn, false)
+}
+
+func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, lightTaskbar bool, compact bool, s float32, hovered bool, hoverBtn string, vertical bool) {
 	if s <= 0 {
 		s = 1.0
 	}
@@ -705,6 +846,90 @@ func (w *MediaWidget) renderToCanvasEx(c *canvas, sn media.Snapshot, lightTaskba
 		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, bdrHover)
 	}
 
+	var progress float32
+	if hasActive {
+		progress = sn.Active.Progress(time.Now())
+	}
+
+	if vertical {
+		w.marqueeOverflow = false
+		prevR, playR, nextR := w.buttonRectsOriented(cw, ch, s, compact, true)
+		covSz := 30 * s
+		if compact {
+			covSz = 28 * s
+		}
+		if covSz > cw-10*s {
+			covSz = cw - 10*s
+		}
+		covX := (cw - covSz) / 2
+		covY := 7 * s
+		if hasActive && sn.Active.Thumb != nil {
+			c.DrawRoundedNRGBA(sn.Active.Thumb, covX, covY, covSz, covSz, 6*s)
+		} else {
+			c.DrawFallbackAlbumArt(covX, covY, covSz, 6*s, accent)
+		}
+		if hasActive && playing {
+			// Subtle live equalizer badge tucked cleanly in bottom-right corner of album art
+			eqSz := 9 * s
+			eqBgX := covX + covSz - eqSz - 2*s
+			eqBgY := covY + covSz - eqSz - 2*s
+			c.FillRoundedRect(eqBgX-1.5*s, eqBgY-1.5*s, eqSz+3*s, eqSz+3*s, 3*s, rgbaCol(12, 14, 18, 195))
+			c.DrawMediaEqualizer(eqBgX, eqBgY, eqSz, w.animTick, playing, accent)
+		}
+
+		ctrlAlpha := uint8(195)
+		if hovered {
+			ctrlAlpha = 255
+		}
+		ctrlCol := rgbaCol(fg.R, fg.G, fg.B, ctrlAlpha)
+		playIc := 12 * s
+
+		if hoverBtn == "play" {
+			c.FillCircle(playR.X+playR.W/2, playR.Y+playR.H/2, playR.W/2, rgbaCol(accent.R, accent.G, accent.B, 56))
+		} else if hovered {
+			c.FillCircle(playR.X+playR.W/2, playR.Y+playR.H/2, playR.W/2, rgbaCol(accent.R, accent.G, accent.B, 34))
+		}
+		if playing {
+			c.DrawMediaPauseIcon(playR.X+(playR.W-playIc)/2, playR.Y+(playR.H-playIc)/2, playIc, fg)
+		} else {
+			c.DrawMediaPlayIcon(playR.X+(playR.W-playIc)/2, playR.Y+(playR.H-playIc)/2, playIc, fg)
+		}
+
+		if !compact {
+			navIc := 10.5 * s
+			if hoverBtn == "prev" {
+				c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, pal.hoverBg)
+			}
+			c.DrawMediaPrevIcon(prevR.X+(prevR.W-navIc)/2, prevR.Y+(prevR.H-navIc)/2, navIc, ctrlCol)
+
+			if hoverBtn == "next" {
+				c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, pal.hoverBg)
+			}
+			c.DrawMediaNextIcon(nextR.X+(nextR.W-navIc)/2, nextR.Y+(nextR.H-navIc)/2, navIc, ctrlCol)
+		}
+
+		// Bottom 2px progress hairline
+		barPad := 6 * s
+		barW := cw - barPad*2
+		barH := 2 * s
+		barY := ch - barH - 2.5*s
+		trackCol := rgbaCol(255, 255, 255, 34)
+		if lightTaskbar {
+			trackCol = rgbaCol(24, 24, 27, 30)
+		}
+		if barW > 8*s {
+			c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
+			if hasActive && progress > 0.005 {
+				fillAlpha := uint8(205)
+				if hovered {
+					fillAlpha = 255
+				}
+				c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
+			}
+		}
+		return
+	}
+
 	curX := 6 * s
 	if hovered && !compact {
 		c.DrawDragGrip(curX-1*s, (ch-3*s-12*s)/2, 10*s, rgbaCol(muted.R, muted.G, muted.B, 180))
@@ -715,7 +940,6 @@ func (w *MediaWidget) renderToCanvasEx(c *canvas, sn media.Snapshot, lightTaskba
 
 	title := tr.MediaNoMedia
 	sub := tr.MediaTitle
-	var progress float32
 	if hasActive {
 		title = strings.TrimSpace(sn.Active.Title)
 		if title == "" {
@@ -728,7 +952,6 @@ func (w *MediaWidget) renderToCanvasEx(c *canvas, sn media.Snapshot, lightTaskba
 		} else {
 			sub = sn.Active.AppName
 		}
-		progress = sn.Active.Progress(time.Now())
 	}
 
 	if title != w.marqueeTitle {
@@ -932,7 +1155,8 @@ func (w *MediaWidget) showContextMenu() {
 	switch cmd {
 	case cmdMediaOpenPanel:
 		if w.onToggleFlyout != nil {
-			w.onToggleFlyout(w.curX+w.curW/2, w.curY, w.monitorH)
+			ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
+			w.onToggleFlyout(ax, ay, w.monitorH)
 		}
 	case cmdMediaCompact:
 		w.ToggleCompact()
@@ -952,8 +1176,8 @@ func (w *MediaWidget) showContextMenu() {
 	}
 }
 
-func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32, monH uintptr, s float32) {
-	btn := w.hitTestBtn(mx, my, float32(cw), float32(ch), s, w.isCompact())
+func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32, edge taskbarEdge, monH uintptr, s float32) {
+	btn := w.hitTestBtnOriented(mx, my, float32(cw), float32(ch), s, w.isCompact(), edge.isVertical())
 	switch btn {
 	case "prev":
 		if w.mediaMgr != nil {
@@ -969,12 +1193,13 @@ func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32
 		}
 	default:
 		if w.onToggleFlyout != nil {
-			w.onToggleFlyout(winX+cw/2, winY, monH)
+			ax, ay := widgetAnchorPoint(winX, winY, cw, ch, edge)
+			w.onToggleFlyout(ax, ay, monH)
 		}
 	}
 }
 
-func (w *MediaWidget) updateHoverTooltip(hoverBtn string, winX, winY, winW int32, monH uintptr, s float32) {
+func (w *MediaWidget) updateHoverTooltip(hoverBtn string, winX, winY, winW, winH int32, edge taskbarEdge, monH uintptr, s float32) {
 	if w.tooltip == nil || w.dragging || (activeMediaFlyout != nil && activeMediaFlyout.IsVisible()) {
 		w.HideTooltip()
 		return
@@ -983,8 +1208,9 @@ func (w *MediaWidget) updateHoverTooltip(hoverBtn string, winX, winY, winW int32
 		w.HideTooltip()
 		return
 	}
-	w.hoverAnchorX = winX + winW/2
-	w.hoverAnchorY = winY
+	ax, ay := widgetAnchorPoint(winX, winY, winW, winH, edge)
+	w.hoverAnchorX = ax
+	w.hoverAnchorY = ay
 	w.hoverMonH = monH
 	w.hoverScale = s
 	if w.tooltip.IsVisible() {
@@ -1059,22 +1285,39 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			if peer.dragging {
 				var pt point
 				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-				dx := pt.X - peer.dragStartPt.X
-				if dx > 5 || dx < -5 {
-					peer.dragMoved = true
-				}
-				if peer.dragMoved {
-					newX := peer.dragStartWin + dx
-					if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
-						bounds := probeTaskbarSafeBounds(tb, peer.curW, peer.scale)
-						sib := siblingSpanForTaskbar(true, tb.Hwnd)
-						newX = snapTaskbarDragX(newX, peer.curW, bounds, sib, peer.scale)
+				if peer.edge.isVertical() {
+					dy := pt.Y - peer.dragStartPt.Y
+					if dy > 5 || dy < -5 {
+						peer.dragMoved = true
 					}
-					peer.curX = newX
-					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(peer.curY), 0, 0, swpNoSize|swpNoActivate)
+					if peer.dragMoved {
+						newY := peer.dragStartWin + dy
+						if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
+							bounds := probeTaskbarSafeBounds(tb, peer.curH, peer.scale)
+							sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, true)
+							newY = snapTaskbarDragX(newY, peer.curH, bounds, sib, peer.scale)
+						}
+						peer.curY = newY
+						procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(peer.curX), uintptr(newY), 0, 0, swpNoSize|swpNoActivate)
+					}
+				} else {
+					dx := pt.X - peer.dragStartPt.X
+					if dx > 5 || dx < -5 {
+						peer.dragMoved = true
+					}
+					if peer.dragMoved {
+						newX := peer.dragStartWin + dx
+						if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
+							bounds := probeTaskbarSafeBounds(tb, peer.curW, peer.scale)
+							sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, false)
+							newX = snapTaskbarDragX(newX, peer.curW, bounds, sib, peer.scale)
+						}
+						peer.curX = newX
+						procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(peer.curY), 0, 0, swpNoSize|swpNoActivate)
+					}
 				}
 			} else {
-				btn := w.hitTestBtn(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact())
+				btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact(), peer.edge.isVertical())
 				needRedraw := !peer.hovered || peer.hoverBtn != btn
 				peer.hovered = true
 				peer.hoverBtn = btn
@@ -1100,7 +1343,11 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				peer.dragging = true
 				peer.dragMoved = false
 				peer.dragStartPt = pt
-				peer.dragStartWin = peer.curX
+				if peer.edge.isVertical() {
+					peer.dragStartWin = peer.curY
+				} else {
+					peer.dragStartWin = peer.curX
+				}
 				procSetCapture.Call(hwnd)
 			}
 			return 0
@@ -1111,14 +1358,18 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				peer.dragging = false
 				if peer.dragMoved {
 					if w.cfg != nil {
-						_ = w.cfg.SetMediaWidgetXFor(peer.targetIndex, peer.isPrimary, int(peer.curX))
+						pos := int(peer.curX)
+						if peer.edge.isVertical() {
+							pos = int(peer.curY)
+						}
+						_ = w.cfg.SetMediaWidgetXFor(peer.targetIndex, peer.isPrimary, pos)
 					}
 					return 0
 				}
 			}
 			mx := float32(int16(lParam & 0xFFFF))
 			my := float32(int16((lParam >> 16) & 0xFFFF))
-			w.handleClick(mx, my, peer.curW, peer.curH, peer.curX, peer.curY, peer.monitorH, peer.scale)
+			w.handleClick(mx, my, peer.curW, peer.curH, peer.curX, peer.curY, peer.edge, peer.monitorH, peer.scale)
 			return 0
 		case wmMButtonUp:
 			w.ToggleCompact()
@@ -1185,22 +1436,39 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		if w.dragging {
 			var pt point
 			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-			dx := pt.X - w.dragStartPt.X
-			if dx > 5 || dx < -5 {
-				w.dragMoved = true
-			}
-			if w.dragMoved {
-				newX := w.dragStartWin + dx
-				if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
-					bounds := probeTaskbarSafeBounds(tb, w.curW, w.scale)
-					sib := siblingSpanForTaskbar(true, tb.Hwnd)
-					newX = snapTaskbarDragX(newX, w.curW, bounds, sib, w.scale)
+			if w.edge.isVertical() {
+				dy := pt.Y - w.dragStartPt.Y
+				if dy > 5 || dy < -5 {
+					w.dragMoved = true
 				}
-				w.curX = newX
-				procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
+				if w.dragMoved {
+					newY := w.dragStartWin + dy
+					if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
+						bounds := probeTaskbarSafeBounds(tb, w.curH, w.scale)
+						sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, true)
+						newY = snapTaskbarDragX(newY, w.curH, bounds, sib, w.scale)
+					}
+					w.curY = newY
+					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(w.curX), uintptr(newY), 0, 0, swpNoSize|swpNoActivate)
+				}
+			} else {
+				dx := pt.X - w.dragStartPt.X
+				if dx > 5 || dx < -5 {
+					w.dragMoved = true
+				}
+				if w.dragMoved {
+					newX := w.dragStartWin + dx
+					if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
+						bounds := probeTaskbarSafeBounds(tb, w.curW, w.scale)
+						sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, false)
+						newX = snapTaskbarDragX(newX, w.curW, bounds, sib, w.scale)
+					}
+					w.curX = newX
+					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
+				}
 			}
 		} else {
-			btn := w.hitTestBtn(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact())
+			btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact(), w.edge.isVertical())
 			needRedraw := !w.hovered || w.hoverBtn != btn
 			w.hovered = true
 			w.hoverBtn = btn
@@ -1210,7 +1478,7 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				playing := sn.Active != nil && sn.Active.Status == media.StatusPlaying
 				w.syncAnimTimer(playing)
 			}
-			w.updateHoverTooltip(btn, w.curX, w.curY, w.curW, w.monitorH, w.scale)
+			w.updateHoverTooltip(btn, w.curX, w.curY, w.curW, w.curH, w.edge, w.monitorH, w.scale)
 		}
 		return 0
 	case wmMouseLeave:
@@ -1233,7 +1501,11 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			w.dragging = true
 			w.dragMoved = false
 			w.dragStartPt = pt
-			w.dragStartWin = w.curX
+			if w.edge.isVertical() {
+				w.dragStartWin = w.curY
+			} else {
+				w.dragStartWin = w.curX
+			}
 			procSetCapture.Call(hwnd)
 		}
 		return 0
@@ -1244,14 +1516,18 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			w.dragging = false
 			if w.dragMoved {
 				if w.cfg != nil {
-					_ = w.cfg.SetMediaWidgetXFor(w.targetIndex, w.isPrimary, int(w.curX))
+					pos := int(w.curX)
+					if w.edge.isVertical() {
+						pos = int(w.curY)
+					}
+					_ = w.cfg.SetMediaWidgetXFor(w.targetIndex, w.isPrimary, pos)
 				}
 				return 0
 			}
 		}
 		mx := float32(int16(lParam & 0xFFFF))
 		my := float32(int16((lParam >> 16) & 0xFFFF))
-		w.handleClick(mx, my, w.curW, w.curH, w.curX, w.curY, w.monitorH, w.scale)
+		w.handleClick(mx, my, w.curW, w.curH, w.curX, w.curY, w.edge, w.monitorH, w.scale)
 		return 0
 	case wmMButtonUp:
 		w.HideTooltip()

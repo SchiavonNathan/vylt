@@ -47,9 +47,13 @@ type Strings struct {
 	EmptyHiddenFmt   string // fmt %d
 	EmptyViewHidden  string
 	EmptyRefreshBtn  string
-	EmptyDiagBtn     string
-	DiagSavedNotice  string
-	DiagFailedNotice string
+	EmptyDiagBtn      string
+	DiagSavedNotice   string
+	DiagFailedNotice  string
+	ReportDeviceTitle string
+	ReportDeviceLink  string
+	ReportDeviceBtn   string
+	ReportDeviceOpen  string
 
 	// First-run quick tips
 	OnboardTitle      string
@@ -318,9 +322,13 @@ var ptStrings = Strings{
 	EmptyHiddenFmt:   "%d dispositivo(s) oculto(s)",
 	EmptyViewHidden:  "Ver ocultos",
 	EmptyRefreshBtn:  "Atualizar",
-	EmptyDiagBtn:     "Diagnóstico",
-	DiagSavedNotice:  "Diagnóstico salvo e aberto",
-	DiagFailedNotice: "Falha ao salvar diagnóstico",
+	EmptyDiagBtn:      "Diagnóstico",
+	DiagSavedNotice:   "Diagnóstico salvo e aberto",
+	DiagFailedNotice:  "Falha ao salvar diagnóstico",
+	ReportDeviceTitle: "Não encontrou seu dispositivo?",
+	ReportDeviceLink:  "Não encontrou seu dispositivo? Abrir issue no GitHub ↗",
+	ReportDeviceBtn:   "GitHub ↗",
+	ReportDeviceOpen:  "Issue aberta no GitHub (diagnóstico salvo)",
 
 	OnboardTitle:      "Dicas rápidas",
 	OnboardDismiss:    "Entendi",
@@ -578,9 +586,13 @@ var enStrings = Strings{
 	EmptyHiddenFmt:   "%d hidden device(s)",
 	EmptyViewHidden:  "View hidden",
 	EmptyRefreshBtn:  "Refresh",
-	EmptyDiagBtn:     "Diagnostics",
-	DiagSavedNotice:  "Diagnostics saved and opened",
-	DiagFailedNotice: "Failed to save diagnostics",
+	EmptyDiagBtn:      "Diagnostics",
+	DiagSavedNotice:   "Diagnostics saved and opened",
+	DiagFailedNotice:  "Failed to save diagnostics",
+	ReportDeviceTitle: "Device not found?",
+	ReportDeviceLink:  "Device not found? Open GitHub issue ↗",
+	ReportDeviceBtn:   "GitHub ↗",
+	ReportDeviceOpen:  "GitHub issue opened (diagnostics saved)",
 
 	OnboardTitle:      "Quick tips",
 	OnboardDismiss:    "Got it",

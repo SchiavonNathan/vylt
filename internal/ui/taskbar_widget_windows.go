@@ -167,6 +167,7 @@ type widgetPeer struct {
 	taskbarHwnd  uintptr
 	targetIndex  int
 	isPrimary    bool
+	edge         taskbarEdge
 	dragging     bool
 	dragMoved    bool
 	dragStartPt  point
@@ -199,6 +200,7 @@ type TaskbarWidget struct {
 	taskbarHwnd       uintptr
 	targetIndex       int
 	isPrimary         bool
+	edge              taskbarEdge
 
 	// Additional layered windows for secondary monitors when TaskbarMonitor == "all"
 	peers []*widgetPeer
@@ -233,7 +235,7 @@ type TaskbarWidget struct {
 
 var activeWidget *TaskbarWidget
 
-// AnchorForMonitor returns the horizontal center and top Y of the taskbar widget on monH
+// AnchorForMonitor returns the edge-facing anchor point of the taskbar widget on monH
 // (or the primary widget when monH == 0 or not found), if enabled and visible.
 func (w *TaskbarWidget) AnchorForMonitor(monH uintptr) (int32, int32, uintptr, bool) {
 	if w == nil || !w.enabled || w.hiddenFS {
@@ -241,16 +243,19 @@ func (w *TaskbarWidget) AnchorForMonitor(monH uintptr) (int32, int32, uintptr, b
 	}
 	if monH != 0 {
 		if w.hwnd != 0 && w.monitorH == monH && w.curW > 0 {
-			return w.curX + w.curW/2, w.curY, w.monitorH, true
+			ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
+			return ax, ay, w.monitorH, true
 		}
 		for _, p := range w.peers {
 			if p.hwnd != 0 && p.monitorH == monH && p.curW > 0 {
-				return p.curX + p.curW/2, p.curY, p.monitorH, true
+				ax, ay := widgetAnchorPoint(p.curX, p.curY, p.curW, p.curH, p.edge)
+				return ax, ay, p.monitorH, true
 			}
 		}
 	}
 	if w.hwnd != 0 && w.curW > 0 {
-		return w.curX + w.curW/2, w.curY, w.monitorH, true
+		ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
+		return ax, ay, w.monitorH, true
 	}
 	return 0, 0, 0, false
 }
@@ -472,12 +477,16 @@ const (
 	taskbarIconGapLog  = float32(4)
 	taskbarBadgeGapLog = float32(3)
 	taskbarBadgeWLog   = float32(10)
-	taskbarItemGapLog  = float32(10)
+	taskbarItemGapLog  = float32(11)
+	taskbarPadXLog     = float32(8)
+	taskbarLogoSzLog   = float32(19)
+	taskbarSepPreLog   = float32(7)
+	taskbarSepPostLog  = float32(8)
 )
 
 // taskbarItemWidthLog returns the logical width (at 96 DPI) reserved for a single device slot
-// on the taskbar bar, sizing dynamically for 1/2/3-digit percentages and the optional charging
-// or full-charge badge so the status glyph never overlaps the "%" character (e.g. "100%⚡").
+// on the horizontal taskbar bar, sizing dynamically for 1/2/3-digit percentages and the optional
+// charging or full-charge badge so the status glyph never overlaps the "%" character (e.g. "100%⚡").
 func taskbarItemWidthLog(dev battery.DeviceBattery) float32 {
 	eff := dev.EffectiveLevel()
 	textW := float32(28) // 2-digit e.g. "85%"
@@ -493,8 +502,26 @@ func taskbarItemWidthLog(dev battery.DeviceBattery) float32 {
 	return w
 }
 
-// hitTestDeviceItem returns the hovered device and its slot center X in client pixels.
+// verticalRowHeightLog returns the logical height (at 96 DPI) for a single device row
+// when the battery widget is oriented vertically on a left or right taskbar.
+func verticalRowHeightLog(cw, s float32) float32 {
+	if s <= 0 {
+		s = 1.0
+	}
+	if cw/s < 54 {
+		return 30 // slim vertical taskbar: icon above pct%
+	}
+	return 22 // standard vertical taskbar: inline icon + pct%
+}
+
+// hitTestDeviceItem returns the hovered device and its slot center X in client pixels (horizontal mode).
 func (w *TaskbarWidget) hitTestDeviceItem(clickX float32, s float32) (battery.DeviceBattery, float32, bool) {
+	return w.hitTestDeviceItemAt(clickX, 0, s, false, 0)
+}
+
+// hitTestDeviceItemAt returns the hovered device and its slot center along the primary axis
+// (X in horizontal mode, Y in vertical mode) in client pixels.
+func (w *TaskbarWidget) hitTestDeviceItemAt(clickX, clickY, s float32, vertical bool, cw float32) (battery.DeviceBattery, float32, bool) {
 	if w.isCompact() || w.mgr == nil {
 		return battery.DeviceBattery{}, 0, false
 	}
@@ -506,9 +533,25 @@ func (w *TaskbarWidget) hitTestDeviceItem(clickX float32, s float32) (battery.De
 	if len(items) == 0 {
 		return battery.DeviceBattery{}, 0, false
 	}
-	padX := 6 * s
-	logoSz := 20 * s
-	curX := padX + logoSz + 10*s
+	if vertical {
+		topPad := 7 * s
+		logoSz := 18 * s
+		curY := topPad + logoSz + 10*s
+		if clickY < curY-3*s {
+			return battery.DeviceBattery{}, 0, false
+		}
+		rowH := verticalRowHeightLog(cw, s) * s
+		gap := 4 * s
+		for _, dev := range items {
+			if clickY >= curY-2*s && clickY <= curY+rowH+2*s {
+				return dev, curY + rowH/2, true
+			}
+			curY += rowH + gap
+		}
+		return battery.DeviceBattery{}, 0, false
+	}
+
+	curX := (taskbarPadXLog + taskbarLogoSzLog + taskbarSepPreLog + 1 + taskbarSepPostLog) * s
 	if clickX < curX-4*s {
 		return battery.DeviceBattery{}, 0, false
 	}
@@ -523,19 +566,34 @@ func (w *TaskbarWidget) hitTestDeviceItem(clickX float32, s float32) (battery.De
 	return battery.DeviceBattery{}, 0, false
 }
 
-func (w *TaskbarWidget) updateHoverTooltip(clientX float32, winX, winY int32, monH uintptr, s float32) {
+func (w *TaskbarWidget) updateHoverTooltip(clientX, clientY float32, winX, winY, winW, winH int32, edge taskbarEdge, monH uintptr, s float32) {
 	if w.tooltip == nil || w.dragging || (activeFlyout != nil && activeFlyout.IsVisible()) {
 		w.HideTooltip()
 		return
 	}
-	dev, centerRelX, ok := w.hitTestDeviceItem(clientX, s)
+	dev, centerRel, ok := w.hitTestDeviceItemAt(clientX, clientY, s, edge.isVertical(), float32(winW))
 	if !ok {
 		w.HideTooltip()
 		return
 	}
-	anchorX := winX + int32(centerRelX)
-	anchorY := winY
+	var anchorX, anchorY int32
+	switch edge {
+	case taskbarEdgeTop:
+		anchorX = winX + int32(centerRel)
+		anchorY = winY + winH
+	case taskbarEdgeLeft:
+		anchorX = winX + winW
+		anchorY = winY + int32(centerRel)
+	case taskbarEdgeRight:
+		anchorX = winX
+		anchorY = winY + int32(centerRel)
+	default: // taskbarEdgeBottom
+		anchorX = winX + int32(centerRel)
+		anchorY = winY
+	}
 	if dev.ID == w.hoverDevID {
+		w.hoverAnchorX = anchorX
+		w.hoverAnchorY = anchorY
 		return
 	}
 	w.hoverDevID = dev.ID
@@ -687,10 +745,18 @@ func (w *TaskbarWidget) taskbarDevicesToShow(devices []battery.DeviceBattery) []
 	return items
 }
 
-// hitTestDeviceAt maps a client-space X click inside the taskbar widget to the clicked device ID,
+// hitTestDeviceAt maps a client-space click inside the taskbar widget to the clicked device ID,
 // or "" if the click landed on the Vylt logo or in ultra-compact mode (which opens the Home view).
 func (w *TaskbarWidget) hitTestDeviceAt(clickX float32, s float32) string {
 	dev, _, ok := w.hitTestDeviceItem(clickX, s)
+	if !ok {
+		return ""
+	}
+	return dev.ID
+}
+
+func (w *TaskbarWidget) hitTestDeviceAtEx(clickX, clickY, s float32, vertical bool, cw float32) string {
+	dev, _, ok := w.hitTestDeviceItemAt(clickX, clickY, s, vertical, cw)
 	if !ok {
 		return ""
 	}
@@ -738,17 +804,17 @@ func (w *TaskbarWidget) computeSizeForScale(devices []battery.DeviceBattery, com
 	}
 	items := w.taskbarDevicesToShow(devices)
 
-	height := int32(30 * s)
-	padX := float32(6)
-	logoW := float32(20)
+	height := int32(34 * s)
+	padX := taskbarPadXLog
+	logoW := taskbarLogoSzLog
 
 	var widthLog float32
 	if compact {
-		widthLog = padX + logoW + 6 + 38 + padX
+		widthLog = padX + logoW + 7 + 38 + padX
 	} else if len(items) == 0 {
-		widthLog = padX + logoW + 6 + 18 + padX
+		widthLog = padX + logoW + 7 + 18 + padX
 	} else {
-		widthLog = padX + logoW + 10
+		widthLog = padX + logoW + taskbarSepPreLog + 1 + taskbarSepPostLog
 		for i, dev := range items {
 			if i > 0 {
 				widthLog += taskbarItemGapLog
@@ -758,6 +824,58 @@ func (w *TaskbarWidget) computeSizeForScale(devices []battery.DeviceBattery, com
 		widthLog += padX
 	}
 	return int32(widthLog * s), height
+}
+
+// computeSizeForTarget computes the battery bar dimensions tailored to a specific taskbarTarget
+// (horizontal row on top/bottom taskbars, stacked vertical column on left/right taskbars).
+func (w *TaskbarWidget) computeSizeForTarget(devices []battery.DeviceBattery, compact bool, target taskbarTarget, s float32) (int32, int32) {
+	if s <= 0 {
+		s = 1.0
+	}
+	if !target.isVertical() {
+		bw, bh := w.computeSizeForScale(devices, compact, s)
+		trayH := target.TrayRc.Bottom - target.TrayRc.Top
+		if trayH > 0 {
+			maxH := trayH - int32(4*s)
+			minH := int32(26 * s)
+			if maxH < minH {
+				maxH = trayH
+			}
+			if bh > maxH && maxH > 0 {
+				bh = maxH
+			}
+		}
+		return bw, bh
+	}
+
+	trayW := target.TrayRc.Right - target.TrayRc.Left
+	bw := trayW - int32(6*s)
+	minW := int32(42 * s)
+	maxW := int32(72 * s)
+	if bw < minW {
+		bw = minW
+	}
+	if bw > maxW {
+		bw = maxW
+	}
+	if trayW > 0 && bw > trayW-2 {
+		bw = trayW - 2
+	}
+
+	items := w.taskbarDevicesToShow(devices)
+	topPad := float32(7)
+	logoSz := float32(18)
+	botPad := float32(7)
+	var hLog float32
+	if compact {
+		hLog = topPad + logoSz + 8 + 18 + botPad
+	} else if len(items) == 0 {
+		hLog = topPad + logoSz + 8 + 16 + botPad
+	} else {
+		rowH := verticalRowHeightLog(float32(bw), s)
+		hLog = topPad + logoSz + 10 + float32(len(items))*rowH + float32(len(items)-1)*4 + botPad
+	}
+	return bw, int32(hLog * s)
 }
 
 func (w *TaskbarWidget) computeSizeMode(devices []battery.DeviceBattery, compact bool) (int32, int32) {
@@ -774,13 +892,62 @@ func dpiScaleForHwnd(hwnd uintptr) float32 {
 	return 1.0
 }
 
-func computeWidgetXY(target taskbarTarget, width, height int32, scale float32, savedX int, allowSaved bool) (int32, int32) {
+func computeWidgetXY(target taskbarTarget, width, height int32, scale float32, savedPos int, allowSaved bool) (int32, int32) {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if target.isVertical() {
+		trayW := target.TrayRc.Right - target.TrayRc.Left
+		x := target.TrayRc.Left + (trayW-width)/2
+
+		var y int32
+		if allowSaved && savedPos >= 0 {
+			y = int32(savedPos)
+		} else if target.IsPrimary {
+			notifyCls, _ := syscall.UTF16PtrFromString("TrayNotifyWnd")
+			notifyHwnd, _, _ := procFindWindowExW.Call(target.Hwnd, 0, uintptr(unsafe.Pointer(notifyCls)), 0)
+			margin := int32(8 * scale)
+			if notifyHwnd != 0 {
+				var notifyRc rect
+				procGetWindowRect.Call(notifyHwnd, uintptr(unsafe.Pointer(&notifyRc)))
+				if notifyRc.Top > target.TrayRc.Top && notifyRc.Top < target.TrayRc.Bottom {
+					y = notifyRc.Top - height - margin
+				} else {
+					y = target.TrayRc.Bottom - height - int32(140*scale)
+				}
+			} else {
+				y = target.TrayRc.Bottom - height - int32(140*scale)
+			}
+		} else {
+			y = target.TrayRc.Bottom - height - int32(96*scale)
+		}
+
+		minY := target.TrayRc.Top + int32(6*scale)
+		maxY := target.TrayRc.Bottom - height - int32(6*scale)
+		if target.MonRc.Top+int32(6*scale) > minY {
+			minY = target.MonRc.Top + int32(6*scale)
+		}
+		if target.MonRc.Bottom-height-int32(6*scale) < maxY {
+			maxY = target.MonRc.Bottom - height - int32(6*scale)
+		}
+		if maxY < minY {
+			maxY = minY
+		}
+		if y < minY {
+			y = minY
+		}
+		if y > maxY {
+			y = maxY
+		}
+		return x, y
+	}
+
 	trayH := target.TrayRc.Bottom - target.TrayRc.Top
 	y := target.TrayRc.Top + (trayH-height)/2
 
 	var x int32
-	if allowSaved && savedX >= 0 {
-		x = int32(savedX)
+	if allowSaved && savedPos >= 0 {
+		x = int32(savedPos)
 	} else if target.IsPrimary {
 		notifyCls, _ := syscall.UTF16PtrFromString("TrayNotifyWnd")
 		notifyHwnd, _, _ := procFindWindowExW.Call(target.Hwnd, 0, uintptr(unsafe.Pointer(notifyCls)), 0)
@@ -788,7 +955,11 @@ func computeWidgetXY(target taskbarTarget, width, height int32, scale float32, s
 		if notifyHwnd != 0 {
 			var notifyRc rect
 			procGetWindowRect.Call(notifyHwnd, uintptr(unsafe.Pointer(&notifyRc)))
-			x = notifyRc.Left - width - margin
+			if notifyRc.Left > target.TrayRc.Left && notifyRc.Left < target.TrayRc.Right {
+				x = notifyRc.Left - width - margin
+			} else {
+				x = target.TrayRc.Right - width - int32(180*scale)
+			}
 		} else {
 			x = target.TrayRc.Right - width - int32(180*scale)
 		}
@@ -804,6 +975,9 @@ func computeWidgetXY(target taskbarTarget, width, height int32, scale float32, s
 	}
 	if target.MonRc.Right-width-6 < maxX {
 		maxX = target.MonRc.Right - width - 6
+	}
+	if maxX < minX {
+		maxX = minX
 	}
 	if x < minX {
 		x = minX
@@ -902,6 +1076,7 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 
 	// Slot 0 uses the primary widget window (w.hwnd)
 	t0 := targets[0]
+	t0Edge := t0.edge()
 	w.targetIndex = t0.Index
 	w.isPrimary = t0.IsPrimary
 	if isTaskbarAutoHidden(t0.Hwnd, t0.TrayRc, t0.MonRc) {
@@ -909,18 +1084,25 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 			procShowWindow.Call(w.hwnd, swHide)
 		}
 		w.taskbarHwnd = t0.Hwnd
+		w.edge = t0Edge
 	} else {
 		newScale := dpiScaleForHwnd(t0.Hwnd)
-		width, height := w.computeSizeForScale(devices, w.isCompact(), newScale)
+		width, height := w.computeSizeForTarget(devices, w.isCompact(), t0, newScale)
 		t0SavedX, t0HasSaved := savedX, savedX >= 0
 		if w.cfg != nil {
 			t0SavedX, t0HasSaved = w.cfg.TaskbarWidgetXFor(t0.Index, t0.IsPrimary)
 		}
 		x, y := computeWidgetXY(t0, width, height, newScale, t0SavedX, t0HasSaved)
-		bounds := probeTaskbarSafeBounds(t0, width, newScale)
-		sib := siblingSpanForTaskbar(false, t0.Hwnd)
-		x = resolveNonOverlappingX(x, width, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
-		geomChanged := x != w.curX || y != w.curY || width != w.curW || height != w.curH || newScale != w.scale
+		if t0Edge.isVertical() {
+			bounds := probeTaskbarSafeBounds(t0, height, newScale)
+			sib := siblingAxisSpanForTaskbar(false, t0.Hwnd, true)
+			y = resolveNonOverlappingX(y, height, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
+		} else {
+			bounds := probeTaskbarSafeBounds(t0, width, newScale)
+			sib := siblingAxisSpanForTaskbar(false, t0.Hwnd, false)
+			x = resolveNonOverlappingX(x, width, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
+		}
+		geomChanged := x != w.curX || y != w.curY || width != w.curW || height != w.curH || newScale != w.scale || t0Edge != w.edge
 		wasVisible := isWinVisible(w.hwnd)
 
 		w.scale = newScale
@@ -930,6 +1112,7 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 		w.curH = height
 		w.monitorH = t0.MonitorH
 		w.taskbarHwnd = t0.Hwnd
+		w.edge = t0Edge
 
 		ownerChanged := ensureTaskbarOwner(w.hwnd, t0.Hwnd)
 		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
@@ -941,6 +1124,7 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 	// Additional targets (when TaskbarMonitor == "all") use synchronized peer layered windows
 	for i := 1; i < len(targets); i++ {
 		ti := targets[i]
+		tiEdge := ti.edge()
 		p := w.ensurePeer(i - 1)
 		if p.hwnd == 0 {
 			continue
@@ -952,19 +1136,26 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 				procShowWindow.Call(p.hwnd, swHide)
 			}
 			p.taskbarHwnd = ti.Hwnd
+			p.edge = tiEdge
 			continue
 		}
 		newScale := dpiScaleForHwnd(ti.Hwnd)
-		pw, ph := w.computeSizeForScale(devices, w.isCompact(), newScale)
+		pw, ph := w.computeSizeForTarget(devices, w.isCompact(), ti, newScale)
 		pSavedX, pHasSaved := -1, false
 		if w.cfg != nil {
 			pSavedX, pHasSaved = w.cfg.TaskbarWidgetXFor(ti.Index, ti.IsPrimary)
 		}
 		px, py := computeWidgetXY(ti, pw, ph, newScale, pSavedX, pHasSaved)
-		pBounds := probeTaskbarSafeBounds(ti, pw, newScale)
-		pSib := siblingSpanForTaskbar(false, ti.Hwnd)
-		px = resolveNonOverlappingX(px, pw, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
-		geomChanged := px != p.curX || py != p.curY || pw != p.curW || ph != p.curH || newScale != p.scale
+		if tiEdge.isVertical() {
+			pBounds := probeTaskbarSafeBounds(ti, ph, newScale)
+			pSib := siblingAxisSpanForTaskbar(false, ti.Hwnd, true)
+			py = resolveNonOverlappingX(py, ph, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
+		} else {
+			pBounds := probeTaskbarSafeBounds(ti, pw, newScale)
+			pSib := siblingAxisSpanForTaskbar(false, ti.Hwnd, false)
+			px = resolveNonOverlappingX(px, pw, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
+		}
+		geomChanged := px != p.curX || py != p.curY || pw != p.curW || ph != p.curH || newScale != p.scale || tiEdge != p.edge
 		wasVisible := isWinVisible(p.hwnd)
 
 		p.scale = newScale
@@ -974,6 +1165,7 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 		p.curH = ph
 		p.monitorH = ti.MonitorH
 		p.taskbarHwnd = ti.Hwnd
+		p.edge = tiEdge
 
 		ownerChanged := ensureTaskbarOwner(p.hwnd, ti.Hwnd)
 		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
@@ -1010,7 +1202,7 @@ func (w *TaskbarWidget) updatePeerSurface(p *widgetPeer, devices []battery.Devic
 	}
 	defer c.Close()
 
-	w.renderToCanvasEx(c, devices, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), p.scale, p.hovered)
+	w.renderToCanvasOriented(c, devices, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), p.scale, p.hovered, p.edge.isVertical())
 	c.PremultiplyAlpha()
 
 	ptDst := point{X: p.curX, Y: p.curY}
@@ -1057,7 +1249,7 @@ func (w *TaskbarWidget) updateLayeredSurface() {
 	defer c.Close()
 
 	devices, _ := w.mgr.Snapshot()
-	w.renderToCanvasEx(c, devices, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), w.scale, w.hovered)
+	w.renderToCanvasOriented(c, devices, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), w.scale, w.hovered, w.edge.isVertical())
 	c.PremultiplyAlpha()
 
 	ptDst := point{X: w.curX, Y: w.curY}
@@ -1100,6 +1292,10 @@ func (w *TaskbarWidget) resolvedPalette(lightTaskbar bool) uiPalette {
 }
 
 func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool, s float32, hovered bool) {
+	w.renderToCanvasOriented(c, devices, lightTaskbar, compact, s, hovered, false)
+}
+
+func (w *TaskbarWidget) renderToCanvasOriented(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool, s float32, hovered bool, vertical bool) {
 	if s <= 0 {
 		s = 1.0
 	}
@@ -1121,14 +1317,123 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 	c.Clear(rgbaCol(0, 0, 0, 0))
 	c.FillRect(0, 0, cw, ch, hitAlpha)
 
-	padX := 6 * s
-	logoSz := 20 * s
+	// Subtle hover glass pill matching MediaWidget for cohesive taskbar interactivity
+	if hovered {
+		bgHover := rgbaCol(255, 255, 255, 20)
+		bdrHover := rgbaCol(255, 255, 255, 34)
+		if lightTaskbar {
+			bgHover = rgbaCol(255, 255, 255, 165)
+			bdrHover = rgbaCol(148, 163, 184, 130)
+		}
+		c.FillRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, bgHover)
+		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, bdrHover)
+	}
+
 	logoCol := rgb(255, 255, 255)
 	if lightTaskbar {
 		logoCol = rgb(24, 24, 24)
 	}
+	sepCol := rgbaCol(255, 255, 255, 34)
+	if lightTaskbar {
+		sepCol = rgbaCol(15, 23, 42, 34)
+	}
 	tbFont := "Segoe UI"
 	items := w.taskbarDevicesToShow(devices)
+
+	if vertical {
+		topPad := 7 * s
+		logoSz := 18 * s
+		c.DrawVyltLogo((cw-logoSz)/2, topPad, logoSz, logoCol, logoCol)
+
+		// Subtle horizontal hairline divider beneath the logo
+		sepW := min32(cw-14*s, 26*s)
+		if sepW > 8*s {
+			c.FillRoundedRect((cw-sepW)/2, topPad+logoSz+4*s, sepW, 1*s, 0.5*s, sepCol)
+		}
+
+		curY := topPad + logoSz + 10*s
+		if compact {
+			lowest, charging := battery.LowestEffectiveLevel(items)
+			txtCol := fg
+			if lowest < 0 {
+				txtCol = muted
+			} else if charging {
+				txtCol = accent
+			} else if lowest <= 15 {
+				txtCol = pal.critical
+			}
+			pctTxt := "—"
+			if lowest >= 0 {
+				pctTxt = fmt.Sprintf("%d%%", lowest)
+			}
+			c.DrawTextAlpha(tbFont, pctTxt, 2*s, curY-1*s, cw-4*s, 18*s, 11.2*s, fwSemibold, txtCol, dtCenter)
+			return
+		}
+
+		if len(items) == 0 {
+			c.DrawTextAlpha(tbFont, "—", 2*s, curY-1*s, cw-4*s, 16*s, 11.5*s, fwSemibold, muted, dtCenter)
+			return
+		}
+
+		rowH := verticalRowHeightLog(cw, s) * s
+		gap := 4 * s
+		slim := cw/s < 54
+
+		for _, dev := range items {
+			effLvl := dev.EffectiveLevel()
+			iconCol := fg
+			if dev.State == battery.StateCharging {
+				iconCol = accent
+			} else if dev.State == battery.StateFull {
+				iconCol = fullGreen
+			} else if effLvl <= 15 && dev.State == battery.StateDischarging {
+				iconCol = pal.critical
+			} else if effLvl <= 35 && dev.State == battery.StateDischarging {
+				iconCol = pal.caution
+			} else if dev.Level < 0 {
+				iconCol = muted
+			}
+
+			pctTxt := fmt.Sprintf("%d%%", effLvl)
+			txtCol := fg
+			if dev.State == battery.StateCharging {
+				txtCol = accent
+			} else if dev.State == battery.StateFull {
+				txtCol = fullGreen
+			} else if effLvl <= 15 && dev.State == battery.StateDischarging {
+				txtCol = pal.critical
+			} else if dev.Level < 0 {
+				txtCol = muted
+			}
+
+			if slim {
+				// Slim vertical taskbar (< 54px): centered icon stacked above centered %
+				icBox := 13 * s
+				c.DrawFluentDeviceIcon(dev.Type, (cw-icBox)/2, curY+1*s, icBox, 12*s, iconCol)
+				c.DrawTextAlpha(tbFont, pctTxt, 1*s, curY+14.5*s, cw-2*s, 14*s, 9.8*s, fwSemibold, txtCol, dtCenter)
+			} else {
+				// Standard vertical taskbar (>= 54px): inline icon + percentage centered in row
+				icBox := 13 * s
+				fontSz := 10.6 * s
+				if effLvl >= 100 {
+					fontSz = 9.8 * s
+				}
+				txtW := c.MeasureUIText(pctTxt, fontSz, fwSemibold)
+				contentW := icBox + 3*s + txtW
+				startX := (cw - contentW) / 2
+				if startX < 3*s {
+					startX = 3 * s
+				}
+				c.DrawFluentDeviceIcon(dev.Type, startX, curY+(rowH-icBox)/2, icBox, 12*s, iconCol)
+				c.DrawTextAlpha(tbFont, pctTxt, startX+icBox+3*s, curY-0.5*s, cw-(startX+icBox+3*s)-2*s, rowH, fontSz, fwSemibold, txtCol, dtLeft)
+			}
+			curY += rowH + gap
+		}
+		return
+	}
+
+	padX := taskbarPadXLog * s
+	logoSz := taskbarLogoSzLog * s
 
 	if compact {
 		lowest, charging := battery.LowestEffectiveLevel(items)
@@ -1146,22 +1451,27 @@ func (w *TaskbarWidget) renderToCanvasEx(c *canvas, devices []battery.DeviceBatt
 		if lowest >= 0 {
 			pctTxt = fmt.Sprintf("%d%%", lowest)
 		}
-		c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+6*s, -0.8*s, 38*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
+		c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+7*s, -0.6*s, 38*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
 		return
 	}
 
 	c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logoCol, logoCol)
-	curX := padX + logoSz + 10*s
 
 	if len(items) == 0 {
-		c.DrawTextAlpha(tbFont, "—", curX, -0.8*s, 18*s, ch, 12.5*s, fwSemibold, muted, dtCenter)
+		c.DrawTextAlpha(tbFont, "—", padX+logoSz+7*s, -0.6*s, 18*s, ch, 12.5*s, fwSemibold, muted, dtCenter)
 		return
 	}
 
+	// Crisp subtle vertical hairline separator between Vylt emblem and device readouts
+	sepX := padX + logoSz + taskbarSepPreLog*s
+	sepH := 14 * s
+	c.FillRoundedRect(sepX, (ch-sepH)/2, 1*s, sepH, 0.5*s, sepCol)
+
+	curX := sepX + (1+taskbarSepPostLog)*s
 	gap := taskbarItemGapLog * s
 	iconBox := taskbarIconBoxLog * s
-	iconY := (ch-iconBox)/2 + 0.1*s
-	txtY := -0.8 * s
+	iconY := (ch - iconBox) / 2
+	txtY := -0.6 * s
 
 	for _, dev := range items {
 		itemW := taskbarItemWidthLog(dev) * s
@@ -1274,23 +1584,41 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if peer.dragging {
 				var pt point
 				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-				dx := pt.X - peer.dragStartPt.X
-				if dx > 5 || dx < -5 {
-					peer.dragMoved = true
-				}
-				if peer.dragMoved {
-					newX := peer.dragStartWin + dx
-					if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
-						bounds := probeTaskbarSafeBounds(tb, peer.curW, peer.scale)
-						sib := siblingSpanForTaskbar(false, tb.Hwnd)
-						newX = snapTaskbarDragX(newX, peer.curW, bounds, sib, peer.scale)
+				if peer.edge.isVertical() {
+					dy := pt.Y - peer.dragStartPt.Y
+					if dy > 5 || dy < -5 {
+						peer.dragMoved = true
 					}
-					peer.curX = newX
-					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(peer.curY), 0, 0, swpNoSize|swpNoActivate)
+					if peer.dragMoved {
+						newY := peer.dragStartWin + dy
+						if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
+							bounds := probeTaskbarSafeBounds(tb, peer.curH, peer.scale)
+							sib := siblingAxisSpanForTaskbar(false, tb.Hwnd, true)
+							newY = snapTaskbarDragX(newY, peer.curH, bounds, sib, peer.scale)
+						}
+						peer.curY = newY
+						procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(peer.curX), uintptr(newY), 0, 0, swpNoSize|swpNoActivate)
+					}
+				} else {
+					dx := pt.X - peer.dragStartPt.X
+					if dx > 5 || dx < -5 {
+						peer.dragMoved = true
+					}
+					if peer.dragMoved {
+						newX := peer.dragStartWin + dx
+						if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
+							bounds := probeTaskbarSafeBounds(tb, peer.curW, peer.scale)
+							sib := siblingAxisSpanForTaskbar(false, tb.Hwnd, false)
+							newX = snapTaskbarDragX(newX, peer.curW, bounds, sib, peer.scale)
+						}
+						peer.curX = newX
+						procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(peer.curY), 0, 0, swpNoSize|swpNoActivate)
+					}
 				}
 			} else {
 				mx := float32(int16(lParam & 0xFFFF))
-				w.updateHoverTooltip(mx, peer.curX, peer.curY, peer.monitorH, peer.scale)
+				my := float32(int16((lParam >> 16) & 0xFFFF))
+				w.updateHoverTooltip(mx, my, peer.curX, peer.curY, peer.curW, peer.curH, peer.edge, peer.monitorH, peer.scale)
 			}
 			return 0
 		case wmMouseLeave:
@@ -1308,7 +1636,11 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				peer.dragging = true
 				peer.dragMoved = false
 				peer.dragStartPt = pt
-				peer.dragStartWin = peer.curX
+				if peer.edge.isVertical() {
+					peer.dragStartWin = peer.curY
+				} else {
+					peer.dragStartWin = peer.curX
+				}
 				procSetCapture.Call(hwnd)
 			}
 			return 0
@@ -1319,15 +1651,19 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				peer.dragging = false
 				if peer.dragMoved {
 					if w.cfg != nil {
-						_ = w.cfg.SetTaskbarWidgetXFor(peer.targetIndex, peer.isPrimary, int(peer.curX))
+						pos := int(peer.curX)
+						if peer.edge.isVertical() {
+							pos = int(peer.curY)
+						}
+						_ = w.cfg.SetTaskbarWidgetXFor(peer.targetIndex, peer.isPrimary, pos)
 					}
 					return 0
 				}
 			}
 			clickX := float32(int16(lParam & 0xFFFF))
-			anchorX := peer.curX + peer.curW/2
-			anchorY := peer.curY
-			if devID := w.hitTestDeviceAt(clickX, peer.scale); devID != "" {
+			clickY := float32(int16((lParam >> 16) & 0xFFFF))
+			anchorX, anchorY := widgetAnchorPoint(peer.curX, peer.curY, peer.curW, peer.curH, peer.edge)
+			if devID := w.hitTestDeviceAtEx(clickX, clickY, peer.scale, peer.edge.isVertical(), float32(peer.curW)); devID != "" {
 				if w.onOpenDeviceAt != nil {
 					w.onOpenDeviceAt(anchorX, anchorY, peer.monitorH, devID)
 				} else if w.onOpenDeviceOnMon != nil {
@@ -1346,7 +1682,8 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		case wmRButtonUp:
 			if w.onMenuAt != nil {
-				w.onMenuAt(peer.curX+peer.curW/2, peer.curY, peer.monitorH)
+				ax, ay := widgetAnchorPoint(peer.curX, peer.curY, peer.curW, peer.curH, peer.edge)
+				w.onMenuAt(ax, ay, peer.monitorH)
 			} else if w.onMenu != nil {
 				w.onMenu()
 			}
@@ -1389,23 +1726,41 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if w.dragging {
 			var pt point
 			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-			dx := pt.X - w.dragStartPt.X
-			if dx > 5 || dx < -5 {
-				w.dragMoved = true
-			}
-			if w.dragMoved {
-				newX := w.dragStartWin + dx
-				if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
-					bounds := probeTaskbarSafeBounds(tb, w.curW, w.scale)
-					sib := siblingSpanForTaskbar(false, tb.Hwnd)
-					newX = snapTaskbarDragX(newX, w.curW, bounds, sib, w.scale)
+			if w.edge.isVertical() {
+				dy := pt.Y - w.dragStartPt.Y
+				if dy > 5 || dy < -5 {
+					w.dragMoved = true
 				}
-				w.curX = newX
-				procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
+				if w.dragMoved {
+					newY := w.dragStartWin + dy
+					if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
+						bounds := probeTaskbarSafeBounds(tb, w.curH, w.scale)
+						sib := siblingAxisSpanForTaskbar(false, tb.Hwnd, true)
+						newY = snapTaskbarDragX(newY, w.curH, bounds, sib, w.scale)
+					}
+					w.curY = newY
+					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(w.curX), uintptr(newY), 0, 0, swpNoSize|swpNoActivate)
+				}
+			} else {
+				dx := pt.X - w.dragStartPt.X
+				if dx > 5 || dx < -5 {
+					w.dragMoved = true
+				}
+				if w.dragMoved {
+					newX := w.dragStartWin + dx
+					if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
+						bounds := probeTaskbarSafeBounds(tb, w.curW, w.scale)
+						sib := siblingAxisSpanForTaskbar(false, tb.Hwnd, false)
+						newX = snapTaskbarDragX(newX, w.curW, bounds, sib, w.scale)
+					}
+					w.curX = newX
+					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
+				}
 			}
 		} else {
 			mx := float32(int16(lParam & 0xFFFF))
-			w.updateHoverTooltip(mx, w.curX, w.curY, w.monitorH, w.scale)
+			my := float32(int16((lParam >> 16) & 0xFFFF))
+			w.updateHoverTooltip(mx, my, w.curX, w.curY, w.curW, w.curH, w.edge, w.monitorH, w.scale)
 		}
 		return 0
 	case wmMouseLeave:
@@ -1422,7 +1777,11 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			w.dragging = true
 			w.dragMoved = false
 			w.dragStartPt = pt
-			w.dragStartWin = w.curX
+			if w.edge.isVertical() {
+				w.dragStartWin = w.curY
+			} else {
+				w.dragStartWin = w.curX
+			}
 			procSetCapture.Call(hwnd)
 		}
 		return 0
@@ -1432,14 +1791,18 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procReleaseCapture.Call()
 			w.dragging = false
 			if w.dragMoved {
-				_ = w.cfg.SetTaskbarWidgetXFor(w.targetIndex, w.isPrimary, int(w.curX))
+				pos := int(w.curX)
+				if w.edge.isVertical() {
+					pos = int(w.curY)
+				}
+				_ = w.cfg.SetTaskbarWidgetXFor(w.targetIndex, w.isPrimary, pos)
 				return 0
 			}
 		}
 		clickX := float32(int16(lParam & 0xFFFF))
-		anchorX := w.curX + w.curW/2
-		anchorY := w.curY
-		if devID := w.hitTestDeviceAt(clickX, w.scale); devID != "" {
+		clickY := float32(int16((lParam >> 16) & 0xFFFF))
+		anchorX, anchorY := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
+		if devID := w.hitTestDeviceAtEx(clickX, clickY, w.scale, w.edge.isVertical(), float32(w.curW)); devID != "" {
 			if w.onOpenDeviceAt != nil {
 				w.onOpenDeviceAt(anchorX, anchorY, w.monitorH, devID)
 			} else if w.onOpenDeviceOnMon != nil {
@@ -1459,7 +1822,8 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmRButtonUp:
 		if w.onMenuAt != nil {
-			w.onMenuAt(w.curX+w.curW/2, w.curY, w.monitorH)
+			ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
+			w.onMenuAt(ax, ay, w.monitorH)
 		} else if w.onMenu != nil {
 			w.onMenu()
 		}

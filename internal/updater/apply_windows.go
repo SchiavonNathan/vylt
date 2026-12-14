@@ -78,23 +78,39 @@ func psQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-func spawnExeSwapHelper(pid int, stagedExe, targetExe string) error {
+func buildExeSwapScript(pid int, stagedExe, targetExe string, relaunch bool) string {
 	bakExe := targetExe + ".bak"
-	script := fmt.Sprintf(
-		`$pidToWait = %d; `+
-			`for ($i = 0; $i -lt 40; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; `+
-			`$src = %s; $dst = %s; $bak = %s; `+
+	waitBlock := ""
+	if pid > 0 {
+		waitBlock = fmt.Sprintf(
+			`$pidToWait = %d; `+
+				`for ($i = 0; $i -lt 40; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; `,
+			pid,
+		)
+	}
+	relaunchBlock := ""
+	if relaunch {
+		relaunchBlock = `; if (Test-Path -LiteralPath $dst) { Start-Process -FilePath $dst }`
+	}
+	return fmt.Sprintf(
+		`%s$src = %s; $dst = %s; $bak = %s; $swapped = $false; `+
+			`for ($attempt = 0; $attempt -lt 6 -and -not $swapped; $attempt++) { `+
 			`try { `+
 			`if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }; `+
 			`if (Test-Path -LiteralPath $dst) { Move-Item -LiteralPath $dst -Destination $bak -Force }; `+
 			`Move-Item -LiteralPath $src -Destination $dst -Force; `+
 			`Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue; `+
+			`$swapped = $true; `+
 			`} catch { `+
 			`if (-not (Test-Path -LiteralPath $dst) -and (Test-Path -LiteralPath $bak)) { Move-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue }; `+
-			`}; `+
-			`if (Test-Path -LiteralPath $dst) { Start-Process -FilePath $dst }`,
-		pid, psQuote(stagedExe), psQuote(targetExe), psQuote(bakExe),
+			`Start-Sleep -Milliseconds 300; `+
+			`} }%s`,
+		waitBlock, psQuote(stagedExe), psQuote(targetExe), psQuote(bakExe), relaunchBlock,
 	)
+}
+
+func spawnExeSwapHelper(pid int, stagedExe, targetExe string) error {
+	script := buildExeSwapScript(pid, stagedExe, targetExe, true)
 	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()

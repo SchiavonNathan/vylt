@@ -14,7 +14,64 @@ const (
 	explorerAdvancedKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
 )
 
-// horizSpan represents a horizontal pixel interval [Left, Right) on a taskbar.
+// taskbarEdge identifies which monitor edge a Windows taskbar is docked to.
+type taskbarEdge int
+
+const (
+	taskbarEdgeBottom taskbarEdge = iota
+	taskbarEdgeTop
+	taskbarEdgeLeft
+	taskbarEdgeRight
+)
+
+func (e taskbarEdge) isVertical() bool {
+	return e == taskbarEdgeLeft || e == taskbarEdgeRight
+}
+
+// detectTaskbarEdge infers the docked edge of a taskbar from its window rect and monitor rect.
+func detectTaskbarEdge(trayRc, monRc rect) taskbarEdge {
+	trayW := trayRc.Right - trayRc.Left
+	trayH := trayRc.Bottom - trayRc.Top
+	if trayH > trayW {
+		distLeft := trayRc.Left - monRc.Left
+		if distLeft < 0 {
+			distLeft = -distLeft
+		}
+		distRight := monRc.Right - trayRc.Right
+		if distRight < 0 {
+			distRight = -distRight
+		}
+		if distLeft <= distRight {
+			return taskbarEdgeLeft
+		}
+		return taskbarEdgeRight
+	}
+	distTop := trayRc.Top - monRc.Top
+	if distTop < 0 {
+		distTop = -distTop
+	}
+	distBottom := monRc.Bottom - trayRc.Bottom
+	if distBottom < 0 {
+		distBottom = -distBottom
+	}
+	if distTop < distBottom {
+		return taskbarEdgeTop
+	}
+	return taskbarEdgeBottom
+}
+
+// edge returns the detected docked edge for this taskbarTarget.
+func (t taskbarTarget) edge() taskbarEdge {
+	return detectTaskbarEdge(t.TrayRc, t.MonRc)
+}
+
+// isVertical reports whether this taskbar is docked along the left or right monitor edge.
+func (t taskbarTarget) isVertical() bool {
+	return t.edge().isVertical()
+}
+
+// horizSpan represents a 1D pixel interval [Left, Right) along a taskbar's primary axis
+// (X for horizontal taskbars, Y for vertical taskbars).
 type horizSpan struct {
 	Left  int32
 	Right int32
@@ -24,15 +81,18 @@ func (s horizSpan) valid() bool {
 	return s.Right > s.Left
 }
 
-// taskbarSafeBounds describes the usable horizontal region [MinX, MaxX] for placing
-// a widget of a given width on a taskbar, excluding the Windows System Tray / clock
+// taskbarSafeBounds describes the usable region [MinX, MaxX] along a taskbar's primary axis
+// (horizontal X for top/bottom taskbars, vertical Y for left/right taskbars) for placing
+// a widget of a given primary-axis extent, excluding the Windows System Tray / clock
 // and respecting monitor bounds.
 type taskbarSafeBounds struct {
 	MinX       int32
 	MaxX       int32
-	TrayLeft   int32
-	CenterSpan horizSpan // estimated/probed center icon band when TaskbarAl == 1
+	TrayLeft   int32 // TrayNotifyWnd / ClockButton start along the primary axis (Left for horiz, Top for vert)
+	CenterSpan horizSpan
 	Centered   bool
+	Vertical   bool
+	Edge       taskbarEdge
 }
 
 // isTaskbarCentered reads HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl.
@@ -41,14 +101,70 @@ func isTaskbarCentered() bool {
 	return readRegistryDWORD(explorerAdvancedKey, "TaskbarAl", 1) != 0
 }
 
-// probeTaskbarSafeBounds queries the Windows taskbar child windows (TrayNotifyWnd, MSTaskSwWClass)
-// to compute safe horizontal placement bounds for a widget of width `width` at DPI `scale`.
-func probeTaskbarSafeBounds(target taskbarTarget, width int32, scale float32) taskbarSafeBounds {
+// probeTaskbarSafeBounds queries the Windows taskbar child windows (TrayNotifyWnd, ClockButton)
+// to compute safe placement bounds along the taskbar's primary axis (X for horizontal, Y for vertical)
+// for a widget of primary-axis extent `extent` (width when horizontal, height when vertical) at DPI `scale`.
+func probeTaskbarSafeBounds(target taskbarTarget, extent int32, scale float32) taskbarSafeBounds {
 	if scale <= 0 {
 		scale = 1.0
 	}
+	edge := target.edge()
 	edgePad := int32(6 * scale)
 	trayGap := int32(8 * scale)
+
+	if edge.isVertical() {
+		minY := target.TrayRc.Top + edgePad
+		if target.MonRc.Top+edgePad > minY {
+			minY = target.MonRc.Top + edgePad
+		}
+		trayBottomLimit := target.TrayRc.Bottom - edgePad
+		if target.MonRc.Bottom-edgePad < trayBottomLimit {
+			trayBottomLimit = target.MonRc.Bottom - edgePad
+		}
+
+		var trayTop int32
+		if target.Hwnd != 0 {
+			if target.IsPrimary {
+				notifyCls, _ := syscall.UTF16PtrFromString("TrayNotifyWnd")
+				notifyHwnd, _, _ := procFindWindowExW.Call(target.Hwnd, 0, uintptr(unsafe.Pointer(notifyCls)), 0)
+				if notifyHwnd != 0 {
+					var notifyRc rect
+					procGetWindowRect.Call(notifyHwnd, uintptr(unsafe.Pointer(&notifyRc)))
+					if notifyRc.Top > target.TrayRc.Top && notifyRc.Top < target.TrayRc.Bottom {
+						trayTop = notifyRc.Top
+					}
+				}
+			} else {
+				clockCls, _ := syscall.UTF16PtrFromString("ClockButton")
+				clockHwnd, _, _ := procFindWindowExW.Call(target.Hwnd, 0, uintptr(unsafe.Pointer(clockCls)), 0)
+				if clockHwnd != 0 {
+					var clockRc rect
+					procGetWindowRect.Call(clockHwnd, uintptr(unsafe.Pointer(&clockRc)))
+					if clockRc.Top > target.TrayRc.Top && clockRc.Top < target.TrayRc.Bottom {
+						trayTop = clockRc.Top
+					}
+				}
+			}
+		}
+
+		bottomEdge := trayBottomLimit
+		if trayTop > 0 && trayTop-trayGap < bottomEdge {
+			bottomEdge = trayTop - trayGap
+		}
+
+		maxY := bottomEdge - extent
+		if maxY < minY {
+			maxY = minY
+		}
+
+		return taskbarSafeBounds{
+			MinX:     minY,
+			MaxX:     maxY,
+			TrayLeft: trayTop,
+			Vertical: true,
+			Edge:     edge,
+		}
+	}
 
 	minX := target.TrayRc.Left + edgePad
 	if target.MonRc.Left+edgePad > minX {
@@ -91,7 +207,7 @@ func probeTaskbarSafeBounds(target taskbarTarget, width int32, scale float32) ta
 		rightEdge = trayLeft - trayGap
 	}
 
-	maxX := rightEdge - width
+	maxX := rightEdge - extent
 	if maxX < minX {
 		maxX = minX
 	}
@@ -118,6 +234,8 @@ func probeTaskbarSafeBounds(target taskbarTarget, width int32, scale float32) ta
 		TrayLeft:   trayLeft,
 		CenterSpan: centerSpan,
 		Centered:   centered,
+		Vertical:   false,
+		Edge:       edge,
 	}
 }
 
@@ -233,23 +351,41 @@ func snapTaskbarDragX(rawX, width int32, bounds taskbarSafeBounds, sibling horiz
 	return resolveNonOverlappingX(snapped, width, bounds.MinX, bounds.MaxX, sibling, gap)
 }
 
-// siblingSpanForTaskbar returns the horizontal span currently occupied by the other Vylt
-// taskbar widget on the same taskbar HWND (primary or secondary monitor).
+// siblingSpanForTaskbar returns the primary-axis span currently occupied by the other Vylt
+// taskbar widget on the same taskbar HWND (horizontal [X, X+W) or vertical [Y, Y+H)).
 func siblingSpanForTaskbar(forMedia bool, taskbarHwnd uintptr) horizSpan {
+	return siblingAxisSpanForTaskbar(forMedia, taskbarHwnd, false)
+}
+
+// siblingAxisSpanForTaskbar returns the primary-axis span occupied by the sibling Vylt widget
+// on the same taskbar HWND: [curY, curY+curH) when vertical is true, or [curX, curX+curW) otherwise.
+func siblingAxisSpanForTaskbar(forMedia bool, taskbarHwnd uintptr, vertical bool) horizSpan {
 	if taskbarHwnd == 0 {
 		return horizSpan{}
+	}
+	spanOf := func(x, y, w, h int32) horizSpan {
+		if vertical {
+			if h <= 0 {
+				return horizSpan{}
+			}
+			return horizSpan{Left: y, Right: y + h}
+		}
+		if w <= 0 {
+			return horizSpan{}
+		}
+		return horizSpan{Left: x, Right: x + w}
 	}
 	if forMedia {
 		w := activeWidget
 		if w == nil || !w.enabled || w.hiddenFS {
 			return horizSpan{}
 		}
-		if w.taskbarHwnd == taskbarHwnd && w.curW > 0 && isWinVisible(w.hwnd) {
-			return horizSpan{Left: w.curX, Right: w.curX + w.curW}
+		if w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
+			return spanOf(w.curX, w.curY, w.curW, w.curH)
 		}
 		for _, p := range w.peers {
-			if p.taskbarHwnd == taskbarHwnd && p.curW > 0 && isWinVisible(p.hwnd) {
-				return horizSpan{Left: p.curX, Right: p.curX + p.curW}
+			if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				return spanOf(p.curX, p.curY, p.curW, p.curH)
 			}
 		}
 		return horizSpan{}
@@ -259,15 +395,76 @@ func siblingSpanForTaskbar(forMedia bool, taskbarHwnd uintptr) horizSpan {
 	if mw == nil || !mw.enabled || mw.hiddenFS {
 		return horizSpan{}
 	}
-	if mw.taskbarHwnd == taskbarHwnd && mw.curW > 0 && isWinVisible(mw.hwnd) {
-		return horizSpan{Left: mw.curX, Right: mw.curX + mw.curW}
+	if mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
+		return spanOf(mw.curX, mw.curY, mw.curW, mw.curH)
 	}
 	for _, p := range mw.peers {
-		if p.taskbarHwnd == taskbarHwnd && p.curW > 0 && isWinVisible(p.hwnd) {
-			return horizSpan{Left: p.curX, Right: p.curX + p.curW}
+		if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+			return spanOf(p.curX, p.curY, p.curW, p.curH)
 		}
 	}
 	return horizSpan{}
+}
+
+// widgetAnchorPoint computes the edge-facing anchor point on a taskbar widget window
+// from which flyouts and tooltips should open into the desktop work area.
+func widgetAnchorPoint(winX, winY, winW, winH int32, edge taskbarEdge) (int32, int32) {
+	switch edge {
+	case taskbarEdgeTop:
+		return winX + winW/2, winY + winH
+	case taskbarEdgeLeft:
+		return winX + winW, winY + winH/2
+	case taskbarEdgeRight:
+		return winX, winY + winH/2
+	default: // taskbarEdgeBottom
+		return winX + winW/2, winY
+	}
+}
+
+// inferAnchorEdge infers which monitor edge an anchor point belongs to relative to the work area wa.
+func inferAnchorEdge(wa rect, anchorX, anchorY int32) taskbarEdge {
+	if anchorX <= wa.Left+4 {
+		return taskbarEdgeLeft
+	}
+	if anchorX >= wa.Right-4 {
+		return taskbarEdgeRight
+	}
+	if anchorY <= wa.Top+4 {
+		return taskbarEdgeTop
+	}
+	return taskbarEdgeBottom
+}
+
+// computeAnchoredPopupPos computes a cleanly clamped top-left (x, y) inside work area wa
+// for a popup (flyout or tooltip) of size (w, h) anchored to (anchorX, anchorY) on `edge`.
+func computeAnchoredPopupPos(wa rect, w, h, anchorX, anchorY int32, edge taskbarEdge, gap, margin int32) (x, y int32) {
+	switch edge {
+	case taskbarEdgeTop:
+		x = anchorX - w/2
+		y = anchorY + gap
+	case taskbarEdgeLeft:
+		x = anchorX + gap
+		y = anchorY - h/2
+	case taskbarEdgeRight:
+		x = anchorX - w - gap
+		y = anchorY - h/2
+	default: // taskbarEdgeBottom
+		x = anchorX - w/2
+		y = anchorY - h - gap
+	}
+	if x+w > wa.Right-margin {
+		x = wa.Right - margin - w
+	}
+	if x < wa.Left+margin {
+		x = wa.Left + margin
+	}
+	if y+h > wa.Bottom-margin {
+		y = wa.Bottom - margin - h
+	}
+	if y < wa.Top+margin {
+		y = wa.Top + margin
+	}
+	return x, y
 }
 
 // findTaskbarForHwnd looks up the taskbarTarget matching a taskbar HWND (falling back to primary).

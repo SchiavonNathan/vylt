@@ -583,8 +583,9 @@ func (f *Flyout) RefreshUI() {
 
 const (
 	flyoutTipsCardH      float32 = 116
-	flyoutEmptyCardH     float32 = 206
+	flyoutEmptyCardH     float32 = 240
 	flyoutEmptyHiddenAdd float32 = 38
+	flyoutReportLinkH    float32 = 28
 )
 
 func (f *Flyout) showOnboardingTips() bool {
@@ -619,6 +620,7 @@ func flyoutDesiredHeightWithExtras(numDevices int, hasExpanded, showTips bool, h
 			gridRows := (rem + 1) / 2
 			bodyH += flyoutTileGap + float32(gridRows)*flyoutTileH + float32(gridRows-1)*flyoutTileGap
 		}
+		bodyH += flyoutTileGap + flyoutReportLinkH
 	}
 
 	totalLogicalH = flyoutHeaderH + flyoutListPadTop + bodyH + flyoutListPadBot + flyoutFooterH
@@ -704,8 +706,9 @@ func (f *Flyout) repositionAndResize(activate bool) (int32, int32) {
 }
 
 // computeFlyoutPosition computes the top-left (x, y) of a flyout within monitor work area wa.
-// When hasAnchor is true, it centers horizontally over anchorX and positions above anchorY (matching MediaFlyout),
-// clamped cleanly inside wa with margin. Otherwise it anchors to the bottom-right corner near the system tray.
+// When hasAnchor is true, it detects which monitor edge the anchor belongs to (bottom, top, left,
+// or right) and opens the flyout cleanly into the work area, clamped inside wa with margin.
+// Otherwise it anchors to the bottom-right corner near the system tray.
 func computeFlyoutPosition(wa rect, width, height int32, scale float32, hasAnchor bool, anchorX, anchorY int32) (x, y int32) {
 	if scale <= 0 {
 		scale = 1.0
@@ -714,21 +717,8 @@ func computeFlyoutPosition(wa rect, width, height int32, scale float32, hasAncho
 	gap := int32(10 * scale)
 
 	if hasAnchor {
-		x = anchorX - width/2
-		y = anchorY - height - gap
-		if x+width > wa.Right-margin {
-			x = wa.Right - margin - width
-		}
-		if x < wa.Left+margin {
-			x = wa.Left + margin
-		}
-		if y+height > wa.Bottom-margin {
-			y = wa.Bottom - margin - height
-		}
-		if y < wa.Top+margin {
-			y = wa.Top + margin
-		}
-		return x, y
+		edge := inferAnchorEdge(wa, anchorX, anchorY)
+		return computeAnchoredPopupPos(wa, width, height, anchorX, anchorY, edge, gap, margin)
 	}
 
 	x = wa.Right - width - margin
@@ -1047,15 +1037,18 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 				ey += 8 * s
 			}
 
-			// Bottom action pills: Refresh (primary) + Diagnostics (secondary)
+			// Bottom action pills: Refresh (primary) + Diagnostics (secondary) + GitHub Missing Device link
 			gap := 8 * s
 			halfW := (inW - gap) / 2
 			btnH := 30 * s
-			refBtnR := rectF{X: inX, Y: emptyR.Y + emptyR.H - 14*s - btnH, W: halfW, H: btnH}
+			reportH := 26 * s
+			reportBtnR := rectF{X: inX, Y: emptyR.Y + emptyR.H - 12*s - reportH, W: inW, H: reportH}
+			refBtnR := rectF{X: inX, Y: reportBtnR.Y - 8*s - btnH, W: halfW, H: btnH}
 			diagBtnR := rectF{X: inX + halfW + gap, Y: refBtnR.Y, W: halfW, H: btnH}
 			f.hitAreas = append(f.hitAreas,
 				hitArea{ID: "refresh", R: refBtnR},
 				hitArea{ID: "empty:diag", R: diagBtnR},
+				hitArea{ID: "empty:reportdevice", R: reportBtnR},
 			)
 
 			refBg := pal.accent
@@ -1072,6 +1065,13 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 			c.FillRoundedRect(diagBtnR.X, diagBtnR.Y, diagBtnR.W, diagBtnR.H, 8*s, diagBg)
 			c.StrokeRoundedRect(diagBtnR.X, diagBtnR.Y, diagBtnR.W, diagBtnR.H, 8*s, 1*s, pal.cardBorder)
 			c.DrawUIText(tr.EmptyDiagBtn, diagBtnR.X, diagBtnR.Y, diagBtnR.W, diagBtnR.H, 11*s, fwMedium, pal.fg, dtCenter)
+
+			repCol := pal.accent
+			if f.hoverID == "empty:reportdevice" || f.focusHitID == "empty:reportdevice" {
+				accFill, _ := settingsAccentTint(pal)
+				c.FillRoundedRect(reportBtnR.X, reportBtnR.Y, reportBtnR.W, reportBtnR.H, 7*s, accFill)
+			}
+			c.DrawUIText(tr.ReportDeviceLink, reportBtnR.X, reportBtnR.Y, reportBtnR.W, reportBtnR.H, 10.2*s, fwSemibold, repCol, dtCenter)
 		}
 	} else {
 		heroIdx, _ := f.pickHeroIndex(devices)
@@ -1117,6 +1117,22 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 				}
 			}
 			curY += tileH + gap
+		}
+
+		// Subtle "Device not found? Open GitHub issue" action row below device cards
+		repH := flyoutReportLinkH * s
+		if curY+repH >= headerH && curY <= listBottom {
+			repR := rectF{X: padX, Y: curY, W: contentW, H: repH}
+			f.hitAreas = append(f.hitAreas, hitArea{ID: "home:reportdevice", R: repR})
+			repBg := pal.cardBg
+			repTxtCol := pal.muted
+			if f.hoverID == "home:reportdevice" || f.focusHitID == "home:reportdevice" {
+				repBg = pal.hoverBg
+				repTxtCol = pal.accent
+			}
+			c.FillRoundedRect(repR.X, repR.Y, repR.W, repR.H, 9*s, repBg)
+			c.StrokeRoundedRect(repR.X, repR.Y, repR.W, repR.H, 9*s, 0.9*s, pal.cardBorder)
+			c.DrawUIText(tr.ReportDeviceLink, repR.X+8*s, repR.Y, repR.W-16*s, repR.H, 10.1*s, fwMedium, repTxtCol, dtCenter)
 		}
 	}
 
@@ -1954,6 +1970,8 @@ func (f *Flyout) handleClick(id string) {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	case "empty:diag":
 		f.exportDiagnostics()
+	case "empty:reportdevice", "home:reportdevice":
+		f.reportMissingDevice()
 	case "det:back":
 		f.cancelInlineRename()
 		f.expandedID = ""

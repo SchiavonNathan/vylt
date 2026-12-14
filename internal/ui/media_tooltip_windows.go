@@ -120,9 +120,6 @@ func (t *MediaTooltip) Show(sn media.Snapshot, anchorCenterX, anchorTopY int32, 
 	h := int32(mediaTipHeightLog * scale)
 	gap := int32(8 * scale)
 
-	x := anchorCenterX - w/2
-	y := anchorTopY - h - gap
-
 	var wa rect
 	gotWA := false
 	if monH != 0 {
@@ -138,15 +135,8 @@ func (t *MediaTooltip) Show(sn media.Snapshot, anchorCenterX, anchorTopY int32, 
 	}
 
 	margin := int32(8 * scale)
-	if x < wa.Left+margin {
-		x = wa.Left + margin
-	}
-	if x+w > wa.Right-margin {
-		x = wa.Right - margin - w
-	}
-	if y < wa.Top+margin {
-		y = wa.Top + margin
-	}
+	edge := inferAnchorEdge(wa, anchorCenterX, anchorTopY)
+	x, y := computeAnchoredPopupPos(wa, w, h, anchorCenterX, anchorTopY, edge, gap, margin)
 
 	t.visible = true
 	procSetWindowPos.Call(t.hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)

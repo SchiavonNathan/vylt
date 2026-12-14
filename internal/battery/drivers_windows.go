@@ -105,7 +105,41 @@ func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map
 			}
 		}
 
-		// 10) Extended 2.4GHz / USB wireless drivers (Switch Pro, Glorious, ASUS ROG, Keychron, Rapoo, JBL Quantum, Astro, Sony INZONE, Nordic 65B)
+		// 10) Delux M800 / M800 Pro (248A:5B2E cable & 248A:5B2F receiver, Feature 0x0C INFO)
+		if isDeluxM800Endpoint(ep) && !handled[vidPid] {
+			if dev, ok := queryDeluxM800(ep); ok {
+				handled[vidPid] = true
+				if ep.ProductID == deluxM800CablePID {
+					// Cable takes precedence over receiver for the same mouse
+					handled[fmt.Sprintf("%04X:%04X", deluxTelinkVID, deluxM800RxPID)] = true
+					replaced := false
+					for i := range results {
+						if results[i].ID == dev.ID {
+							results[i] = dev
+							replaced = true
+							break
+						}
+					}
+					if !replaced {
+						results = append(results, dev)
+					}
+				} else {
+					results = append(results, dev)
+				}
+				continue
+			}
+		}
+
+		// 11) Delux M900 Pro / M-series & Xenta 1D57 passive Input Report 0x03 mice (FA60/FA65/FA24/FA61/FA71..FA79/2015)
+		if isXentaCandidateEndpoint(ep) && !handled[vidPid] {
+			if dev, ok := queryXentaMouse(ep); ok {
+				handled[vidPid] = true
+				results = append(results, dev)
+				continue
+			}
+		}
+
+		// 12) Extended 2.4GHz / USB wireless drivers (Switch Pro, Glorious, ASUS ROG, Keychron, Rapoo, JBL Quantum, Astro, Sony INZONE, Nordic 65B)
 		if !handled[vidPid] {
 			if dev, ok := tryExtraHIDDrivers(ep); ok {
 				handled[vidPid] = true
@@ -200,12 +234,10 @@ func queryCompxMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	now := time.Now()
 
 	name := strings.TrimSpace(ep.Product)
-	if name == "" || strings.Contains(strings.ToLower(name), "dongle") {
-		if ep.VendorID == 0x373B && ep.ProductID == 0x11D9 {
-			name = "ATK / Compx Wireless Mouse (8K)"
-		} else if name == "" {
-			name = fmt.Sprintf("Compx Wireless Mouse (%04X:%04X)", ep.VendorID, ep.ProductID)
-		}
+	if known := knownModelName(ep.VendorID, ep.ProductID); known != "" {
+		name = known
+	} else if name == "" || strings.Contains(strings.ToLower(name), "dongle") || strings.EqualFold(name, "2.4G Wireless Receiver") {
+		name = fmt.Sprintf("Compx Wireless Mouse (%04X:%04X)", ep.VendorID, ep.ProductID)
 	}
 
 	res := DeviceBattery{

@@ -63,6 +63,10 @@ func isPushCapableReceiver(ep hid.DeviceInfo) bool {
 	if isCloudFlightPID(ep.VendorID, ep.ProductID) && ep.UsagePage == 0xFFC0 && ep.InputReportLen == 2 {
 		return true
 	}
+	// Delux M900 Pro / Xenta 1D57 passive Input Report 0x03 receivers (UP=0x000A, 5-byte reports)
+	if isXentaCandidateEndpoint(ep) {
+		return true
+	}
 	return false
 }
 
@@ -86,6 +90,11 @@ func isRelevantHIDEvent(ep hid.DeviceInfo, report []byte) bool {
 	// Compx 17-byte unsolicited wake / battery status packet
 	if ep.UsagePage == 0xFF02 && report[0] == 0x08 && (report[1] == 0x03 || report[1] == 0x04) {
 		return true
+	}
+	// Delux M900 Pro / Xenta 1D57 passive battery frame (03 <model> 40|41 <state> <level>)
+	if isXentaCandidateEndpoint(ep) {
+		_, ok := parseXentaFrame(report)
+		return ok
 	}
 	return false
 }
@@ -128,6 +137,12 @@ func (l *HIDEventListener) run() {
 			go func(info hid.DeviceInfo, d *hid.Device) {
 				defer wg.Done()
 				defer d.Close()
+				isXenta := isXentaCandidateEndpoint(info)
+				var (
+					hasLastXenta bool
+					lastXenta    xentaFrame
+					lastXentaAt  time.Time
+				)
 				for {
 					select {
 					case <-genStop:
@@ -140,6 +155,21 @@ func (l *HIDEventListener) run() {
 							continue
 						}
 						return // Handle closed or device unplugged
+					}
+					if isXenta {
+						f, ok := parseXentaFrame(rep)
+						if !ok {
+							continue
+						}
+						now := time.Now()
+						changed := !hasLastXenta || now.Sub(lastXentaAt) > 8*time.Second || f.State != lastXenta.State || f.Level != lastXenta.Level
+						hasLastXenta = true
+						lastXenta = f
+						lastXentaAt = now
+						if changed {
+							fireDebounced()
+						}
+						continue
 					}
 					if isRelevantHIDEvent(info, rep) {
 						fireDebounced()

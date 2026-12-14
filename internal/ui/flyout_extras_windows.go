@@ -4,6 +4,8 @@ package ui
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -680,6 +682,78 @@ func (f *Flyout) exportDiagnostics() {
 	}
 	openConfigFile(outPath)
 	f.showBanner(tr.DiagSavedNotice, "", "", false, 4*time.Second)
+}
+
+const githubNewIssueBaseURL = "https://github.com/SchiavonNathan/vylt/issues/new"
+
+// BuildMissingDeviceIssueURL creates a pre-filled GitHub issue URL for requesting support
+// for an undetected wireless peripheral, embedding a compact diagnostics summary cleanly
+// within safe browser URL length limits.
+func BuildMissingDeviceIssueURL(version string, lang i18n.Lang, diagSummary string) string {
+	const maxDiagChars = 1800
+	summary := strings.TrimSpace(diagSummary)
+	if len(summary) > maxDiagChars {
+		summary = summary[:maxDiagChars] + "\n... (truncated — attach full vylt-diagnostics.txt)"
+	}
+
+	var title, body string
+	if lang == i18n.LangPT {
+		title = "[Suporte de Dispositivo] Meu dispositivo não foi encontrado"
+		body = fmt.Sprintf(
+			"### Informações do dispositivo\n"+
+				"- **Marca e modelo:** (ex: Logitech G Pro X Superlight 2, Razer Barracuda X)\n"+
+				"- **Tipo:** (Mouse / Teclado / Headset / Controle)\n"+
+				"- **Conexão:** (Dongle 2.4 GHz / Bluetooth / Cabo USB)\n"+
+				"- **Software oficial instalado:** (ex: G HUB, Synapse, iCUE, nenhum)\n"+
+				"- **Versão do Vylt:** v%s\n\n"+
+				"### Diagnóstico automático\n"+
+				"```text\n%s\n```\n\n"+
+				"> *Dica: o arquivo completo `vylt-diagnostics.txt` também foi salvo em `%%LOCALAPPDATA%%\\Vylt\\vylt-diagnostics.txt` caso queira anexá-lo aqui.*",
+			version, summary,
+		)
+	} else {
+		title = "[Device Support] Device not detected"
+		body = fmt.Sprintf(
+			"### Device Information\n"+
+				"- **Brand & model:** (e.g. Logitech G Pro X Superlight 2, Razer Barracuda X)\n"+
+				"- **Device type:** (Mouse / Keyboard / Headset / Controller)\n"+
+				"- **Connection:** (2.4 GHz Dongle / Bluetooth / USB Cable)\n"+
+				"- **Official software installed:** (e.g. G HUB, Synapse, iCUE, none)\n"+
+				"- **Vylt version:** v%s\n\n"+
+				"### Automatic Diagnostics\n"+
+				"```text\n%s\n```\n\n"+
+				"> *Tip: the full `vylt-diagnostics.txt` dump was also saved to `%%LOCALAPPDATA%%\\Vylt\\vylt-diagnostics.txt` in case you'd like to attach it.*",
+			version, summary,
+		)
+	}
+
+	q := url.Values{}
+	q.Set("labels", "device-support")
+	q.Set("title", title)
+	q.Set("body", body)
+	return githubNewIssueBaseURL + "?" + q.Encode()
+}
+
+// reportMissingDevice saves the full diagnostics report locally and opens a pre-filled
+// GitHub "Device Support" issue in the user's default browser.
+func (f *Flyout) reportMissingDevice() {
+	tr := i18n.T()
+	var compactDiag string
+	if f.mgr != nil {
+		base := os.Getenv("LOCALAPPDATA")
+		if base == "" {
+			base, _ = os.UserConfigDir()
+		}
+		dir := filepath.Join(base, "Vylt")
+		_ = os.MkdirAll(dir, 0o755)
+		outPath := filepath.Join(dir, "vylt-diagnostics.txt")
+		fullReport := f.mgr.BuildDiagnosticsReport(updater.CurrentVersion)
+		_ = os.WriteFile(outPath, []byte(fullReport), 0o644)
+		compactDiag = f.mgr.BuildCompactDiagnosticsSummary(updater.CurrentVersion)
+	}
+	issueURL := BuildMissingDeviceIssueURL(updater.CurrentVersion, i18n.Current(), compactDiag)
+	openConfigFile(issueURL)
+	f.showBanner(tr.ReportDeviceOpen, "", "", false, 5*time.Second)
 }
 
 func formatAutostartStatusMessage(status autostart.Status, err error) (msg string, canOpenWin bool) {

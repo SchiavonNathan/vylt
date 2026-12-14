@@ -4,6 +4,8 @@ package ui
 
 import (
 	"errors"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -265,5 +267,82 @@ func TestAutostartBlockedFeedbackMessages(t *testing.T) {
 	msg, canOpen = formatAutostartStatusMessage(autostart.StatusDisabled, errors.New("reg error"))
 	if msg != i18n.T().AutostartErrGeneric || canOpen {
 		t.Fatalf("unexpected EN generic error message: msg=%q canOpen=%v", msg, canOpen)
+	}
+}
+
+func TestReportMissingDeviceGitHubIssue(t *testing.T) {
+	// 1. Verify pre-filled GitHub Issue URL in PT and EN
+	urlPT := BuildMissingDeviceIssueURL("1.4.0", i18n.LangPT, "VID=046D PID=C547 (Logitech)")
+	parsedPT, err := url.Parse(urlPT)
+	if err != nil {
+		t.Fatalf("invalid PT issue URL: %v", err)
+	}
+	if parsedPT.Host != "github.com" || parsedPT.Path != "/SchiavonNathan/vylt/issues/new" {
+		t.Fatalf("unexpected GitHub URL target: %s", urlPT)
+	}
+	if parsedPT.Query().Get("labels") != "device-support" {
+		t.Fatalf("expected labels=device-support, got %q", parsedPT.Query().Get("labels"))
+	}
+	if !strings.Contains(parsedPT.Query().Get("body"), "VID=046D PID=C547") {
+		t.Fatalf("expected diagnostics summary embedded in PT body")
+	}
+
+	// Verify long diagnostics are safely truncated to stay well within browser URL limits
+	hugeDiag := strings.Repeat("VID=1234 PID=5678\n", 300)
+	urlEN := BuildMissingDeviceIssueURL("1.4.0", i18n.LangEN, hugeDiag)
+	if len(urlEN) > 5500 {
+		t.Fatalf("expected truncated GitHub URL under 5500 chars, got %d", len(urlEN))
+	}
+	if !strings.Contains(urlEN, "truncated") {
+		t.Fatalf("expected truncation notice in long diagnostics URL")
+	}
+
+	// 2. Verify UI entry points exist in Empty State, Home Device List, and Settings -> System
+	cfg := newTempConfigStore(t)
+	_ = cfg.SetOnboardingDone(true)
+	f := &Flyout{scale: 1.0, cfg: cfg}
+
+	// Empty state
+	hEmpty, _ := flyoutDesiredHeightWithExtras(0, false, false, 0)
+	cEmpty := newCanvas(0, int(flyoutWidth), int(hEmpty))
+	defer cEmpty.Close()
+	f.renderToCanvas(cEmpty, nil, time.Now(), false)
+	seenEmpty := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seenEmpty[ha.ID] = true
+	}
+	if !seenEmpty["empty:reportdevice"] {
+		t.Fatalf("empty state missing empty:reportdevice hitArea, got %v", seenEmpty)
+	}
+
+	// Non-empty Home device list
+	devs := []battery.DeviceBattery{
+		{ID: "m1", Name: "Logitech G Pro", Type: battery.TypeMouse, Level: 78, State: battery.StateDischarging},
+	}
+	hHome, _ := flyoutDesiredHeightWithExtras(len(devs), false, false, 0)
+	cHome := newCanvas(0, int(flyoutWidth), int(hHome))
+	defer cHome.Close()
+	f.renderToCanvas(cHome, devs, time.Now(), false)
+	seenHome := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seenHome[ha.ID] = true
+	}
+	if !seenHome["home:reportdevice"] {
+		t.Fatalf("home view missing home:reportdevice hitArea, got %v", seenHome)
+	}
+
+	// Settings -> System tab
+	f.settingsMode = true
+	f.settingsTab = settingsTabSystem
+	hSys, _ := settingsDesiredHeight(settingsTabSystem, false, 0)
+	cSys := newCanvas(0, int(flyoutWidth), int(hSys))
+	defer cSys.Close()
+	f.renderSettingsToCanvas(cSys, cfg.Get(), false, nil, false)
+	seenSys := make(map[string]bool)
+	for _, ha := range f.hitAreas {
+		seenSys[ha.ID] = true
+	}
+	if !seenSys["cfg:reportdevice"] {
+		t.Fatalf("settings system tab missing cfg:reportdevice hitArea, got %v", seenSys)
 	}
 }
