@@ -51,12 +51,21 @@ func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map
 			}
 		}
 
-		// 4) Razer Wireless 2.4 GHz (VID 0x1532, FeatureReportLen == 91)
-		if ep.VendorID == 0x1532 && ep.FeatureReportLen == 91 && !handled[vidPid] {
-			if dev, ok := queryRazerWireless(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
+		// 4) Razer Wireless 2.4 GHz (VID 0x1532, 91B Feature Report mice/headsets + 64B headset HID)
+		if ep.VendorID == 0x1532 && !handled[vidPid] {
+			if ep.FeatureReportLen == 91 {
+				if dev, ok := queryRazerWireless(ep); ok {
+					handled[vidPid] = true
+					results = append(results, dev)
+					continue
+				}
+			}
+			if ep.UsagePage >= 0xFF00 {
+				if dev, ok := queryRazerHeadsetHID(ep); ok {
+					handled[vidPid] = true
+					results = append(results, dev)
+					continue
+				}
 			}
 		}
 
@@ -69,18 +78,18 @@ func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map
 			}
 		}
 
-		// 6) SteelSeries Wireless (VID 0x1038, vendor page >= 0xFF00)
+		// 6) SteelSeries Wireless (VID 0x1038, Mice Aerox/Prime/Rival & Headsets Arctis/Nova)
 		if ep.VendorID == 0x1038 && ep.UsagePage >= 0xFF00 && !handled[vidPid] {
-			if dev, ok := querySteelSeries(ep); ok {
+			if dev, ok := querySteelSeriesExpanded(ep); ok {
 				handled[vidPid] = true
 				results = append(results, dev)
 				continue
 			}
 		}
 
-		// 7) Corsair Wireless (VID 0x1B1C, vendor page >= 0xFF00)
+		// 7) Corsair Wireless (VID 0x1B1C, Slipstream/Bragi Mice & Headsets + Legacy Void/HS70)
 		if ep.VendorID == 0x1B1C && ep.UsagePage >= 0xFF00 && !handled[vidPid] {
-			if dev, ok := queryCorsair(ep); ok {
+			if dev, ok := queryCorsairExpanded(ep); ok {
 				handled[vidPid] = true
 				results = append(results, dev)
 				continue
@@ -417,13 +426,14 @@ func queryLogitechHIDPP(ep hid.DeviceInfo) []DeviceBattery {
 	// Device indices: 0xFF (direct Lightspeed/wired) and 1..6 (Unifying/Bolt paired slots)
 	indices := []byte{0xFF, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
 	for _, devIdx := range indices {
-		// Look up Unified Battery (0x1004), Battery Status (0x1000), or Battery Voltage (0x1001)
-		featIdx, featID := hidppFindFeature(dev, devIdx, swID, []uint16{0x1004, 0x1000, 0x1001})
+		// Look up Unified Battery (0x1004), Battery Status (0x1000), Battery Voltage (0x1001),
+		// or Audio ADC Measurement (0x1F20 — used by G733 / G535 / G Pro X / G Pro X 2 / G935 / G533).
+		featIdx, featID := hidppFindFeature(dev, devIdx, swID, []uint16{0x1004, 0x1000, 0x1001, 0x1F20})
 		if featIdx == 0 {
 			continue
 		}
 
-		// Query battery (function 1 for 0x1004, function 0 for 0x1000 and 0x1001)
+		// Query battery (function 1 for 0x1004, function 0 for 0x1000, 0x1001, and 0x1F20)
 		fn := byte(0x00)
 		if featID == 0x1004 {
 			fn = 0x10 // function 1 << 4
@@ -464,28 +474,48 @@ func queryLogitechHIDPP(ep hid.DeviceInfo) []DeviceBattery {
 			if resp[6]&0x80 != 0 {
 				state = StateCharging
 			}
+		case 0x1F20: // Audio ADC Battery Voltage (Logitech G Headsets)
+			if pLvl, pState, pMV, ok2 := parseLogitechADC1F20(resp); ok2 {
+				lvl = pLvl
+				state = pState
+				mv = pMV
+			}
 		}
 
 		if lvl < 0 {
 			continue
 		}
 
-		name := strings.TrimSpace(ep.Product)
+		name := hidppReadDeviceName(dev, devIdx, swID)
+		if name == "" {
+			if known := knownModelName(ep.VendorID, ep.ProductID); known != "" {
+				name = known
+			}
+		}
+		if name == "" {
+			name = strings.TrimSpace(ep.Product)
+		}
 		if name == "" {
 			name = "Logitech Wireless"
 		}
-		if devIdx != 0xFF {
+		if devIdx != 0xFF && strings.Contains(strings.ToLower(name), "receiver") {
 			name = fmt.Sprintf("%s #%d", name, devIdx)
+		}
+
+		devType := guessDeviceType(name)
+		if featID == 0x1F20 && devType == TypeOther {
+			devType = TypeHeadset
 		}
 
 		found = append(found, DeviceBattery{
 			ID:          fmt.Sprintf("hidpp:%04X:%04X:%02X", ep.VendorID, ep.ProductID, devIdx),
 			Name:        name,
 			Vendor:      "Logitech",
-			Type:        guessDeviceType(name),
+			Type:        devType,
 			Connection:  "2.4 GHz (HID++)",
 			Level:       lvl,
 			LastKnown:   lvl,
+			ConfirmedAt: now,
 			State:       state,
 			VoltageMV:   mv,
 			VID:         ep.VendorID,
@@ -602,132 +632,33 @@ func queryRazerWireless(ep hid.DeviceInfo) (DeviceBattery, bool) {
 }
 
 func razerCommand(dev *hid.Device, cmdClass, cmdID, dataSize byte) ([]byte, bool) {
-	// 91 bytes = 1 byte Report ID (0x00) + 90 byte Razer report
-	pkt := make([]byte, 91)
-	pkt[0] = 0x00
-	pkt[1] = 0x00 // status
-	pkt[2] = 0x1F // transaction ID (0x1F or 0x3F)
-	pkt[6] = dataSize
-	pkt[7] = cmdClass
-	pkt[8] = cmdID
+	// 91 bytes = 1 byte Report ID (0x00) + 90 byte Razer report.
+	// Try transaction ID 0x1F (classic wireless) then 0x3F (HyperPolling 8K / Viper V3 Pro / DeathAdder V3 Pro / modern headsets).
+	for _, txID := range []byte{0x1F, 0x3F} {
+		pkt := make([]byte, 91)
+		pkt[0] = 0x00
+		pkt[1] = 0x00 // status
+		pkt[2] = txID
+		pkt[6] = dataSize
+		pkt[7] = cmdClass
+		pkt[8] = cmdID
 
-	var crc byte
-	for i := 3; i < 89; i++ {
-		crc ^= pkt[i]
-	}
-	pkt[89] = crc
+		var crc byte
+		for i := 3; i < 89; i++ {
+			crc ^= pkt[i]
+		}
+		pkt[89] = crc
 
-	if err := dev.SetFeature(pkt); err != nil {
-		return nil, false
+		if err := dev.SetFeature(pkt); err != nil {
+			continue
+		}
+		time.Sleep(35 * time.Millisecond)
+		resp, err := dev.GetFeature(0x00)
+		if err == nil && len(resp) >= 12 && resp[1] == 0x02 { // 0x02 = success
+			return resp, true
+		}
 	}
-	time.Sleep(35 * time.Millisecond)
-	resp, err := dev.GetFeature(0x00)
-	if err != nil || len(resp) < 12 || resp[1] != 0x02 { // 0x02 = success
-		return nil, false
-	}
-	return resp, true
-}
-
-// querySteelSeries supports common SteelSeries wireless headsets (Arctis / Nova) via 0x06 0xB0.
-func querySteelSeries(ep hid.DeviceInfo) (DeviceBattery, bool) {
-	if ep.OutputReportLen < 16 || ep.InputReportLen < 16 {
-		return DeviceBattery{}, false
-	}
-	dev, err := hid.Open(ep)
-	if err != nil {
-		return DeviceBattery{}, false
-	}
-	defer dev.Close()
-
-	dev.Flush()
-	req := make([]byte, int(ep.OutputReportLen))
-	req[0] = 0x06
-	req[1] = 0xB0
-	if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
-		return DeviceBattery{}, false
-	}
-	resp, err := dev.Read(250 * time.Millisecond)
-	if err != nil || len(resp) < 5 || resp[0] != 0x06 || resp[1] != 0xB0 {
-		return DeviceBattery{}, false
-	}
-	lvl := int(resp[2])
-	if lvl > 100 {
-		return DeviceBattery{}, false
-	}
-	state := StateDischarging
-	if resp[3] == 1 {
-		state = StateCharging
-	}
-
-	name := strings.TrimSpace(ep.Product)
-	if name == "" {
-		name = "SteelSeries Wireless"
-	}
-	return DeviceBattery{
-		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
-		Name:        name,
-		Vendor:      "SteelSeries",
-		Type:        guessDeviceType(name),
-		Connection:  "2.4 GHz",
-		Level:       lvl,
-		LastKnown:   lvl,
-		State:       state,
-		VID:         ep.VendorID,
-		PID:         ep.ProductID,
-		Protocol:    "SteelSeries HID",
-		LastUpdated: time.Now(),
-	}, true
-}
-
-// queryCorsair supports common Corsair wireless headsets (HS70 / Void) via 0xC9 0x64.
-func queryCorsair(ep hid.DeviceInfo) (DeviceBattery, bool) {
-	if ep.OutputReportLen < 16 || ep.InputReportLen < 16 {
-		return DeviceBattery{}, false
-	}
-	dev, err := hid.Open(ep)
-	if err != nil {
-		return DeviceBattery{}, false
-	}
-	defer dev.Close()
-
-	dev.Flush()
-	req := make([]byte, int(ep.OutputReportLen))
-	req[0] = 0xC9
-	req[1] = 0x64
-	if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
-		return DeviceBattery{}, false
-	}
-	resp, err := dev.Read(250 * time.Millisecond)
-	if err != nil || len(resp) < 5 || resp[0] != 0x64 {
-		return DeviceBattery{}, false
-	}
-	lvl := int(resp[2] & 0x7F)
-	if lvl > 100 {
-		return DeviceBattery{}, false
-	}
-	state := StateDischarging
-	if resp[2]&0x80 != 0 {
-		state = StateCharging
-	}
-
-	name := strings.TrimSpace(ep.Product)
-	if name == "" {
-		name = "Corsair Wireless"
-	}
-	return DeviceBattery{
-		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
-		Name:        name,
-		Vendor:      "Corsair",
-		Type:        guessDeviceType(name),
-		Connection:  "2.4 GHz",
-		Level:       lvl,
-		LastKnown:   lvl,
-		State:       state,
-		VID:         ep.VendorID,
-		PID:         ep.ProductID,
-		Protocol:    "Corsair HID",
-		LastUpdated: time.Now(),
-	}, true
+	return nil, false
 }
 
 // querySonix20ByteKeyboard handles Aula/Ajazz/SONiX 20-byte 0x13 0x4A 2.4GHz keyboard dongles.

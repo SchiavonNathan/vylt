@@ -20,11 +20,13 @@ const (
 	hyperxProtoAlpha            // 31B report 0x21 0xBB 0x03/0x0B/0x0C (Cloud Alpha Wireless)
 	hyperxProtoCloud3           // 64B report 0x66 0x82/0x89/0x8A (Cloud III / Cloud II Core Wireless)
 	hyperxProtoCloud3S          // 64B report 0x0C 0x02 0x03 0x01 0x00 0x06 on UP=0x01C0 (Cloud III S / Stinger 3)
+	hyperxProtoMouse            // 64B report 0x51 (Pulsefire Haste / Haste 2 / Dart Wireless)
 )
 
 type hyperxModelInfo struct {
 	name  string
 	proto hyperxProto
+	typ   DeviceType // defaults to TypeHeadset when empty
 }
 
 var hyperxKnownModels = map[uint32]hyperxModelInfo{
@@ -57,6 +59,20 @@ var hyperxKnownModels = map[uint32]hyperxModelInfo{
 	0x03F0<<16 | 0x06BE: {name: "HyperX Cloud III S Wireless", proto: hyperxProtoCloud3S},
 	0x03F0<<16 | 0x02CC: {name: "HyperX Cloud III S Wireless", proto: hyperxProtoCloud3S},
 	0x03F0<<16 | 0x03C6: {name: "HyperX Cloud Stinger 3 Wireless", proto: hyperxProtoCloud3S},
+
+	// HyperX Cloud Core & Cloud Stinger Core / Stinger 2 Wireless
+	0x03F0<<16 | 0x0596: {name: "HyperX Cloud Core Wireless", proto: hyperxProtoCloud2},
+	0x0951<<16 | 0x1732: {name: "HyperX Cloud Stinger Core Wireless", proto: hyperxProtoCloud2},
+	0x03F0<<16 | 0x0695: {name: "HyperX Cloud Stinger Core Wireless", proto: hyperxProtoCloud2},
+	0x03F0<<16 | 0x0A97: {name: "HyperX Cloud Stinger 2 Wireless", proto: hyperxProtoCloud3},
+
+	// HyperX Wireless Mice (Pulsefire Haste / Haste 2 / Dart)
+	0x03F0<<16 | 0x0F8F: {name: "HyperX Pulsefire Haste Wireless", proto: hyperxProtoMouse, typ: TypeMouse},
+	0x03F0<<16 | 0x0D8F: {name: "HyperX Pulsefire Haste Wireless", proto: hyperxProtoMouse, typ: TypeMouse},
+	0x03F0<<16 | 0x0995: {name: "HyperX Pulsefire Haste 2 Wireless", proto: hyperxProtoMouse, typ: TypeMouse},
+	0x03F0<<16 | 0x0895: {name: "HyperX Pulsefire Haste 2 Wireless", proto: hyperxProtoMouse, typ: TypeMouse},
+	0x0951<<16 | 0x16E1: {name: "HyperX Pulsefire Dart", proto: hyperxProtoMouse, typ: TypeMouse},
+	0x0951<<16 | 0x16E2: {name: "HyperX Pulsefire Dart", proto: hyperxProtoMouse, typ: TypeMouse},
 }
 
 func isHyperXCandidateEndpoint(ep hid.DeviceInfo) bool {
@@ -611,8 +627,74 @@ func queryHyperXCloud3S(ep hid.DeviceInfo, known bool) (hyperxReading, bool) {
 	return hyperxReading{}, false
 }
 
-// queryHyperXHeadset supports HyperX wireless headsets across Cloud Flight, Cloud Flight S,
-// Cloud Flight PS, Cloud II Wireless, Cloud Alpha Wireless, and Cloud III / III S Wireless.
+// parseHyperXMouseReply decodes a battery report from HyperX Pulsefire Haste / Haste 2 / Dart.
+func parseHyperXMouseReply(resp []byte) (hyperxReading, bool) {
+	if len(resp) < 6 {
+		return hyperxReading{}, false
+	}
+	offset := 0
+	if resp[0] == 0x00 && resp[1] == 0x51 {
+		offset = 1
+	} else if resp[0] != 0x51 {
+		return hyperxReading{}, false
+	}
+	if len(resp) < offset+5 {
+		return hyperxReading{}, false
+	}
+	lvl := int(resp[offset+3])
+	if lvl < 0 || lvl > 100 {
+		return hyperxReading{}, false
+	}
+	st := StateDischarging
+	if resp[offset+4] == 0x01 {
+		if lvl >= 100 {
+			st = StateFull
+		} else {
+			st = StateCharging
+		}
+	}
+	return hyperxReading{
+		Level:    lvl,
+		State:    st,
+		Protocol: "HyperX Mouse HID",
+	}, true
+}
+
+func queryHyperXMouse(ep hid.DeviceInfo, known bool) (hyperxReading, bool) {
+	if ep.OutputReportLen < 16 || ep.InputReportLen < 8 {
+		return hyperxReading{}, false
+	}
+	dev, err := hid.Open(ep)
+	if err != nil {
+		return hyperxReading{}, false
+	}
+	defer dev.Close()
+
+	dev.Flush()
+	req := make([]byte, int(ep.OutputReportLen))
+	req[0] = 0x00
+	req[1] = 0x51
+	if err := writeHIDWithFallback(dev, req, 200*time.Millisecond); err != nil {
+		return hyperxReading{}, false
+	}
+	var parsed hyperxReading
+	if _, ok := readHIDUntil(dev, 500*time.Millisecond, func(r []byte) bool {
+		if rd, valid := parseHyperXMouseReply(r); valid {
+			parsed = rd
+			return true
+		}
+		return false
+	}); ok {
+		return parsed, true
+	}
+	if known {
+		return hyperxReading{Level: -1, State: StateSleeping, Protocol: "HyperX Mouse HID"}, true
+	}
+	return hyperxReading{}, false
+}
+
+// queryHyperXHeadset supports HyperX wireless headsets (Cloud Flight / Flight S / Cloud II / Alpha /
+// Cloud III / III S / Core / Stinger) and HyperX wireless mice (Pulsefire Haste / Haste 2 / Dart).
 func queryHyperXHeadset(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	model, _ := lookupHyperXModel(ep.VendorID, ep.ProductID)
 
@@ -634,6 +716,8 @@ func queryHyperXHeadset(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		reading, ok = queryHyperXCloud3(ep, true)
 	case hyperxProtoCloud3S:
 		reading, ok = queryHyperXCloud3S(ep, true)
+	case hyperxProtoMouse:
+		reading, ok = queryHyperXMouse(ep, true)
 	default:
 		// Auto-detect unlisted HyperX wireless revisions: try Cloud II, then Cloud Flight, then Flight S
 		if reading, ok = queryHyperXCloud2(ep, false); !ok {
@@ -647,6 +731,11 @@ func queryHyperXHeadset(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		return DeviceBattery{}, false
 	}
 
+	devType := model.typ
+	if devType == "" {
+		devType = TypeHeadset
+	}
+
 	lastKnown := -1
 	if reading.Level >= 0 {
 		lastKnown = reading.Level
@@ -655,7 +744,7 @@ func queryHyperXHeadset(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
 		Name:        hyperxDisplayName(ep, model.name),
 		Vendor:      "HyperX",
-		Type:        TypeHeadset,
+		Type:        devType,
 		Connection:  "2.4 GHz",
 		Level:       reading.Level,
 		LastKnown:   lastKnown,

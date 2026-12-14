@@ -62,8 +62,8 @@
 
 | Category | Protocols / Brands |
 | :--- | :--- |
-| **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), **Delux** (`M900 Pro`, `M800` / `M800 Pro`, M-series & Xenta `1D57` / `248A` / `3554:FB23` siblings including Attack Shark `X3/X6/X8/X11/V3/V6/R1`, Inphic `IN10`, Ninjutso Sora), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt), Razer Wireless, Glorious, ASUS ROG, Rapoo, Nordic 65B (Pulsar / Lamzu / Endgame Gear) |
-| **2.4 GHz Headsets** | MCHOSE (`V9 PRO`, `S9 PRO`, `G9 PRO`, `X9` BLK), HyperX Wireless (`Cloud Flight`, `Cloud Flight S`, `Cloud II`, `Cloud Alpha`, `Cloud III` / `III S`), SteelSeries, Corsair, JBL Quantum, Astro, Sony INZONE |
+| **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), **Delux** (`M400`, `M500`, `M600`, `M700`, `M800` / `M800 Pro`, `M900 Pro`, M-series & Xenta `1D57` / `248A` / `3554` siblings including Attack Shark `X3/X6/X8/X11/V3/V6/R1`, Ajazz `AJ139/AJ159/AJ179/AJ199`, Redragon `King Pro / M916`, Inphic `IN10`, Ninjutso Sora), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt with `0x0005` Device Name), Razer Wireless (`txID 0x1F/0x3F` incl. Viper V3 Pro / DeathAdder V3 Pro / HyperPolling 8K), SteelSeries (`Aerox 3/5/9`, `Prime`, `Rival 3/650`), Corsair Slipstream / Bragi (`Harpoon`, `Dark Core`, `Katar`, `Ironclaw`, `Sabre`, `M75`), HyperX (`Pulsefire Haste`, `Haste 2`, `Dart`), Glorious, ASUS ROG, Rapoo, ROCCAT (`Kone Pro Air`, `Burst Pro Air`, `Kone XP Air`, `Kain 200`), Cooler Master (`MM712`, `MM731`, `MM831`), Zowie (`EC2-CW`, `U2`, `DW` series), Nordic 65B (Pulsar / Lamzu / Endgame Gear / Darmoshark / Redragon / Delux) |
+| **2.4 GHz Headsets** | MCHOSE (`V9 PRO`, `S9 PRO`, `G9 PRO`, `X9` BLK), Logitech G (`G PRO X / PRO X 2`, `G733`, `G535`, `G435`, `G533`, `G933 / G935` via HID++ `0x1F20`), HyperX Wireless (`Cloud Flight`, `Cloud Flight S`, `Cloud II`, `Cloud Alpha`, `Cloud III / III S`, `Cloud Core`, `Cloud Stinger Core / 2 / 3`), SteelSeries (`Arctis 1`, `Arctis 7 / 7+`, `Arctis 9`, `Arctis Pro`, `Arctis Nova 5 / 7 / Pro`), Corsair (`HS80 / HS80 Max`, `Virtuoso`, `HS55 / HS65`, `Void v2` via Bragi + legacy `Void / HS70`), Razer (`BlackShark V2 Pro`, `Barracuda / X / Pro`, `Kraken V3 Pro`, `Nari`), Sony INZONE & PlayStation (`Pulse 3D`, `Pulse Elite`), ASUS ROG (`Delta S`, `Strix Go 2.4`, `Pelta`), ROCCAT / Turtle Beach (`Elo 7.1 Air`, `Syn Pro Air`, `Stealth 600 / 700`), JBL Quantum, Astro |
 | **Keyboards** | Keychron (VIA Raw HID), SONiX / Aula / Ajazz 2.4 GHz & Bluetooth keyboards |
 | **Controllers** | Sony DualSense / DualSense Edge / DualShock 4 (USB & BT), Nintendo Switch Pro, 8BitDo 2.4G, XInput Wireless |
 | **Universal & Bluetooth** | Standard USB HID Battery Strength (`UP=0x06`/`U=0x20`, `0x84`/`0x85`), Native Windows Bluetooth PnP (`DEVPKEY_Bluetooth_Battery` keyed by `ContainerId`), BLE GATT Battery Service (`0x180F`/`0x2A19`), Google Fast Pair (`0xFE2C`) & Apple Continuity (`0x004C`) TWS decoders, Laptop ACPI battery |
@@ -111,13 +111,13 @@ Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
 
 ```powershell
-.\installer\build-msi.ps1 -Version 1.5.0
+.\installer\build-msi.ps1 -Version 1.6.0
 ```
 
 To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and use `Windows.ApplicationModel.StartupTask`):
 
 ```powershell
-.\packaging\msix\build-msix.ps1 -Version 1.5.0 -Arch both
+.\packaging\msix\build-msix.ps1 -Version 1.6.0 -Arch both
 ```
 
 ### CLI Diagnostics & Integration
@@ -133,7 +133,7 @@ go run . --quit   # cleanly close a running Vylt instance
 
 ## Releases (GitHub Actions)
 
-Pushing a version tag (e.g., `git tag v1.5.0 && git push origin v1.5.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
+Pushing a version tag (e.g., `git tag v1.6.0 && git push origin v1.6.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
 ## Privacy & License
 

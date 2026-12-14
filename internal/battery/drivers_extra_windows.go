@@ -39,11 +39,53 @@ func knownModelName(vid, pid uint16) string {
 		return "VXE / VGN Wireless Mouse"
 	case 0x3554FB23:
 		return "Delux Wireless Mouse"
-	// Delux M800 / M900 series
+	// Delux M400 / M800 / M900 series
 	case 0x248A5B2E, 0x248A5B2F:
 		return "Delux M800 Pro"
 	case 0x1D57FA65, 0x1D57FA24:
 		return "Delux M900 Pro"
+	// Logitech G Wireless Headsets
+	case 0x046D0A66:
+		return "Logitech G533 Wireless"
+	case 0x046D0A5B:
+		return "Logitech G933 Wireless"
+	case 0x046D0A87:
+		return "Logitech G935 Wireless"
+	case 0x046D0ABA:
+		return "Logitech G PRO X Wireless"
+	case 0x046D0AF7:
+		return "Logitech G PRO X 2 LIGHTSPEED"
+	case 0x046D0AB5, 0x046D0AFE:
+		return "Logitech G733 Wireless"
+	case 0x046D0AC4:
+		return "Logitech G535 Wireless"
+	case 0x046D0ADF:
+		return "Logitech G435 Wireless"
+	// Sony PlayStation Pulse Headsets
+	case 0x054C0CDA:
+		return "PlayStation Pulse 3D Wireless"
+	case 0x054C0E8A:
+		return "PlayStation Pulse Elite Wireless"
+	// ROCCAT / Turtle Beach
+	case 0x1E7D2C8E, 0x1E7D2C92:
+		return "ROCCAT Kone Pro Air"
+	case 0x1E7D2C96:
+		return "ROCCAT Burst Pro Air"
+	case 0x1E7D2C9A:
+		return "ROCCAT Kone XP Air"
+	case 0x1E7D2D5F:
+		return "ROCCAT Kain 200"
+	case 0x1E7D3A37:
+		return "ROCCAT Elo 7.1 Air"
+	case 0x1E7D3A3E:
+		return "ROCCAT Syn Pro Air"
+	// Cooler Master Wireless Mice
+	case 0x25160169, 0x2516016B:
+		return "Cooler Master MM712"
+	case 0x25160151, 0x25160153:
+		return "Cooler Master MM731"
+	case 0x25160111:
+		return "Cooler Master MM831"
 	// MCHOSE headsets
 	case 0x291D385D:
 		return "MCHOSE V9 PRO"
@@ -119,8 +161,29 @@ func tryExtraHIDDrivers(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		return querySonyInzone(ep)
 	}
 
-	// 9) Nordic / Compx 65-byte mice (Pulsar 0x3710, Lamzu 0x3554, Endgame Gear 0x3367, Darmoshark 0x248A)
-	if (ep.VendorID == 0x3710 || ep.VendorID == 0x3554 || ep.VendorID == 0x3367) && ep.UsagePage >= 0xFF00 && ep.FeatureReportLen == 65 {
+	// 9) Sony PlayStation Pulse 3D / Pulse Elite Headsets (VID 0x054C, PIDs 0x0CDA / 0x0E8A)
+	if ep.VendorID == 0x054C && (ep.ProductID == 0x0CDA || ep.ProductID == 0x0E8A) && ep.UsagePage >= 0xFF00 {
+		return querySonyPulse(ep)
+	}
+
+	// 10) ROCCAT / Turtle Beach Wireless Mice & Headsets (VID 0x1E7D / 0x10F5)
+	if (ep.VendorID == 0x1E7D || ep.VendorID == 0x10F5) && ep.UsagePage >= 0xFF00 {
+		return queryRoccatTurtleBeach(ep)
+	}
+
+	// 11) Cooler Master Wireless Mice (VID 0x2516 — MM712, MM731, MM831)
+	if ep.VendorID == 0x2516 && ep.UsagePage >= 0xFF00 && ep.OutputReportLen >= 16 {
+		return queryCoolerMasterMouse(ep)
+	}
+
+	// 12) Zowie Wireless Mice (VID 0x3057 — EC2-CW, U2, FK2-DW, S2-DW, ZA13-DW)
+	if ep.VendorID == 0x3057 && ep.UsagePage >= 0xFF00 && ep.OutputReportLen >= 16 {
+		return queryZowieMouse(ep)
+	}
+
+	// 13) Nordic / Compx 65-byte mice (Pulsar 0x3710, Lamzu/VGN/Delux 0x3554, Endgame Gear 0x3367,
+	// Darmoshark/Delux 0x248A, ATK/Delux Control Hub 0x373B, Redragon/Ajazz 0x25A7)
+	if (ep.VendorID == 0x3710 || ep.VendorID == 0x3554 || ep.VendorID == 0x3367 || ep.VendorID == 0x248A || ep.VendorID == 0x373B || ep.VendorID == 0x25A7) && ep.UsagePage >= 0xFF00 && ep.FeatureReportLen == 65 {
 		return queryNordic65Mouse(ep)
 	}
 
@@ -240,7 +303,8 @@ func queryGloriousMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	}, true
 }
 
-// queryAsusROG queries Asus ROG Omni / AimPoint wireless peripherals (0x12 0x07 battery command).
+// queryAsusROG queries Asus ROG Omni / AimPoint mice (0x12 0x07) and ROG wireless headsets
+// (ROG Delta S Wireless, ROG Strix Go 2.4, ROG Pelta via 0x12 0x05 / 0x03 0x05).
 func queryAsusROG(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	dev, err := hid.Open(ep)
 	if err != nil {
@@ -248,46 +312,59 @@ func queryAsusROG(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	}
 	defer dev.Close()
 
-	dev.Flush()
-	req := make([]byte, int(ep.OutputReportLen))
-	req[0] = 0x00
-	req[1] = 0x12
-	req[2] = 0x07
-	if _, err := dev.Write(req, 250*time.Millisecond); err != nil {
-		return DeviceBattery{}, false
+	cmds := [][2]byte{
+		{0x12, 0x07}, // ROG mice & Omni receiver
+		{0x12, 0x05}, // ROG Delta S Wireless / Pelta
+		{0x03, 0x05}, // ROG Strix Go 2.4
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		resp, err := dev.Read(250 * time.Millisecond)
-		if err != nil || len(resp) < 6 {
-			break
+
+	for _, cmd := range cmds {
+		dev.Flush()
+		req := make([]byte, int(ep.OutputReportLen))
+		req[0] = 0x00
+		req[1] = cmd[0]
+		req[2] = cmd[1]
+		if _, err := dev.Write(req, 250*time.Millisecond); err != nil {
+			continue
 		}
-		if resp[1] == 0x12 && resp[2] == 0x07 {
-			lvl := int(resp[4])
-			if lvl >= 0 && lvl <= 100 {
-				now := time.Now()
-				state := StateDischarging
-				if resp[3] == 0x01 {
-					if lvl >= 100 {
-						state = StateFull
-					} else {
-						state = StateCharging
+		for attempt := 0; attempt < 3; attempt++ {
+			resp, err := dev.Read(250 * time.Millisecond)
+			if err != nil || len(resp) < 6 {
+				break
+			}
+			if resp[1] == cmd[0] && resp[2] == cmd[1] {
+				lvl := int(resp[4])
+				if lvl >= 0 && lvl <= 100 {
+					now := time.Now()
+					state := StateDischarging
+					if resp[3] == 0x01 {
+						if lvl >= 100 {
+							state = StateFull
+						} else {
+							state = StateCharging
+						}
 					}
+					name := cleanHIDDeviceName(ep)
+					devType := guessDeviceType(name)
+					if cmd[1] == 0x05 && devType == TypeOther {
+						devType = TypeHeadset
+					}
+					return DeviceBattery{
+						ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+						Name:        name,
+						Vendor:      "ASUS ROG",
+						Type:        devType,
+						Connection:  "2.4 GHz",
+						Level:       lvl,
+						LastKnown:   lvl,
+						ConfirmedAt: now,
+						State:       state,
+						VID:         ep.VendorID,
+						PID:         ep.ProductID,
+						Protocol:    "ASUS ROG HID",
+						LastUpdated: now,
+					}, true
 				}
-				return DeviceBattery{
-					ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
-					Name:        cleanHIDDeviceName(ep),
-					Vendor:      "ASUS ROG",
-					Type:        guessDeviceType(cleanHIDDeviceName(ep)),
-					Connection:  "2.4 GHz",
-					Level:       lvl,
-					LastKnown:   lvl,
-					ConfirmedAt: now,
-					State:       state,
-					VID:         ep.VendorID,
-					PID:         ep.ProductID,
-					Protocol:    "ASUS ROG HID",
-					LastUpdated: now,
-				}, true
 			}
 		}
 	}
@@ -593,6 +670,12 @@ func queryNordic65Mouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 			vendor = "Lamzu / VGN"
 		case 0x3367:
 			vendor = "Endgame Gear"
+		case 0x248A:
+			vendor = "Darmoshark / Delux"
+		case 0x373B:
+			vendor = "ATK / Delux"
+		case 0x25A7:
+			vendor = "Redragon"
 		}
 	}
 	return DeviceBattery{
@@ -610,4 +693,273 @@ func queryNordic65Mouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		Protocol:    "Nordic 65B HID",
 		LastUpdated: now,
 	}, true
+}
+
+// querySonyPulse queries Sony PlayStation Pulse 3D (054C:0CDA) and Pulse Elite (054C:0E8A) USB dongles.
+func querySonyPulse(ep hid.DeviceInfo) (DeviceBattery, bool) {
+	if ep.OutputReportLen < 8 || ep.InputReportLen < 8 {
+		return DeviceBattery{}, false
+	}
+	dev, err := hid.Open(ep)
+	if err != nil {
+		return DeviceBattery{}, false
+	}
+	defer dev.Close()
+
+	dev.Flush()
+	req := make([]byte, int(ep.OutputReportLen))
+	req[0] = 0x10
+	req[1] = 0x00
+	if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
+		return DeviceBattery{}, false
+	}
+	resp, err := dev.Read(300 * time.Millisecond)
+	if err != nil || len(resp) < 6 {
+		return DeviceBattery{}, false
+	}
+	lvl, state, ok := parseSonyPulseReply(resp)
+	if !ok {
+		return DeviceBattery{}, false
+	}
+	now := time.Now()
+	return DeviceBattery{
+		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+		Name:        cleanHIDDeviceName(ep),
+		Vendor:      "PlayStation",
+		Type:        TypeHeadset,
+		Connection:  "2.4 GHz",
+		Level:       lvl,
+		LastKnown:   lvl,
+		ConfirmedAt: now,
+		State:       state,
+		VID:         ep.VendorID,
+		PID:         ep.ProductID,
+		Protocol:    "PlayStation Pulse HID",
+		LastUpdated: now,
+	}, true
+}
+
+func parseSonyPulseReply(resp []byte) (lvl int, state ChargeState, ok bool) {
+	if len(resp) < 6 {
+		return -1, StateUnknown, false
+	}
+	if resp[0] == 0x10 && resp[4] <= 100 {
+		lvl = int(resp[4])
+		state = StateDischarging
+		if resp[5] == 0x01 {
+			if lvl >= 100 {
+				state = StateFull
+			} else {
+				state = StateCharging
+			}
+		}
+		return lvl, state, true
+	}
+	return -1, StateUnknown, false
+}
+
+// queryRoccatTurtleBeach queries ROCCAT / Turtle Beach wireless mice (Kone Pro Air, Burst Pro Air,
+// Kone XP Air, Kain 200) and headsets (Elo 7.1 Air, Syn Pro Air, Stealth 600/700).
+func queryRoccatTurtleBeach(ep hid.DeviceInfo) (DeviceBattery, bool) {
+	// 1) ROCCAT Wireless Mice via 65B / 16B Feature Report 0x09 (battery status)
+	if ep.VendorID == 0x1E7D && ep.FeatureReportLen >= 8 {
+		if dev, err := hid.OpenFeature(ep); err == nil {
+			defer dev.Close()
+			if resp, err := dev.GetFeature(0x09); err == nil && len(resp) >= 6 && resp[0] == 0x09 && resp[4] <= 100 {
+				lvl := int(resp[4])
+				now := time.Now()
+				st := StateDischarging
+				if resp[3] == 0x01 {
+					if lvl >= 100 {
+						st = StateFull
+					} else {
+						st = StateCharging
+					}
+				}
+				return DeviceBattery{
+					ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+					Name:        cleanHIDDeviceName(ep),
+					Vendor:      "ROCCAT",
+					Type:        TypeMouse,
+					Connection:  "2.4 GHz",
+					Level:       lvl,
+					LastKnown:   lvl,
+					ConfirmedAt: now,
+					State:       st,
+					VID:         ep.VendorID,
+					PID:         ep.ProductID,
+					Protocol:    "ROCCAT HID",
+					LastUpdated: now,
+				}, true
+			}
+		}
+	}
+
+	// 2) ROCCAT / Turtle Beach Wireless Headsets (Elo 7.1 Air, Syn Pro Air, Stealth 600/700)
+	if ep.OutputReportLen >= 16 && ep.InputReportLen >= 8 {
+		dev, err := hid.Open(ep)
+		if err != nil {
+			return DeviceBattery{}, false
+		}
+		defer dev.Close()
+
+		dev.Flush()
+		req := make([]byte, int(ep.OutputReportLen))
+		req[0] = 0xFF
+		req[1] = 0x04
+		if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
+			return DeviceBattery{}, false
+		}
+		resp, err := dev.Read(250 * time.Millisecond)
+		if err == nil && len(resp) >= 5 && resp[0] == 0xFF && resp[1] == 0x04 && resp[3] <= 100 {
+			lvl := int(resp[3])
+			now := time.Now()
+			st := StateDischarging
+			if resp[4] == 0x01 {
+				if lvl >= 100 {
+					st = StateFull
+				} else {
+					st = StateCharging
+				}
+			}
+			vendor := "ROCCAT"
+			if ep.VendorID == 0x10F5 {
+				vendor = "Turtle Beach"
+			}
+			return DeviceBattery{
+				ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+				Name:        cleanHIDDeviceName(ep),
+				Vendor:      vendor,
+				Type:        TypeHeadset,
+				Connection:  "2.4 GHz",
+				Level:       lvl,
+				LastKnown:   lvl,
+				ConfirmedAt: now,
+				State:       st,
+				VID:         ep.VendorID,
+				PID:         ep.ProductID,
+				Protocol:    "Turtle Beach / ROCCAT HID",
+				LastUpdated: now,
+			}, true
+		}
+	}
+	return DeviceBattery{}, false
+}
+
+// queryCoolerMasterMouse queries Cooler Master MM712 / MM731 / MM831 wireless mice (0x52 0x01 0x01).
+func queryCoolerMasterMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
+	dev, err := hid.Open(ep)
+	if err != nil {
+		return DeviceBattery{}, false
+	}
+	defer dev.Close()
+
+	dev.Flush()
+	req := make([]byte, int(ep.OutputReportLen))
+	req[0] = 0x00
+	req[1] = 0x52
+	req[2] = 0x01
+	req[3] = 0x01
+	if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
+		return DeviceBattery{}, false
+	}
+	resp, err := dev.Read(250 * time.Millisecond)
+	if err != nil {
+		return DeviceBattery{}, false
+	}
+	lvl, st, ok := parseCoolerMasterReply(resp)
+	if !ok {
+		return DeviceBattery{}, false
+	}
+	now := time.Now()
+	return DeviceBattery{
+		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+		Name:        cleanHIDDeviceName(ep),
+		Vendor:      "Cooler Master",
+		Type:        TypeMouse,
+		Connection:  "2.4 GHz",
+		Level:       lvl,
+		LastKnown:   lvl,
+		ConfirmedAt: now,
+		State:       st,
+		VID:         ep.VendorID,
+		PID:         ep.ProductID,
+		Protocol:    "Cooler Master HID",
+		LastUpdated: now,
+	}, true
+}
+
+func parseCoolerMasterReply(resp []byte) (lvl int, state ChargeState, ok bool) {
+	if len(resp) < 6 {
+		return -1, StateUnknown, false
+	}
+	offset := 0
+	if resp[0] == 0x00 && resp[1] == 0x52 {
+		offset = 1
+	} else if resp[0] != 0x52 {
+		return -1, StateUnknown, false
+	}
+	if len(resp) < offset+5 || resp[offset+1] != 0x01 || resp[offset+3] > 100 {
+		return -1, StateUnknown, false
+	}
+	lvl = int(resp[offset+3])
+	state = StateDischarging
+	if resp[offset+4] == 0x01 {
+		if lvl >= 100 {
+			state = StateFull
+		} else {
+			state = StateCharging
+		}
+	}
+	return lvl, state, true
+}
+
+// queryZowieMouse queries BenQ Zowie wireless mice (EC2-CW, U2, FK2-DW, S2-DW, ZA13-DW).
+func queryZowieMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
+	dev, err := hid.Open(ep)
+	if err != nil {
+		return DeviceBattery{}, false
+	}
+	defer dev.Close()
+
+	dev.Flush()
+	req := make([]byte, int(ep.OutputReportLen))
+	req[0] = 0x00
+	req[1] = 0x02
+	req[2] = 0x04
+	if _, err := dev.Write(req, 200*time.Millisecond); err != nil {
+		return DeviceBattery{}, false
+	}
+	resp, err := dev.Read(250 * time.Millisecond)
+	if err != nil || len(resp) < 6 {
+		return DeviceBattery{}, false
+	}
+	if resp[1] == 0x02 && resp[2] == 0x04 && resp[4] <= 100 {
+		lvl := int(resp[4])
+		now := time.Now()
+		st := StateDischarging
+		if resp[5] == 0x01 {
+			if lvl >= 100 {
+				st = StateFull
+			} else {
+				st = StateCharging
+			}
+		}
+		return DeviceBattery{
+			ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+			Name:        cleanHIDDeviceName(ep),
+			Vendor:      "Zowie",
+			Type:        TypeMouse,
+			Connection:  "2.4 GHz",
+			Level:       lvl,
+			LastKnown:   lvl,
+			ConfirmedAt: now,
+			State:       st,
+			VID:         ep.VendorID,
+			PID:         ep.ProductID,
+			Protocol:    "Zowie HID",
+			LastUpdated: now,
+		}, true
+	}
+	return DeviceBattery{}, false
 }

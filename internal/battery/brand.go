@@ -136,11 +136,11 @@ func DetectBrand(d DeviceBattery) BrandInfo {
 		return BrandInfo{ID: BrandAttackShark, Label: "Attack Shark"}
 	case strings.Contains(haystack, "atk") || strings.Contains(haystack, "vxe"):
 		return BrandInfo{ID: BrandATK, Label: "ATK"}
-	case strings.Contains(haystack, "redragon"):
+	case strings.Contains(haystack, "redragon") || strings.Contains(haystack, "m916") || strings.Contains(haystack, "king pro") || strings.Contains(haystack, "zeus pro"):
 		return BrandInfo{ID: BrandRedragon, Label: "Redragon"}
 	case strings.Contains(haystack, "aula"):
 		return BrandInfo{ID: BrandAula, Label: "Aula"}
-	case strings.Contains(haystack, "ajazz") || strings.Contains(haystack, "a-jazz"):
+	case strings.Contains(haystack, "ajazz") || strings.Contains(haystack, "a-jazz") || strings.Contains(haystack, "aj139") || strings.Contains(haystack, "aj159") || strings.Contains(haystack, "aj179") || strings.Contains(haystack, "aj199"):
 		return BrandInfo{ID: BrandAjazz, Label: "Ajazz"}
 	case strings.Contains(haystack, "wooting"):
 		return BrandInfo{ID: BrandWooting, Label: "Wooting"}
@@ -158,17 +158,17 @@ func DetectBrand(d DeviceBattery) BrandInfo {
 		return BrandInfo{ID: BrandBose, Label: "Bose", IsWordmark: true}
 	case strings.Contains(haystack, "dareu"):
 		return BrandInfo{ID: BrandDareu, Label: "Dareu"}
-	case strings.Contains(haystack, "logitech") || strings.Contains(haystack, "g pro") || strings.Contains(haystack, "mx master") || strings.Contains(haystack, "mx anywhere") || strings.Contains(haystack, "lightspeed"):
+	case strings.Contains(haystack, "logitech") || strings.Contains(haystack, "g pro") || strings.Contains(haystack, "mx master") || strings.Contains(haystack, "mx anywhere") || strings.Contains(haystack, "lightspeed") || strings.Contains(haystack, "g733") || strings.Contains(haystack, "g435") || strings.Contains(haystack, "g535") || strings.Contains(haystack, "g533") || strings.Contains(haystack, "g933") || strings.Contains(haystack, "g935") || strings.Contains(haystack, "g305") || strings.Contains(haystack, "g502"):
 		return BrandInfo{ID: BrandLogitech, Label: "Logitech"}
-	case strings.Contains(haystack, "razer") || strings.Contains(haystack, "viper") || strings.Contains(haystack, "deathadder") || strings.Contains(haystack, "blackshark"):
+	case strings.Contains(haystack, "razer") || strings.Contains(haystack, "viper") || strings.Contains(haystack, "deathadder") || strings.Contains(haystack, "blackshark") || strings.Contains(haystack, "barracuda") || strings.Contains(haystack, "kraken") || strings.Contains(haystack, "basilisk") || strings.Contains(haystack, "orochi") || strings.Contains(haystack, "nari"):
 		return BrandInfo{ID: BrandRazer, Label: "Razer"}
-	case strings.Contains(haystack, "steelseries") || strings.Contains(haystack, "arctis") || strings.Contains(haystack, "aerox"):
+	case strings.Contains(haystack, "steelseries") || strings.Contains(haystack, "arctis") || strings.Contains(haystack, "aerox") || strings.Contains(haystack, "rival "):
 		return BrandInfo{ID: BrandSteelSeries, Label: "SteelSeries"}
-	case strings.Contains(haystack, "corsair"):
+	case strings.Contains(haystack, "corsair") || strings.Contains(haystack, "virtuoso") || strings.Contains(haystack, "hs80") || strings.Contains(haystack, "hs70") || strings.Contains(haystack, "hs65") || strings.Contains(haystack, "hs55") || strings.Contains(haystack, "dark core") || strings.Contains(haystack, "harpoon") || strings.Contains(haystack, "katar") || strings.Contains(haystack, "ironclaw"):
 		return BrandInfo{ID: BrandCorsair, Label: "Corsair"}
-	case strings.Contains(haystack, "hyperx"):
+	case strings.Contains(haystack, "hyperx") || strings.Contains(haystack, "pulsefire") || strings.Contains(haystack, "cloud flight") || strings.Contains(haystack, "cloud alpha") || strings.Contains(haystack, "cloud stinger"):
 		return BrandInfo{ID: BrandHyperX, Label: "HyperX", IsWordmark: true}
-	case strings.Contains(haystack, "dualsense") || strings.Contains(haystack, "dualshock") || strings.Contains(haystack, "playstation"):
+	case strings.Contains(haystack, "dualsense") || strings.Contains(haystack, "dualshock") || strings.Contains(haystack, "playstation") || strings.Contains(haystack, "pulse 3d") || strings.Contains(haystack, "pulse elite"):
 		return BrandInfo{ID: BrandPlayStation, Label: "PlayStation"}
 	case strings.Contains(haystack, "sony") || strings.Contains(haystack, "inzone") || strings.Contains(haystack, "wh-1000") || strings.Contains(haystack, "wf-1000"):
 		return BrandInfo{ID: BrandSony, Label: "Sony", IsWordmark: true}

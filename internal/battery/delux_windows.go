@@ -86,15 +86,38 @@ func parseDeluxM800Info(r []byte) (deluxM800Reading, bool) {
 }
 
 func deluxM800ModelName(product string, model [4]byte) (name, vendor string) {
-	if strings.Contains(strings.ToLower(product), "sora") {
+	lowerProd := strings.ToLower(strings.TrimSpace(product))
+	if strings.Contains(lowerProd, "sora") {
 		return "Ninjutso Sora", "Ninjutso"
 	}
+	if strings.Contains(lowerProd, "m400") {
+		return "Delux M400", "Delux"
+	}
+	if strings.Contains(lowerProd, "m600") {
+		return "Delux M600", "Delux"
+	}
+	if strings.Contains(lowerProd, "m500") {
+		return "Delux M500", "Delux"
+	}
+	if strings.Contains(lowerProd, "m700") {
+		return "Delux M700", "Delux"
+	}
 	tag := strings.TrimRight(string(model[:]), "\x00 ")
-	switch tag {
+	switch strings.ToUpper(tag) {
+	case "M400":
+		return "Delux M400", "Delux"
+	case "M500":
+		return "Delux M500", "Delux"
+	case "M600":
+		return "Delux M600", "Delux"
+	case "M700":
+		return "Delux M700", "Delux"
 	case "M800":
 		return "Delux M800", "Delux"
 	case "M802":
 		return "Delux M800 Pro", "Delux"
+	case "M900":
+		return "Delux M900 Pro", "Delux"
 	default:
 		if strings.HasPrefix(strings.ToUpper(tag), "M") && len(tag) >= 4 {
 			return "Delux " + tag, "Delux"
@@ -223,7 +246,15 @@ func isXentaReceiverPID(pid uint16) bool {
 }
 
 func isXentaCandidateEndpoint(ep hid.DeviceInfo) bool {
-	return ep.VendorID == xentaVID && isXentaMousePID(ep.ProductID) && ep.UsagePage == 0x000A && ep.InputReportLen >= 5
+	if ep.VendorID != xentaVID || ep.UsagePage != 0x000A || ep.InputReportLen < 5 {
+		return false
+	}
+	if isXentaMousePID(ep.ProductID) {
+		return true
+	}
+	// Accept unlisted Delux M-series / M400 revisions on the Xenta 1D57 platform
+	lower := strings.ToLower(ep.Product + " " + ep.Manufacturer)
+	return strings.Contains(lower, "delux") || strings.Contains(lower, "m400")
 }
 
 // parseXentaFrame decodes one passive 5-byte Input Report 0x03 frame (`03 <model> <event> <b3> <b4>`).
@@ -296,8 +327,27 @@ func xentaScalePercent(pid uint16, model byte, product string, rawLevel int) int
 
 func xentaModelInfo(pid uint16, model byte, hasModel bool, product string) (name, vendor string) {
 	prodTrim := strings.TrimSpace(product)
+	prodLower := strings.ToLower(prodTrim)
 	if pid == xentaRxPID && strings.EqualFold(prodTrim, "MS420DS") {
 		return "DELL MS420DS", "Dell"
+	}
+	if strings.Contains(prodLower, "m400") {
+		return "Delux M400", "Delux"
+	}
+	if strings.Contains(prodLower, "m500") {
+		return "Delux M500", "Delux"
+	}
+	if strings.Contains(prodLower, "m600") {
+		return "Delux M600", "Delux"
+	}
+	if strings.Contains(prodLower, "m700") {
+		return "Delux M700", "Delux"
+	}
+	if strings.Contains(prodLower, "aj139") || strings.Contains(prodLower, "aj159") || strings.Contains(prodLower, "aj179") || strings.Contains(prodLower, "aj199") || strings.Contains(prodLower, "ajazz") {
+		return prodTrim, "Ajazz"
+	}
+	if strings.Contains(prodLower, "redragon") || strings.Contains(prodLower, "m916") || strings.Contains(prodLower, "king pro") {
+		return prodTrim, "Redragon"
 	}
 	if pid == deluxM900CablePID {
 		return "Delux M900 Pro", "Delux"
