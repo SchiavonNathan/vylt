@@ -62,9 +62,11 @@ const (
 
 	cmdOpen           = 1001
 	cmdRefresh        = 1002
-	cmdTaskbarWidget  = 1003
-	cmdTaskbarCompact = 1004
-	cmdResetWidgetPos = 1005
+	cmdTaskbarWidget     = 1003
+	cmdTaskbarCompact    = 1004
+	cmdTaskbarVyltLogo   = 1019
+	cmdTaskbarBrandBadge = 1018
+	cmdResetWidgetPos    = 1005
 	cmdMediaWidget    = 1014
 	cmdMediaCompactT  = 1015
 	cmdResetMediaPosT = 1016
@@ -892,6 +894,16 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 	appendItem(mfSeparator, 0, "")
 	appendItem(widgetFlag, cmdTaskbarWidget, tr.MenuShowBar)
 	appendItem(compactFlag, cmdTaskbarCompact, tr.MenuCompactBar)
+	vyltLogoFlag := uintptr(mfString | mfUnchecked)
+	if !c.TaskbarHideLogo {
+		vyltLogoFlag = mfString | mfChecked
+	}
+	appendItem(vyltLogoFlag, cmdTaskbarVyltLogo, tr.MenuVyltLogo)
+	brandBadgeFlag := uintptr(mfString | mfUnchecked)
+	if c.TaskbarBrandBadge {
+		brandBadgeFlag = mfString | mfChecked
+	}
+	appendItem(brandBadgeFlag, cmdTaskbarBrandBadge, tr.MenuBrandBadge)
 	appendItem(mfString, cmdResetWidgetPos, tr.MenuResetBarPos)
 	mediaFlag := uintptr(mfString | mfUnchecked)
 	if c.MediaWidget {
@@ -953,6 +965,18 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 		if a.widget != nil {
 			a.widget.ToggleCompact()
 		}
+	case cmdTaskbarVyltLogo:
+		_ = a.cfg.SetTaskbarHideLogo(!a.cfg.Get().TaskbarHideLogo)
+		if a.widget != nil {
+			a.widget.RefreshUI()
+		}
+		a.flyout.RefreshUI()
+	case cmdTaskbarBrandBadge:
+		_ = a.cfg.SetTaskbarBrandBadge(!a.cfg.Get().TaskbarBrandBadge)
+		if a.widget != nil {
+			a.widget.RefreshUI()
+		}
+		a.flyout.RefreshUI()
 	case cmdResetWidgetPos:
 		if a.widget != nil {
 			a.widget.ResetPosition()

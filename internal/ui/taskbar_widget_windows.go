@@ -488,6 +488,10 @@ const (
 // on the horizontal taskbar bar, sizing dynamically for 1/2/3-digit percentages and the optional
 // charging or full-charge badge so the status glyph never overlaps the "%" character (e.g. "100%⚡").
 func taskbarItemWidthLog(dev battery.DeviceBattery) float32 {
+	return taskbarItemWidthLogEx(dev, 0)
+}
+
+func taskbarItemWidthLogEx(dev battery.DeviceBattery, brandExtraW float32) float32 {
 	eff := dev.EffectiveLevel()
 	textW := float32(28) // 2-digit e.g. "85%"
 	if eff >= 100 {
@@ -495,11 +499,127 @@ func taskbarItemWidthLog(dev battery.DeviceBattery) float32 {
 	} else if eff >= 0 && eff < 10 {
 		textW = 22 // 1-digit e.g. "5%"
 	}
-	w := taskbarIconBoxLog + taskbarIconGapLog + textW
+	w := taskbarIconBoxLog + brandExtraW + taskbarIconGapLog + textW
 	if dev.State == battery.StateCharging || dev.State == battery.StateFull {
 		w += taskbarBadgeGapLog + taskbarBadgeWLog
 	}
 	return w
+}
+
+func (w *TaskbarWidget) showVyltLogo() bool {
+	return w == nil || w.cfg == nil || !w.cfg.Get().TaskbarHideLogo
+}
+
+func (w *TaskbarWidget) showBrandBadge() bool {
+	return w != nil && w.cfg != nil && w.cfg.Get().TaskbarBrandBadge
+}
+
+func (w *TaskbarWidget) resolveBrand(dev battery.DeviceBattery) battery.BrandInfo {
+	ov := ""
+	if w != nil && w.cfg != nil {
+		ov = w.cfg.CustomBrand(dev.ID)
+	}
+	return battery.ResolveBrand(dev, ov)
+}
+
+// taskbarBrandBadgeMetrics computes logical (96 DPI) dimensions and horizontal overhang
+// for the corner brand badge attached to the bottom-right of a taskbar peripheral icon.
+func taskbarBrandBadgeMetrics(brand battery.BrandInfo, iconBoxLog float32) (badgeW, badgeH, offsetX, extraW float32, ok bool) {
+	if brand.ID == battery.BrandUnknown || loadBrandMask(brand.ID) == nil {
+		return 0, 0, 0, 0, false
+	}
+	if brand.IsWordmark {
+		badgeH = 9.4
+		dw, _ := brandLogoBox(brand.ID, 12.4, 5.8)
+		badgeW = dw + 3.4
+		if badgeW < 10.6 {
+			badgeW = 10.6
+		}
+		if badgeW > 15.2 {
+			badgeW = 15.2
+		}
+		offsetX = iconBoxLog - badgeW*0.58
+	} else {
+		badgeH = 10.5
+		badgeW = 10.5
+		offsetX = iconBoxLog - badgeW*0.62
+	}
+	right := offsetX + badgeW
+	if right > iconBoxLog {
+		extraW = right - iconBoxLog
+	}
+	return badgeW, badgeH, offsetX, extraW, true
+}
+
+func (w *TaskbarWidget) itemBrandExtraW(dev battery.DeviceBattery) float32 {
+	if !w.showBrandBadge() {
+		return 0
+	}
+	_, _, _, extraW, ok := taskbarBrandBadgeMetrics(w.resolveBrand(dev), taskbarIconBoxLog)
+	if !ok {
+		return 0
+	}
+	return extraW
+}
+
+func (w *TaskbarWidget) itemWidthLog(dev battery.DeviceBattery) float32 {
+	return taskbarItemWidthLogEx(dev, w.itemBrandExtraW(dev))
+}
+
+// drawTaskbarDeviceIcon renders the peripheral icon and, when enabled and a brand is resolved,
+// overlays a crisp monochrome brand badge tucked into the bottom-right corner of the icon.
+func (w *TaskbarWidget) drawTaskbarDeviceIcon(c *canvas, dev battery.DeviceBattery, x, y, iconBoxLog, glyphLog, s float32, iconCol rgba, lightTaskbar bool) float32 {
+	showBadge := w.showBrandBadge()
+	var brand battery.BrandInfo
+	var bwLog, bhLog, offXLog, extraWLog float32
+	var hasBadge bool
+	if showBadge {
+		brand = w.resolveBrand(dev)
+		bwLog, bhLog, offXLog, extraWLog, hasBadge = taskbarBrandBadgeMetrics(brand, iconBoxLog)
+	}
+
+	drawY := y
+	if hasBadge {
+		// Nudge peripheral icon slightly up so the icon + bottom-right badge stays vertically balanced.
+		drawY -= 1.2 * s
+	}
+	c.DrawFluentDeviceIcon(dev.Type, x, drawY, iconBoxLog*s, glyphLog*s, iconCol)
+	if !hasBadge {
+		return 0
+	}
+
+	bw := bwLog * s
+	bh := bhLog * s
+	bx := x + offXLog*s
+	by := drawY + iconBoxLog*s - bh*0.64
+	if by+bh > float32(c.h)-1.0*s {
+		by = float32(c.h) - bh - 1.0*s
+	}
+
+	r := 3.4 * s
+	if r > bh/2 {
+		r = bh / 2
+	}
+	badgeBg := rgbaCol(22, 23, 27, 248)
+	badgeBdr := rgbaCol(255, 255, 255, 48)
+	badgeFg := rgb(246, 248, 250)
+	if lightTaskbar {
+		badgeBg = rgbaCol(244, 246, 250, 250)
+		badgeBdr = rgbaCol(15, 23, 42, 46)
+		badgeFg = rgb(24, 24, 28)
+	}
+
+	c.FillRoundedRect(bx, by, bw, bh, r, badgeBg)
+	c.StrokeRoundedRect(bx, by, bw, bh, r, 0.75*s, badgeBdr)
+
+	padX := 1.4 * s
+	padY := 1.4 * s
+	if brand.IsWordmark {
+		padX = 1.6 * s
+		padY = 1.6 * s
+	}
+	c.DrawBrandIcon(brand.ID, bx+padX, by+padY, bw-padX*2, bh-padY*2, badgeFg)
+	return extraWLog
 }
 
 // verticalRowHeightLog returns the logical height (at 96 DPI) for a single device row
@@ -535,8 +655,11 @@ func (w *TaskbarWidget) hitTestDeviceItemAt(clickX, clickY, s float32, vertical 
 	}
 	if vertical {
 		topPad := 7 * s
-		logoSz := 18 * s
-		curY := topPad + logoSz + 10*s
+		curY := topPad
+		if w.showVyltLogo() {
+			logoSz := 18 * s
+			curY = topPad + logoSz + 10*s
+		}
 		if clickY < curY-3*s {
 			return battery.DeviceBattery{}, 0, false
 		}
@@ -551,13 +674,16 @@ func (w *TaskbarWidget) hitTestDeviceItemAt(clickX, clickY, s float32, vertical 
 		return battery.DeviceBattery{}, 0, false
 	}
 
-	curX := (taskbarPadXLog + taskbarLogoSzLog + taskbarSepPreLog + 1 + taskbarSepPostLog) * s
+	curX := taskbarPadXLog * s
+	if w.showVyltLogo() {
+		curX = (taskbarPadXLog + taskbarLogoSzLog + taskbarSepPreLog + 1 + taskbarSepPostLog) * s
+	}
 	if clickX < curX-4*s {
 		return battery.DeviceBattery{}, 0, false
 	}
 	gap := taskbarItemGapLog * s
 	for _, dev := range items {
-		itemW := taskbarItemWidthLog(dev) * s
+		itemW := w.itemWidthLog(dev) * s
 		if clickX >= curX-4*s && clickX <= curX+itemW+4*s {
 			return dev, curX + itemW/2, true
 		}
@@ -807,19 +933,32 @@ func (w *TaskbarWidget) computeSizeForScale(devices []battery.DeviceBattery, com
 	height := int32(34 * s)
 	padX := taskbarPadXLog
 	logoW := taskbarLogoSzLog
+	showLogo := w.showVyltLogo()
 
 	var widthLog float32
 	if compact {
-		widthLog = padX + logoW + 7 + 38 + padX
+		if showLogo {
+			widthLog = padX + logoW + 7 + 38 + padX
+		} else {
+			widthLog = padX + 38 + padX
+		}
 	} else if len(items) == 0 {
-		widthLog = padX + logoW + 7 + 18 + padX
+		if showLogo {
+			widthLog = padX + logoW + 7 + 18 + padX
+		} else {
+			widthLog = padX + 18 + padX
+		}
 	} else {
-		widthLog = padX + logoW + taskbarSepPreLog + 1 + taskbarSepPostLog
+		if showLogo {
+			widthLog = padX + logoW + taskbarSepPreLog + 1 + taskbarSepPostLog
+		} else {
+			widthLog = padX
+		}
 		for i, dev := range items {
 			if i > 0 {
 				widthLog += taskbarItemGapLog
 			}
-			widthLog += taskbarItemWidthLog(dev)
+			widthLog += w.itemWidthLog(dev)
 		}
 		widthLog += padX
 	}
@@ -863,17 +1002,30 @@ func (w *TaskbarWidget) computeSizeForTarget(devices []battery.DeviceBattery, co
 	}
 
 	items := w.taskbarDevicesToShow(devices)
+	showLogo := w.showVyltLogo()
 	topPad := float32(7)
 	logoSz := float32(18)
 	botPad := float32(7)
 	var hLog float32
 	if compact {
-		hLog = topPad + logoSz + 8 + 18 + botPad
+		if showLogo {
+			hLog = topPad + logoSz + 8 + 18 + botPad
+		} else {
+			hLog = topPad + 18 + botPad
+		}
 	} else if len(items) == 0 {
-		hLog = topPad + logoSz + 8 + 16 + botPad
+		if showLogo {
+			hLog = topPad + logoSz + 8 + 16 + botPad
+		} else {
+			hLog = topPad + 16 + botPad
+		}
 	} else {
 		rowH := verticalRowHeightLog(float32(bw), s)
-		hLog = topPad + logoSz + 10 + float32(len(items))*rowH + float32(len(items)-1)*4 + botPad
+		headerH := topPad
+		if showLogo {
+			headerH = topPad + logoSz + 10
+		}
+		hLog = headerH + float32(len(items))*rowH + float32(len(items)-1)*4 + botPad
 	}
 	return bw, int32(hLog * s)
 }
@@ -1339,19 +1491,22 @@ func (w *TaskbarWidget) renderToCanvasOriented(c *canvas, devices []battery.Devi
 	}
 	tbFont := "Segoe UI"
 	items := w.taskbarDevicesToShow(devices)
+	showLogo := w.showVyltLogo()
 
 	if vertical {
 		topPad := 7 * s
-		logoSz := 18 * s
-		c.DrawVyltLogo((cw-logoSz)/2, topPad, logoSz, logoCol, logoCol)
+		curY := topPad
+		if showLogo {
+			logoSz := 18 * s
+			c.DrawVyltLogo((cw-logoSz)/2, topPad, logoSz, logoCol, logoCol)
 
-		// Subtle horizontal hairline divider beneath the logo
-		sepW := min32(cw-14*s, 26*s)
-		if sepW > 8*s {
-			c.FillRoundedRect((cw-sepW)/2, topPad+logoSz+4*s, sepW, 1*s, 0.5*s, sepCol)
+			// Subtle horizontal hairline divider beneath the logo
+			sepW := min32(cw-14*s, 26*s)
+			if sepW > 8*s {
+				c.FillRoundedRect((cw-sepW)/2, topPad+logoSz+4*s, sepW, 1*s, 0.5*s, sepCol)
+			}
+			curY = topPad + logoSz + 10*s
 		}
-
-		curY := topPad + logoSz + 10*s
 		if compact {
 			lowest, charging := battery.LowestEffectiveLevel(items)
 			txtCol := fg
@@ -1408,24 +1563,38 @@ func (w *TaskbarWidget) renderToCanvasOriented(c *canvas, devices []battery.Devi
 
 			if slim {
 				// Slim vertical taskbar (< 54px): centered icon stacked above centered %
-				icBox := 13 * s
-				c.DrawFluentDeviceIcon(dev.Type, (cw-icBox)/2, curY+1*s, icBox, 12*s, iconCol)
+				icBoxLog := float32(13)
+				extraWLog := float32(0)
+				if w.showBrandBadge() {
+					if _, _, _, ew, ok := taskbarBrandBadgeMetrics(w.resolveBrand(dev), icBoxLog); ok {
+						extraWLog = ew
+					}
+				}
+				w.drawTaskbarDeviceIcon(c, dev, (cw-(icBoxLog+extraWLog)*s)/2, curY+1*s, icBoxLog, 12, s, iconCol, lightTaskbar)
 				c.DrawTextAlpha(tbFont, pctTxt, 1*s, curY+14.5*s, cw-2*s, 14*s, 9.8*s, fwSemibold, txtCol, dtCenter)
 			} else {
 				// Standard vertical taskbar (>= 54px): inline icon + percentage centered in row
-				icBox := 13 * s
+				icBoxLog := float32(13)
+				icBox := icBoxLog * s
+				extraWLog := float32(0)
+				if w.showBrandBadge() {
+					if _, _, _, ew, ok := taskbarBrandBadgeMetrics(w.resolveBrand(dev), icBoxLog); ok {
+						extraWLog = ew
+					}
+				}
 				fontSz := 10.6 * s
 				if effLvl >= 100 {
 					fontSz = 9.8 * s
 				}
 				txtW := c.MeasureUIText(pctTxt, fontSz, fwSemibold)
-				contentW := icBox + 3*s + txtW
+				contentW := icBox + extraWLog*s + 3*s + txtW
 				startX := (cw - contentW) / 2
 				if startX < 3*s {
 					startX = 3 * s
 				}
-				c.DrawFluentDeviceIcon(dev.Type, startX, curY+(rowH-icBox)/2, icBox, 12*s, iconCol)
-				c.DrawTextAlpha(tbFont, pctTxt, startX+icBox+3*s, curY-0.5*s, cw-(startX+icBox+3*s)-2*s, rowH, fontSz, fwSemibold, txtCol, dtLeft)
+				w.drawTaskbarDeviceIcon(c, dev, startX, curY+(rowH-icBox)/2, icBoxLog, 12, s, iconCol, lightTaskbar)
+				txtStartX := startX + icBox + extraWLog*s + 3*s
+				c.DrawTextAlpha(tbFont, pctTxt, txtStartX, curY-0.5*s, cw-txtStartX-2*s, rowH, fontSz, fwSemibold, txtCol, dtLeft)
 			}
 			curY += rowH + gap
 		}
@@ -1445,36 +1614,47 @@ func (w *TaskbarWidget) renderToCanvasOriented(c *canvas, devices []battery.Devi
 		} else if lowest <= 15 {
 			txtCol = pal.critical
 		}
-		c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logoCol, logoCol)
-
 		pctTxt := "—"
 		if lowest >= 0 {
 			pctTxt = fmt.Sprintf("%d%%", lowest)
 		}
-		c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+7*s, -0.6*s, 38*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
+		if showLogo {
+			c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logoCol, logoCol)
+			c.DrawTextAlpha(tbFont, pctTxt, padX+logoSz+7*s, -0.6*s, 38*s, ch, 12.2*s, fwSemibold, txtCol, dtLeft)
+		} else {
+			c.DrawTextAlpha(tbFont, pctTxt, padX, -0.6*s, cw-padX*2, ch, 12.2*s, fwSemibold, txtCol, dtCenter)
+		}
 		return
 	}
 
-	c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logoCol, logoCol)
+	if showLogo {
+		c.DrawVyltLogo(padX, (ch-logoSz)/2, logoSz, logoCol, logoCol)
+	}
 
 	if len(items) == 0 {
-		c.DrawTextAlpha(tbFont, "—", padX+logoSz+7*s, -0.6*s, 18*s, ch, 12.5*s, fwSemibold, muted, dtCenter)
+		if showLogo {
+			c.DrawTextAlpha(tbFont, "—", padX+logoSz+7*s, -0.6*s, 18*s, ch, 12.5*s, fwSemibold, muted, dtCenter)
+		} else {
+			c.DrawTextAlpha(tbFont, "—", padX, -0.6*s, cw-padX*2, ch, 12.5*s, fwSemibold, muted, dtCenter)
+		}
 		return
 	}
 
-	// Crisp subtle vertical hairline separator between Vylt emblem and device readouts
-	sepX := padX + logoSz + taskbarSepPreLog*s
-	sepH := 14 * s
-	c.FillRoundedRect(sepX, (ch-sepH)/2, 1*s, sepH, 0.5*s, sepCol)
-
-	curX := sepX + (1+taskbarSepPostLog)*s
+	curX := padX
+	if showLogo {
+		// Crisp subtle vertical hairline separator between Vylt emblem and device readouts
+		sepX := padX + logoSz + taskbarSepPreLog*s
+		sepH := 14 * s
+		c.FillRoundedRect(sepX, (ch-sepH)/2, 1*s, sepH, 0.5*s, sepCol)
+		curX = sepX + (1+taskbarSepPostLog)*s
+	}
 	gap := taskbarItemGapLog * s
 	iconBox := taskbarIconBoxLog * s
 	iconY := (ch - iconBox) / 2
 	txtY := -0.6 * s
 
 	for _, dev := range items {
-		itemW := taskbarItemWidthLog(dev) * s
+		itemW := w.itemWidthLog(dev) * s
 		effLvl := dev.EffectiveLevel()
 
 		iconCol := fg
@@ -1489,7 +1669,7 @@ func (w *TaskbarWidget) renderToCanvasOriented(c *canvas, devices []battery.Devi
 		} else if dev.Level < 0 {
 			iconCol = muted
 		}
-		c.DrawFluentDeviceIcon(dev.Type, curX, iconY, iconBox, 13.5*s, iconCol)
+		brandExtraW := w.drawTaskbarDeviceIcon(c, dev, curX, iconY, taskbarIconBoxLog, 13.5, s, iconCol, lightTaskbar) * s
 
 		pctTxt := fmt.Sprintf("%d%%", effLvl)
 		txtCol := fg
@@ -1498,10 +1678,10 @@ func (w *TaskbarWidget) renderToCanvasOriented(c *canvas, devices []battery.Devi
 		} else if dev.Level < 0 {
 			txtCol = muted
 		}
-		txtX := curX + iconBox + taskbarIconGapLog*s
+		txtX := curX + iconBox + brandExtraW + taskbarIconGapLog*s
 		txtW := c.MeasureUIText(pctTxt, 12.2*s, fwSemibold)
 		hasBadge := dev.State == battery.StateFull || dev.State == battery.StateCharging
-		maxTxtW := itemW - iconBox - taskbarIconGapLog*s
+		maxTxtW := itemW - iconBox - brandExtraW - taskbarIconGapLog*s
 		if hasBadge {
 			maxTxtW -= (taskbarBadgeGapLog + taskbarBadgeWLog) * s
 		}

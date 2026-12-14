@@ -3,6 +3,8 @@ package battery
 import (
 	"fmt"
 	"time"
+
+	"vylt/internal/i18n"
 )
 
 type DeviceType string
@@ -80,6 +82,8 @@ type DeviceBattery struct {
 	SubBatteries  []SubBattery `json:"sub_batteries,omitempty"`
 	State         ChargeState  `json:"state"`
 	VoltageMV     uint16       `json:"voltage_mv,omitempty"`
+	DPI           uint16       `json:"dpi,omitempty"`
+	PollingRateHz uint16       `json:"polling_rate_hz,omitempty"`
 	VID           uint16       `json:"vid,omitempty"`
 	PID           uint16       `json:"pid,omitempty"`
 	Protocol      string       `json:"protocol"`
@@ -95,32 +99,33 @@ func (d DeviceBattery) EffectiveLevel() int {
 	return d.LastKnown
 }
 
-// StatusLabel returns a concise Portuguese status label for the UI.
+// StatusLabel returns a concise localized status label for the UI and CLI.
 func (d DeviceBattery) StatusLabel() string {
+	tr := i18n.T()
 	switch d.State {
 	case StateCharging:
-		return "Carregando"
+		return tr.Charging
 	case StateFull:
-		return "Carga completa"
+		return tr.Full
 	case StateDischarging:
 		if d.VoltageMV > 0 {
-			return fmt.Sprintf("Em uso • %.2f V", float64(d.VoltageMV)/1000.0)
+			return fmt.Sprintf("%s • %.2f V", tr.InUse, float64(d.VoltageMV)/1000.0)
 		}
-		return "Em uso"
+		return tr.InUse
 	case StateSleeping:
 		if d.LastKnown >= 0 {
-			return "Em espera (última leitura)"
+			return tr.StatusSleepingCached
 		}
-		return "Em espera"
+		return tr.InStandby
 	case StateOffline:
 		if d.LastKnown >= 0 {
-			return "Desconectado (última leitura)"
+			return tr.StatusOfflineCached
 		}
-		return "Desligado / Em espera"
+		return tr.StatusOffOrStandby
 	default:
 		if d.Note != "" {
 			return d.Note
 		}
-		return "Dongle detectado"
+		return tr.StatusDongleDetected
 	}
 }

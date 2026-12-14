@@ -26,8 +26,12 @@ var (
 	procSetLayeredWindowAttributes = modUser32.NewProc("SetLayeredWindowAttributes")
 	procOpenClipboard              = modUser32.NewProc("OpenClipboard")
 	procCloseClipboard             = modUser32.NewProc("CloseClipboard")
+	procEmptyClipboard             = modUser32.NewProc("EmptyClipboard")
+	procSetClipboardData           = modUser32.NewProc("SetClipboardData")
 	procGetClipboardData           = modUser32.NewProc("GetClipboardData")
 	procGetKeyState                = modUser32.NewProc("GetKeyState")
+	procGlobalAlloc                = modKernel.NewProc("GlobalAlloc")
+	procGlobalFree                 = modKernel.NewProc("GlobalFree")
 	procGlobalLock                 = modKernel.NewProc("GlobalLock")
 	procGlobalUnlock               = modKernel.NewProc("GlobalUnlock")
 )
@@ -466,12 +470,21 @@ func (f *Flyout) showBrandPickerMenu(dev battery.DeviceBattery) {
 	switch {
 	case cmd == brandCmdAuto:
 		_ = f.cfg.SetCustomBrand(dev.ID, "")
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	case cmd == brandCmdNone:
 		_ = f.cfg.SetCustomBrand(dev.ID, "none")
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	case cmd >= brandCmdBase && int(cmd-brandCmdBase) < len(brands):
 		_ = f.cfg.SetCustomBrand(dev.ID, string(brands[cmd-brandCmdBase].ID))
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
 }
@@ -662,6 +675,68 @@ func (f *Flyout) drawFocusedHitRing(c *canvas, pal uiPalette, s float32) {
 	}
 }
 
+func copyTextToClipboard(hwnd uintptr, text string) bool {
+	u16, err := syscall.UTF16FromString(text)
+	if err != nil || len(u16) == 0 {
+		return false
+	}
+	const gmemMoveable = 0x0002
+	byteLen := uintptr(len(u16) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return false
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+	copy(dst, u16)
+	procGlobalUnlock.Call(hMem)
+
+	ok, _, _ := procOpenClipboard.Call(hwnd)
+	if ok == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	res, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem)
+	if res == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	return true
+}
+
+func (f *Flyout) exportGitHubIssueMarkdown() {
+	tr := i18n.T()
+	if f.mgr == nil {
+		f.showBanner(tr.DiagFailedNotice, "", "", true, 4*time.Second)
+		return
+	}
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base, _ = os.UserConfigDir()
+	}
+	dir := filepath.Join(base, "Vylt")
+	_ = os.MkdirAll(dir, 0o755)
+	outPath := filepath.Join(dir, "vylt-issue-diagnostics.md")
+	md := f.mgr.BuildGitHubIssueMarkdown(updater.CurrentVersion, string(i18n.Current()))
+	if err := os.WriteFile(outPath, []byte(md), 0o644); err != nil {
+		f.showBanner(tr.DiagFailedNotice, "", "", true, 4*time.Second)
+		return
+	}
+	copied := copyTextToClipboard(f.hwnd, md)
+	openConfigFile(outPath)
+	if copied {
+		f.showBanner(tr.DiagMarkdownCopied, "", "", false, 4*time.Second)
+	} else {
+		f.showBanner(tr.DiagMarkdownSaved, "", "", false, 4*time.Second)
+	}
+}
+
 func (f *Flyout) exportDiagnostics() {
 	tr := i18n.T()
 	if f.mgr == nil {
@@ -749,7 +824,7 @@ func (f *Flyout) reportMissingDevice() {
 		outPath := filepath.Join(dir, "vylt-diagnostics.txt")
 		fullReport := f.mgr.BuildDiagnosticsReport(updater.CurrentVersion)
 		_ = os.WriteFile(outPath, []byte(fullReport), 0o644)
-		compactDiag = f.mgr.BuildCompactDiagnosticsSummary(updater.CurrentVersion)
+		compactDiag = battery.SanitizeDiagnosticText(f.mgr.BuildCompactDiagnosticsSummary(updater.CurrentVersion))
 	}
 	issueURL := BuildMissingDeviceIssueURL(updater.CurrentVersion, i18n.Current(), compactDiag)
 	openConfigFile(issueURL)

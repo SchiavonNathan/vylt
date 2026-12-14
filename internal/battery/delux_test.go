@@ -184,4 +184,25 @@ func TestDeluxEndpointsAndModelNames(t *testing.T) {
 	if name := knownModelName(0x3554, 0xFB23); name != "Delux Wireless Mouse" {
 		t.Fatalf("expected knownModelName for 3554:FB23, got %q", name)
 	}
+
+	// Delux M400 revisions: unlisted Telink 248A PID, Xenta 1D57 UP=0x000B, Beken 25A7, dock 2027
+	m400Telink := hid.DeviceInfo{VendorID: 0x248A, ProductID: 0x5B99, UsagePage: 0xFF00, Usage: 0x0001, FeatureReportLen: 33, Product: "Delux M400 Wireless"}
+	if !isDeluxM800Endpoint(m400Telink) {
+		t.Fatal("expected Delux M400 on unlisted 248A PID to match Delux M800/Telink endpoint")
+	}
+	m400Up0B := hid.DeviceInfo{VendorID: 0x1D57, ProductID: 0xFA99, UsagePage: 0x000B, InputReportLen: 5, Product: "Delux M400 2.4G"}
+	if !isXentaCandidateEndpoint(m400Up0B) || !isXentaReceiverEndpoint(m400Up0B) {
+		t.Fatal("expected Delux M400 on 1D57 UP=0x000B to match Xenta candidate and receiver")
+	}
+	m400Beken := hid.DeviceInfo{VendorID: 0x25A7, ProductID: 0xFA60, UsagePage: 0x000A, InputReportLen: 5, Product: "Delux M400"}
+	if !isXentaCandidateEndpoint(m400Beken) || !isXentaReceiverEndpoint(m400Beken) {
+		t.Fatal("expected Delux M400 on 25A7 UP=0x000A to match Xenta candidate and receiver")
+	}
+	m400Wired := hid.DeviceInfo{VendorID: 0x1D57, ProductID: 0xFA99, UsagePage: 0x000A, InputReportLen: 5, Product: "Delux M400 Wired"}
+	if isXentaReceiverEndpoint(m400Wired) {
+		t.Fatal("expected explicitly wired Delux M400 not to be treated as wireless receiver")
+	}
+	if !isXentaMousePID(0x2027) {
+		t.Fatal("expected 0x2027 dock/wired PID to be recognized as Xenta mouse PID")
+	}
 }

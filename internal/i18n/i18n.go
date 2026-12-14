@@ -31,8 +31,12 @@ type Strings struct {
 	ChargedMin  string // fmt %d
 	ChargedHr   string // fmt %d
 	ChargedDay  string // fmt %d
-	InUse          string
-	LastReading    string
+	InUse                string
+	LastReading          string
+	StatusSleepingCached string
+	StatusOfflineCached  string
+	StatusOffOrStandby   string
+	StatusDongleDetected string
 	ActiveCountFmt string // fmt %d
 	LowestBattery  string
 	DetailsKicker  string
@@ -52,8 +56,12 @@ type Strings struct {
 	DiagFailedNotice  string
 	ReportDeviceTitle string
 	ReportDeviceLink  string
-	ReportDeviceBtn   string
-	ReportDeviceOpen  string
+	ReportDeviceBtn    string
+	ReportDeviceOpen   string
+	DiagMarkdownTitle  string
+	DiagMarkdownBtn    string
+	DiagMarkdownCopied string
+	DiagMarkdownSaved  string
 
 	// First-run quick tips
 	OnboardTitle      string
@@ -159,6 +167,10 @@ type Strings struct {
 	TaskbarBar        string
 	UltraCompactMode  string
 	SubCompactMode    string
+	TaskbarVyltLogo   string
+	SubVyltLogo       string
+	TaskbarBrandBadge string
+	SubBrandBadge     string
 	TaskbarMonitor    string
 	MonitorPrimary    string
 	MonitorAll        string
@@ -230,9 +242,11 @@ type Strings struct {
 	TrayNoDevice     string
 	MenuOpenPanel    string
 	MenuRefreshNow   string
-	MenuShowBar      string
-	MenuCompactBar   string
-	MenuResetBarPos  string
+	MenuShowBar       string
+	MenuCompactBar    string
+	MenuVyltLogo      string
+	MenuBrandBadge    string
+	MenuResetBarPos   string
 	MenuShowMediaBar string
 	MenuMediaCompact string
 	MenuResetMediaPos string
@@ -307,8 +321,12 @@ var ptStrings = Strings{
 	ChargedMin:  "Carga há %dm",
 	ChargedHr:   "Carga há %dh",
 	ChargedDay:  "Carga há %dd",
-	InUse:          "Em uso",
-	LastReading:    "Última leitura",
+	InUse:                "Em uso",
+	LastReading:          "Última leitura",
+	StatusSleepingCached: "Em espera (última leitura)",
+	StatusOfflineCached:  "Desconectado (última leitura)",
+	StatusOffOrStandby:   "Desligado / Em espera",
+	StatusDongleDetected: "Dongle detectado",
 	ActiveCountFmt: "%d ativos",
 	LowestBattery:   "MENOR BATERIA",
 	DetailsKicker:   "DETALHES",
@@ -327,8 +345,12 @@ var ptStrings = Strings{
 	DiagFailedNotice:  "Falha ao salvar diagnóstico",
 	ReportDeviceTitle: "Não encontrou seu dispositivo?",
 	ReportDeviceLink:  "Não encontrou seu dispositivo? Abrir issue no GitHub ↗",
-	ReportDeviceBtn:   "GitHub ↗",
-	ReportDeviceOpen:  "Issue aberta no GitHub (diagnóstico salvo)",
+	ReportDeviceBtn:    "GitHub ↗",
+	ReportDeviceOpen:   "Issue aberta no GitHub (diagnóstico salvo)",
+	DiagMarkdownTitle:  "Diagnóstico Markdown (GitHub)",
+	DiagMarkdownBtn:    "Gerar .md",
+	DiagMarkdownCopied: "Markdown sanitizado copiado e salvo",
+	DiagMarkdownSaved:  "Markdown sanitizado salvo e aberto",
 
 	OnboardTitle:      "Dicas rápidas",
 	OnboardDismiss:    "Entendi",
@@ -427,6 +449,10 @@ var ptStrings = Strings{
 	TaskbarBar:        "Widget na barra",
 	UltraCompactMode:  "Modo compacto",
 	SubCompactMode:    "Apenas ícone e porcentagem",
+	TaskbarVyltLogo:   "Logo do Vylt na barra",
+	SubVyltLogo:       "Exibe o emblema do Vylt no widget",
+	TaskbarBrandBadge: "Logo da marca na barra",
+	SubBrandBadge:     "Exibe a marca no canto do ícone",
 	TaskbarMonitor:    "Monitor",
 	MonitorPrimary:    "Principal",
 	MonitorAll:        "Todos",
@@ -498,6 +524,8 @@ var ptStrings = Strings{
 	MenuRefreshNow:  "Atualizar Agora",
 	MenuShowBar:      "Mostrar Barra na Taskbar",
 	MenuCompactBar:   "Barra Ultra-compacta (só menor %)",
+	MenuVyltLogo:     "Logo do Vylt na Barra",
+	MenuBrandBadge:   "Logo da Marca no Ícone da Barra",
 	MenuResetBarPos:  "Redefinir Posição da Barra",
 	MenuShowMediaBar: "Mostrar Multimídia na Taskbar",
 	MenuMediaCompact: "Multimídia Ultra-compacta",
@@ -571,8 +599,12 @@ var enStrings = Strings{
 	ChargedMin:  "Charged %dm ago",
 	ChargedHr:   "Charged %dh ago",
 	ChargedDay:  "Charged %dd ago",
-	InUse:          "Active",
-	LastReading:    "Last reading",
+	InUse:                "Active",
+	LastReading:          "Last reading",
+	StatusSleepingCached: "Standby (last reading)",
+	StatusOfflineCached:  "Disconnected (last reading)",
+	StatusOffOrStandby:   "Powered off / Standby",
+	StatusDongleDetected: "Dongle detected",
 	ActiveCountFmt: "%d active",
 	LowestBattery:   "LOWEST BATTERY",
 	DetailsKicker:   "DETAILS",
@@ -591,8 +623,12 @@ var enStrings = Strings{
 	DiagFailedNotice:  "Failed to save diagnostics",
 	ReportDeviceTitle: "Device not found?",
 	ReportDeviceLink:  "Device not found? Open GitHub issue ↗",
-	ReportDeviceBtn:   "GitHub ↗",
-	ReportDeviceOpen:  "GitHub issue opened (diagnostics saved)",
+	ReportDeviceBtn:    "GitHub ↗",
+	ReportDeviceOpen:   "GitHub issue opened (diagnostics saved)",
+	DiagMarkdownTitle:  "GitHub Issue Report (Markdown)",
+	DiagMarkdownBtn:    "Export .md",
+	DiagMarkdownCopied: "Sanitized Markdown copied & saved",
+	DiagMarkdownSaved:  "Sanitized Markdown saved & opened",
 
 	OnboardTitle:      "Quick tips",
 	OnboardDismiss:    "Got it",
@@ -691,6 +727,10 @@ var enStrings = Strings{
 	TaskbarBar:        "Taskbar widget",
 	UltraCompactMode:  "Compact mode",
 	SubCompactMode:    "Icon and percentage only",
+	TaskbarVyltLogo:   "Vylt logo on taskbar",
+	SubVyltLogo:       "Show the Vylt emblem on the widget",
+	TaskbarBrandBadge: "Brand logo on taskbar",
+	SubBrandBadge:     "Show brand badge on icon corner",
 	TaskbarMonitor:    "Monitor",
 	MonitorPrimary:    "Primary",
 	MonitorAll:        "All",
@@ -762,6 +802,8 @@ var enStrings = Strings{
 	MenuRefreshNow:  "Refresh Now",
 	MenuShowBar:      "Show Taskbar Bar",
 	MenuCompactBar:   "Ultra-compact Bar (lowest %)",
+	MenuVyltLogo:     "Vylt Logo on Taskbar",
+	MenuBrandBadge:   "Brand Logo on Taskbar Icon",
 	MenuResetBarPos:  "Reset Bar Position",
 	MenuShowMediaBar: "Show Media on Taskbar",
 	MenuMediaCompact: "Ultra-compact Media",

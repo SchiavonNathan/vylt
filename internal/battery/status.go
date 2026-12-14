@@ -31,6 +31,8 @@ type StatusDevice struct {
 	State         ChargeState  `json:"state"`
 	Charging      bool         `json:"charging"`
 	VoltageMV     uint16       `json:"voltage_mv,omitempty"`
+	DPI           uint16       `json:"dpi,omitempty"`
+	PollingRateHz uint16       `json:"polling_rate_hz,omitempty"`
 	SubBatteries  []SubBattery `json:"sub_batteries,omitempty"`
 	Freshness     string       `json:"freshness"`
 	LastChargedAt string       `json:"last_charged_at,omitempty"`
@@ -60,9 +62,11 @@ func BuildStatusSnapshot(devices []DeviceBattery, source string, lowThreshold in
 			Level:        d.Level,
 			LastKnown:    d.LastKnown,
 			State:        d.State,
-			Charging:     d.State == StateCharging,
-			VoltageMV:    d.VoltageMV,
-			SubBatteries: d.SubBatteries,
+			Charging:      d.State == StateCharging,
+			VoltageMV:     d.VoltageMV,
+			DPI:           d.DPI,
+			PollingRateHz: d.PollingRateHz,
+			SubBatteries:  d.SubBatteries,
 			Freshness:    string(ClassifyFreshness(d.ConfirmedAt, now, pollDur)),
 		}
 		if !d.LastChargedAt.IsZero() {

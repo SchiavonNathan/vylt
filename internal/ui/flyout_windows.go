@@ -26,7 +26,7 @@ const (
 	flyoutHeroH         float32 = 90
 	flyoutTileH         float32 = 110
 	flyoutTileGap       float32 = 10
-	detailLogicalHeight float32 = 448
+	detailLogicalHeight float32 = 460
 	flyoutRowH          float32 = 56
 	flyoutDetailH       float32 = 108
 	flyoutRowGap        float32 = 2
@@ -1220,17 +1220,23 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		c.StrokeRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, 1.1*s, pal.critical)
 		c.DrawThemeText(pal, tr.QuitConfirmBtn, exitR.X, exitR.Y, exitR.W, exitR.H, 10.8*s, fwSemibold, pal.critical, dtCenter)
 	} else {
-		exitR := rectF{X: w - padX - 44*s, Y: footY + 5*s, W: 44 * s, H: 28 * s}
+		exitW := c.MeasureUIText(tr.Quit, 11*s, fwSemibold) + 18*s
+		if exitW < 48*s {
+			exitW = 48 * s
+		}
+		exitH := 26 * s
+		exitR := rectF{X: w - padX - exitW, Y: footY + (footerH-exitH)/2, W: exitW, H: exitH}
 		f.hitAreas = append(f.hitAreas, hitArea{ID: "exit", R: exitR})
 
-		c.DrawThemeText(pal, tr.FooterHint, padX+2*s, footY, w-padX*2-52*s, footerH, 10.5*s, fwRegular, pal.muted, dtLeft)
+		c.DrawThemeText(pal, tr.FooterHint, padX+2*s, footY, exitR.X-(padX+2*s)-8*s, footerH, 10.5*s, fwRegular, pal.muted, dtLeft)
 
 		exitCol := pal.muted
 		if f.hoverID == "exit" || f.focusHitID == "exit" {
-			c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, btnR, pal.dangerBg)
+			c.FillRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, pal.dangerBg)
+			c.StrokeRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, 1*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 115))
 			exitCol = pal.critical
 		}
-		c.DrawThemeText(pal, tr.Quit, exitR.X, exitR.Y, exitR.W-4*s, exitR.H, 11*s, fwSemibold, exitCol, dtRight)
+		c.DrawThemeText(pal, tr.Quit, exitR.X, exitR.Y, exitR.W, exitR.H, 11*s, fwSemibold, exitCol, dtCenter)
 	}
 
 	f.drawFocusedHitRing(c, pal, s)
@@ -1371,10 +1377,15 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 	footerH := flyoutFooterH * s
 
 	// === HEADER (48px): <- Voltar | Connection pill ===
-	backR := rectF{X: padX - 4*s, Y: (headerH - 28*s) / 2, W: 112 * s, H: 28 * s}
+	backTxtW := c.MeasureUIText(tr.Back, 13.5*s, fwSemibold)
+	backW := 26*s + backTxtW + 10*s
+	if backW < 76*s {
+		backW = 76 * s
+	}
+	backR := rectF{X: padX - 4*s, Y: (headerH - 28*s) / 2, W: backW, H: 28 * s}
 	f.hitAreas = append(f.hitAreas, hitArea{ID: "det:back", R: backR})
 	backCol := pal.muted
-	if f.hoverID == "det:back" {
+	if f.hoverID == "det:back" || f.focusHitID == "det:back" {
 		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 7*s, pal.hoverBg)
 		backCol = pal.fg
 	}
@@ -1384,7 +1395,7 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		c.DrawLine(ax+4*s, ay-4*s, ax, ay, 1.4*s, backCol)
 		c.DrawLine(ax, ay, ax+4*s, ay+4*s, 1.4*s, backCol)
 	}
-	c.DrawUIText(tr.Back, padX+22*s, 0, 96*s, headerH, 13.5*s, fwSemibold, pal.fg, dtLeft)
+	c.DrawUIText(tr.Back, padX+22*s, 0, backTxtW+6*s, headerH, 13.5*s, fwSemibold, pal.fg, dtLeft)
 
 	rightEdge := w - padX
 	if dev.Connection != "" {
@@ -1515,6 +1526,21 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 
 		badgeTxt, badgeCol := bentoTileBadge(dev, pal, tr)
 		c.DrawUIText(badgeTxt, nameX, heroR.Y+34*s, nameW, 16*s, 11*s, fwSemibold, badgeCol, dtLeft)
+	}
+
+	if len(dev.SubBatteries) == 0 {
+		if teleTxt := battery.FormatMouseTelemetry(dev.DPI, dev.PollingRateHz); teleTxt != "" {
+			pillH := 16 * s
+			pillW := c.MeasureUIText(teleTxt, 9.5*s, fwSemibold) + 12*s
+			maxPillW := (hInX + hInW) - nameX
+			if pillW > maxPillW {
+				pillW = maxPillW
+			}
+			pillX := nameX
+			pillY := heroR.Y + 53*s
+			c.FillRoundedRect(pillX, pillY, pillW, pillH, 5*s, pal.heroPillBg)
+			c.DrawUIText(teleTxt, pillX+4*s, pillY, pillW-8*s, pillH, 9.5*s, fwSemibold, pal.heroPillFg, dtCenter)
+		}
 	}
 
 	if len(dev.SubBatteries) > 0 {
@@ -1721,14 +1747,19 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 	footY := h - footerH
 	f.renderInlineBanner(c, pal, s, w, footY)
 	c.ClearRect(0, footY, w, footerH, pal.bg)
-	backFootR := rectF{X: w - padX - 58*s, Y: footY + 5*s, W: 58 * s, H: 28 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "det:back", R: backFootR})
+	backFootW := c.MeasureUIText(tr.Back, 11*s, fwSemibold) + 20*s
+	if backFootW < 56*s {
+		backFootW = 56 * s
+	}
+	backFootH := 26 * s
+	backFootR := rectF{X: w - padX - backFootW, Y: footY + (footerH-backFootH)/2, W: backFootW, H: backFootH}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "det:back:foot", R: backFootR})
 	backFootCol := pal.muted
-	if f.hoverID == "det:back" {
-		c.FillRoundedRect(backFootR.X, backFootR.Y, backFootR.W, backFootR.H, 6*s, pal.hoverBg)
+	if f.hoverID == "det:back:foot" || f.focusHitID == "det:back:foot" {
+		c.FillRoundedRect(backFootR.X, backFootR.Y, backFootR.W, backFootR.H, 7*s, pal.hoverBg)
 		backFootCol = pal.fg
 	}
-	c.DrawUIText(tr.Back, backFootR.X, backFootR.Y, backFootR.W-4*s, backFootR.H, 11*s, fwSemibold, backFootCol, dtRight)
+	c.DrawUIText(tr.Back, backFootR.X, backFootR.Y, backFootR.W, backFootR.H, 11*s, fwSemibold, backFootCol, dtCenter)
 	f.drawFocusedHitRing(c, pal, s)
 }
 
@@ -1972,7 +2003,7 @@ func (f *Flyout) handleClick(id string) {
 		f.exportDiagnostics()
 	case "empty:reportdevice", "home:reportdevice":
 		f.reportMissingDevice()
-	case "det:back":
+	case "det:back", "det:back:foot":
 		f.cancelInlineRename()
 		f.expandedID = ""
 		f.scrollY = 0
@@ -2388,10 +2419,19 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		f.mgr.TriggerRefresh()
 	case cmd == rowCmdBrandAuto:
 		_ = f.cfg.SetCustomBrand(dev.ID, "")
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 	case cmd == rowCmdBrandNone:
 		_ = f.cfg.SetCustomBrand(dev.ID, "none")
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 	case cmd >= rowCmdBrandBase && int(cmd-rowCmdBrandBase) < len(brands):
 		_ = f.cfg.SetCustomBrand(dev.ID, string(brands[cmd-rowCmdBrandBase].ID))
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
 	case cmd == rowCmdRename:
 		f.expandedID = dev.ID
 		f.settingsMode = false

@@ -19,6 +19,8 @@ type Config struct {
 	ShowSystemBattery  bool              `json:"show_system_battery"`
 	TaskbarWidget      bool              `json:"taskbar_widget"`
 	TaskbarCompact     bool              `json:"taskbar_compact"`
+	TaskbarHideLogo    bool              `json:"taskbar_hide_logo"`   // hide Vylt emblem on taskbar battery widget
+	TaskbarBrandBadge  bool              `json:"taskbar_brand_badge"` // show mini brand logo badge on taskbar peripheral icon
 	TaskbarMonitor     string            `json:"taskbar_monitor"` // "primary", "all", or "monitor:<idx>"
 	TaskbarWidgetX     int               `json:"taskbar_widget_x"` // -1 = auto (left of tray)
 	TaskbarPeerX       map[int]int       `json:"taskbar_peer_x,omitempty"` // monitor index (2+) -> custom X
@@ -61,6 +63,8 @@ func Default() Config {
 		ShowSystemBattery:  true,
 		TaskbarWidget:      true,
 		TaskbarCompact:     false,
+		TaskbarHideLogo:    false,
+		TaskbarBrandBadge:  false,
 		TaskbarMonitor:     "primary",
 		TaskbarWidgetX:     -1,
 		TaskbarPeerX:       map[int]int{},
@@ -288,6 +292,20 @@ func (s *Store) SetOnboardingDone(done bool) error {
 func (s *Store) SetTaskbarCompact(compact bool) error {
 	s.mu.Lock()
 	s.cfg.TaskbarCompact = compact
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetTaskbarHideLogo(hide bool) error {
+	s.mu.Lock()
+	s.cfg.TaskbarHideLogo = hide
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetTaskbarBrandBadge(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.TaskbarBrandBadge = enabled
 	s.mu.Unlock()
 	return s.Save()
 }

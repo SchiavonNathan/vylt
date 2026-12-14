@@ -111,13 +111,13 @@ Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
 
 ```powershell
-.\installer\build-msi.ps1 -Version 1.6.0
+.\installer\build-msi.ps1 -Version 1.6.1
 ```
 
 To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and use `Windows.ApplicationModel.StartupTask`):
 
 ```powershell
-.\packaging\msix\build-msix.ps1 -Version 1.6.0 -Arch both
+.\packaging\msix\build-msix.ps1 -Version 1.6.1 -Arch both
 ```
 
 ### CLI Diagnostics & Integration
@@ -133,7 +133,7 @@ go run . --quit   # cleanly close a running Vylt instance
 
 ## Releases (GitHub Actions)
 
-Pushing a version tag (e.g., `git tag v1.6.0 && git push origin v1.6.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
+Pushing a version tag (e.g., `git tag v1.6.1 && git push origin v1.6.1`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
 ## Privacy & License
 

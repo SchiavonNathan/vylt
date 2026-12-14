@@ -17,6 +17,7 @@ import (
 	"vylt/internal/i18n"
 	"vylt/internal/installer"
 	"vylt/internal/ui"
+	"vylt/internal/updater"
 )
 
 var (
@@ -46,6 +47,7 @@ func main() {
 	demoMode := flag.Bool("demo", false, "Executa com dispositivos de exemplo (testes e screenshots)")
 	quitMode := flag.Bool("quit", false, "Encerra uma instância em execução do Vylt")
 	diagMode := flag.Bool("diag", false, "Lista endpoints HID USB, falhas de abertura e dispositivos Bluetooth")
+	diagMDMode := flag.Bool("diag-md", false, "Imprime relatório de diagnóstico sanitizado em Markdown (para GitHub Issues)")
 	installMode := flag.Bool("install", false, "Instala o Vylt em %LocalAppData%\\Vylt com atalho no Menu Iniciar")
 	uninstallMode := flag.Bool("uninstall", false, "Remove o Vylt, atalho do Menu Iniciar e registro do sistema")
 	quietMode := flag.Bool("quiet", false, "Executa --install/--uninstall sem exibir janelas de confirmação")
@@ -78,6 +80,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Uninstall error: %v\n", err)
 			os.Exit(1)
 		}
+		return
+	}
+
+	if *diagMDMode {
+		mgr := battery.NewManager(cfg)
+		if *demoMode {
+			mgr.SetDemoMode(true)
+		}
+		mgr.Refresh()
+		fmt.Print(mgr.BuildGitHubIssueMarkdown(updater.CurrentVersion, string(i18n.Current())))
 		return
 	}
 

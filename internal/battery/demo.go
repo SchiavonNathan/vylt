@@ -29,6 +29,8 @@ func DemoDevices(now time.Time) []DeviceBattery {
 				{Time: now, Level: 35},
 			},
 			VoltageMV:     3854,
+			DPI:           1600,
+			PollingRateHz: 1000,
 			State:         StateDischarging,
 			LastChargedAt: now.Add(-74 * time.Hour),
 			ConfirmedAt:   now,

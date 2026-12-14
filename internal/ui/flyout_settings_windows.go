@@ -65,18 +65,18 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 
 	switch tab {
 	case settingsTabVisual:
-		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Widget visuals (Battery Compact, Media Compact)
+		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Widget visuals (Battery Compact, Vylt Logo, Brand Badge, Media Compact)
 		bodyH = (settingsSecTitleH + 34) +
-			settingsSecGap + (settingsSecTitleH + 2*settingsSubRowH) + 14
+			settingsSecGap + (settingsSecTitleH + 4*settingsSubRowH) + 14
 	case settingsTabAlerts:
 		// Sec1: title(22) + 3 rows(48+40+48=136) + gap(12) + Sec2: title(22) + 1 row(48) + gap(12) + note(54) + bot(14)
 		bodyH = (settingsSecTitleH + settingsSubRowH + settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH) +
 			settingsSecGap + settingsNoteCardH + 14
 	case settingsTabSystem:
-		sec2Rows := float32(3)
+		sec2Rows := float32(4)
 		if appenv.IsStoreManaged() {
-			sec2Rows = 2
+			sec2Rows = 3
 		}
 		// Sec1: title(22) + 3*40 + 1*48 (autostart w/ status sub) + gap(12) + Sec2: title(22) + sec2Rows*40 + gap(12) + updCard(58) + bot(14)
 		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
@@ -544,11 +544,15 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY += baseBarH + settingsSecGap*s
 
-		// Section 2: Unified Widget Visual Styling (Battery Compact, Media Compact)
+		// Section 2: Unified Widget Visual Styling (Battery Compact, Vylt Logo, Brand Badge, Media Compact)
 		curY = drawSectionTitle(curY, tr.SecWidgetsVisual)
-		togH := 2 * settingsSubRowH * s
+		togH := 4 * settingsSubRowH * s
 		drawCardShell(curY, togH)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:compact", tr.UltraCompactMode, tr.SubCompactMode, cfg.TaskbarCompact)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:vyltlogo", tr.TaskbarVyltLogo, tr.SubVyltLogo, !cfg.TaskbarHideLogo)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:brandbadge", tr.TaskbarBrandBadge, tr.SubBrandBadge, cfg.TaskbarBrandBadge)
 		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediacompact", tr.MediaCompactLabel, tr.SubMediaCompact, cfg.MediaCompact)
 
@@ -628,10 +632,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 		// Section 2: Devices (& updates when standalone)
 		sec2Title := tr.SecDevicesUpd
-		sec2Rows := float32(3)
+		sec2Rows := float32(4)
 		if storeManaged {
 			sec2Title = tr.SecDevices
-			sec2Rows = 2
+			sec2Rows = 3
 		}
 		curY = drawSectionTitle(curY, sec2Title)
 		c2H := sec2Rows * settingsRowH * s
@@ -647,6 +651,9 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		drawCardDivider(curY)
 		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:reportdevice", tr.ReportDeviceTitle, "",
 			tr.ReportDeviceBtn, 74*s, true, true, false)
+		drawCardDivider(curY)
+		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:exportmd", tr.DiagMarkdownTitle, "",
+			tr.DiagMarkdownBtn, 74*s, true, false, false)
 		if !storeManaged {
 			drawCardDivider(curY)
 			curY = drawToggleRow(curY, settingsRowH*s, "cfg:autoupd", tr.AutoUpdates, "", cfg.AutoCheckUpdates)
@@ -951,14 +958,19 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	c.FillRect(0, footY, w, footerH, pal.footerBg)
 	c.FillRect(0, footY, w, 1, pal.hairline)
 
-	doneR := rectF{X: w - padX - 54*s, Y: footY + 6*s, W: 60 * s, H: 30 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back", R: doneR})
+	doneW := c.MeasureUIText(tr.Back, 11.5*s, fwSemibold) + 22*s
+	if doneW < 58*s {
+		doneW = 58 * s
+	}
+	doneH := 28 * s
+	doneR := rectF{X: w - padX - doneW, Y: footY + (footerH-doneH)/2, W: doneW, H: doneH}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back:foot", R: doneR})
 
 	doneCol := pal.fg
-	if f.hoverID == "cfg:back" {
-		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 6*s, pal.hoverBg)
+	if f.hoverID == "cfg:back:foot" || f.focusHitID == "cfg:back:foot" {
+		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 7*s, pal.hoverBg)
 	}
-	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 11.5*s, fwSemibold, doneCol, dtRight)
+	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W, doneR.H, 11.5*s, fwSemibold, doneCol, dtCenter)
 	f.drawFocusedHitRing(c, pal, s)
 }
 
@@ -1094,12 +1106,17 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 
 	c.DrawUIText(tr.HiddenBreadcrumb, padX, footY, 180*s, footerH, 10.8*s, fwRegular, pal.faint, dtLeft)
 
-	doneR := rectF{X: w - padX - 54*s, Y: footY + 6*s, W: 60 * s, H: 30 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:hiddenback", R: doneR})
-	if f.hoverID == "cfg:hiddenback" {
-		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 6*s, pal.hoverBg)
+	doneW := c.MeasureUIText(tr.Back, 11.5*s, fwSemibold) + 22*s
+	if doneW < 58*s {
+		doneW = 58 * s
 	}
-	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W-6*s, doneR.H, 11.5*s, fwSemibold, pal.fg, dtRight)
+	doneH := 28 * s
+	doneR := rectF{X: w - padX - doneW, Y: footY + (footerH-doneH)/2, W: doneW, H: doneH}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:hiddenback:foot", R: doneR})
+	if f.hoverID == "cfg:hiddenback:foot" || f.focusHitID == "cfg:hiddenback:foot" {
+		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 7*s, pal.hoverBg)
+	}
+	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W, doneR.H, 11.5*s, fwSemibold, pal.fg, dtCenter)
 	f.drawFocusedHitRing(c, pal, s)
 }
 
@@ -1147,7 +1164,7 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 	}
 
 	switch id {
-	case "cfg:back":
+	case "cfg:back", "cfg:back:foot":
 		if f.settingsHiddenView {
 			f.settingsHiddenView = false
 			f.scrollY = 0
@@ -1164,7 +1181,7 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 
-	case "cfg:hiddenback":
+	case "cfg:hiddenback", "cfg:hiddenback:foot":
 		f.settingsHiddenView = false
 		f.scrollY = 0
 		f.hoverID = ""
@@ -1217,6 +1234,20 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 	case "cfg:compact":
 		_ = f.cfg.SetTaskbarCompact(!c.TaskbarCompact)
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:vyltlogo":
+		_ = f.cfg.SetTaskbarHideLogo(!c.TaskbarHideLogo)
+		if f.onWidgetRefresh != nil {
+			f.onWidgetRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:brandbadge":
+		_ = f.cfg.SetTaskbarBrandBadge(!c.TaskbarBrandBadge)
 		if f.onWidgetRefresh != nil {
 			f.onWidgetRefresh()
 		}
@@ -1378,6 +1409,9 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 	case "cfg:reportdevice":
 		f.reportMissingDevice()
+		return true
+	case "cfg:exportmd":
+		f.exportGitHubIssueMarkdown()
 		return true
 	case "cfg:autoupd":
 		if appenv.IsStoreManaged() {

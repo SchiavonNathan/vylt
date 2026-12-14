@@ -181,9 +181,11 @@ func tryExtraHIDDrivers(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		return queryZowieMouse(ep)
 	}
 
-	// 13) Nordic / Compx 65-byte mice (Pulsar 0x3710, Lamzu/VGN/Delux 0x3554, Endgame Gear 0x3367,
-	// Darmoshark/Delux 0x248A, ATK/Delux Control Hub 0x373B, Redragon/Ajazz 0x25A7)
-	if (ep.VendorID == 0x3710 || ep.VendorID == 0x3554 || ep.VendorID == 0x3367 || ep.VendorID == 0x248A || ep.VendorID == 0x373B || ep.VendorID == 0x25A7) && ep.UsagePage >= 0xFF00 && ep.FeatureReportLen == 65 {
+	// 13) Nordic / Compx / Beken 65-byte mice (Pulsar 0x3710, Lamzu/VGN/Delux 0x3554, Endgame Gear 0x3367,
+	// Darmoshark/Delux 0x248A, ATK/Delux Control Hub 0x373B, Redragon/Ajazz/Delux 0x25A7, Delux 0x1D57)
+	nordicVID := ep.VendorID == 0x3710 || ep.VendorID == 0x3554 || ep.VendorID == 0x3367 || ep.VendorID == 0x248A || ep.VendorID == 0x373B || ep.VendorID == 0x25A7 ||
+		(ep.VendorID == 0x1D57 && isDeluxProductHint(ep.Product, ep.Manufacturer))
+	if nordicVID && ep.UsagePage >= 0xFF00 && (ep.FeatureReportLen == 65 || (ep.InputReportLen == 65 && ep.OutputReportLen == 65)) {
 		return queryNordic65Mouse(ep)
 	}
 
@@ -627,25 +629,47 @@ func querySonyInzone(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	return DeviceBattery{}, false
 }
 
-// queryNordic65Mouse queries 65-byte Nordic-based gaming mice (Pulsar, Lamzu, Endgame Gear).
+// queryNordic65Mouse queries 65-byte Nordic/Compx/Beken gaming mice (Pulsar, Lamzu, Endgame Gear, Delux).
 func queryNordic65Mouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
-	dev, err := hid.OpenFeature(ep)
-	if err != nil {
-		return DeviceBattery{}, false
-	}
-	defer dev.Close()
-
 	req := make([]byte, 65)
 	req[0] = 0x00
 	req[3] = 0x02
 	req[4] = 0x02
 	req[6] = 0x83
-	if err := dev.SetFeature(req); err != nil {
-		return DeviceBattery{}, false
+
+	var resp []byte
+	if ep.FeatureReportLen == 65 {
+		dev, err := hid.OpenFeature(ep)
+		if err != nil {
+			return DeviceBattery{}, false
+		}
+		defer dev.Close()
+		if err := dev.SetFeature(req); err != nil {
+			return DeviceBattery{}, false
+		}
+		time.Sleep(45 * time.Millisecond)
+		r, err := dev.GetFeature(0x00)
+		if err != nil {
+			return DeviceBattery{}, false
+		}
+		resp = r
+	} else {
+		dev, err := hid.Open(ep)
+		if err != nil {
+			return DeviceBattery{}, false
+		}
+		defer dev.Close()
+		dev.Flush()
+		if _, err := dev.Write(req, 250*time.Millisecond); err != nil {
+			return DeviceBattery{}, false
+		}
+		r, err := dev.Read(350 * time.Millisecond)
+		if err != nil {
+			return DeviceBattery{}, false
+		}
+		resp = r
 	}
-	time.Sleep(45 * time.Millisecond)
-	resp, err := dev.GetFeature(0x00)
-	if err != nil || len(resp) < 10 || resp[6] != 0x83 {
+	if len(resp) < 10 || resp[6] != 0x83 {
 		return DeviceBattery{}, false
 	}
 	lvl := int(resp[8])

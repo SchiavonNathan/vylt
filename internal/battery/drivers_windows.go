@@ -19,216 +19,7 @@ func scanHIDDrivers(endpoints []hid.DeviceInfo) []DeviceBattery {
 // scanHIDDriversWithClaimed returns detected HID devices along with the VID:PID set already claimed
 // by vendor drivers (so generic HID fallback only inspects unclaimed peripherals).
 func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map[string]bool) {
-	var results []DeviceBattery
-	handled := make(map[string]bool) // VID:PID dedup for composite devices
-
-	for _, ep := range endpoints {
-		vidPid := fmt.Sprintf("%04X:%04X", ep.VendorID, ep.ProductID)
-
-		// 1) Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark 17-byte protocol (UP=0xFF02)
-		if ep.UsagePage == 0xFF02 && ep.InputReportLen == 17 && ep.OutputReportLen == 17 && !handled[vidPid] {
-			if dev, ok := queryCompxMouse(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-
-		// 2) MCHOSE Wireless Headsets (291D:385D V9 PRO, S9 PRO, G9 PRO, etc. - BLK profile UP=0xFF90)
-		if ep.VendorID == 0x291D && ep.UsagePage == 0xFF90 && !handled[vidPid] {
-			handled[vidPid] = true
-			results = append(results, queryMCHOSEHeadset(ep))
-			continue
-		}
-
-		// 3) Logitech HID++ 2.0 (Unifying / Lightspeed / Bolt - VID 0x046D, UP=0xFF00)
-		if ep.VendorID == 0x046D && ep.UsagePage == 0xFF00 && (ep.OutputReportLen == 20 || ep.OutputReportLen == 7) && !handled[vidPid] {
-			devs := queryLogitechHIDPP(ep)
-			if len(devs) > 0 {
-				handled[vidPid] = true
-				results = append(results, devs...)
-				continue
-			}
-		}
-
-		// 4) Razer Wireless 2.4 GHz (VID 0x1532, 91B Feature Report mice/headsets + 64B headset HID)
-		if ep.VendorID == 0x1532 && !handled[vidPid] {
-			if ep.FeatureReportLen == 91 {
-				if dev, ok := queryRazerWireless(ep); ok {
-					handled[vidPid] = true
-					results = append(results, dev)
-					continue
-				}
-			}
-			if ep.UsagePage >= 0xFF00 {
-				if dev, ok := queryRazerHeadsetHID(ep); ok {
-					handled[vidPid] = true
-					results = append(results, dev)
-					continue
-				}
-			}
-		}
-
-		// 5) HyperX Wireless Headsets (Cloud Flight / Flight S / Cloud II / Alpha / Cloud III)
-		if isHyperXCandidateEndpoint(ep) && !handled[vidPid] {
-			if dev, ok := queryHyperXHeadset(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-
-		// 6) SteelSeries Wireless (VID 0x1038, Mice Aerox/Prime/Rival & Headsets Arctis/Nova)
-		if ep.VendorID == 0x1038 && ep.UsagePage >= 0xFF00 && !handled[vidPid] {
-			if dev, ok := querySteelSeriesExpanded(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-
-		// 7) Corsair Wireless (VID 0x1B1C, Slipstream/Bragi Mice & Headsets + Legacy Void/HS70)
-		if ep.VendorID == 0x1B1C && ep.UsagePage >= 0xFF00 && !handled[vidPid] {
-			if dev, ok := queryCorsairExpanded(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-
-		// 8) Sony DualSense / DualSense Edge / DualShock 4 (VID 0x054C, Gamepad UP=0x0001 U=0x0005)
-		if ep.VendorID == 0x054C && ep.UsagePage == 0x0001 && ep.Usage == 0x0005 && !handled[vidPid] {
-			if dev, ok := querySonyController(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-
-		// 9) SONiX / Aula / Ajazz / Epomaker Wireless Keyboard (05AC:024F Mfg=SONiX or UP=0xFF02 20-byte)
-		if ep.VendorID == 0x05AC && ep.ProductID == 0x024F && strings.EqualFold(strings.TrimSpace(ep.Manufacturer), "SONiX") && !handled[vidPid] {
-			if ep.UsagePage == 0xFF02 && ep.OutputReportLen == 20 {
-				handled[vidPid] = true
-				results = append(results, querySonix20ByteKeyboard(ep))
-				continue
-			}
-		}
-
-		// 10) Delux M800 / M800 Pro (248A:5B2E cable & 248A:5B2F receiver, Feature 0x0C INFO)
-		if isDeluxM800Endpoint(ep) && !handled[vidPid] {
-			if dev, ok := queryDeluxM800(ep); ok {
-				handled[vidPid] = true
-				if ep.ProductID == deluxM800CablePID {
-					// Cable takes precedence over receiver for the same mouse
-					handled[fmt.Sprintf("%04X:%04X", deluxTelinkVID, deluxM800RxPID)] = true
-					replaced := false
-					for i := range results {
-						if results[i].ID == dev.ID {
-							results[i] = dev
-							replaced = true
-							break
-						}
-					}
-					if !replaced {
-						results = append(results, dev)
-					}
-				} else {
-					results = append(results, dev)
-				}
-				continue
-			}
-		}
-
-		// 11) Delux M900 Pro / M-series & Xenta 1D57 passive Input Report 0x03 mice (FA60/FA65/FA24/FA61/FA71..FA79/2015)
-		if isXentaCandidateEndpoint(ep) && !handled[vidPid] {
-			if dev, ok := queryXentaMouse(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-
-		// 12) Extended 2.4GHz / USB wireless drivers (Switch Pro, Glorious, ASUS ROG, Keychron, Rapoo, JBL Quantum, Astro, Sony INZONE, Nordic 65B)
-		if !handled[vidPid] {
-			if dev, ok := tryExtraHIDDrivers(ep); ok {
-				handled[vidPid] = true
-				results = append(results, dev)
-				continue
-			}
-		}
-	}
-
-	// Second pass: detect plugged-in 2.4GHz dongles whose peripherals are currently IDLE/sleeping or use closed protocols
-	for _, ep := range endpoints {
-		vidPid := fmt.Sprintf("%04X:%04X", ep.VendorID, ep.ProductID)
-		if handled[vidPid] {
-			continue
-		}
-
-		// 8BitDo 2.4GHz receiver/dock (VID 0x2DC8)
-		if ep.VendorID == 0x2DC8 && ep.UsagePage >= 0xFF00 {
-			handled[vidPid] = true
-			name := "8BitDo Wireless Controller"
-			if ep.Product != "" && !strings.EqualFold(ep.Product, "IDLE") {
-				name = ep.Product
-			}
-			lvl := -1
-			state := StateOffline
-			note := "Dock/dongle em espera (IDLE)"
-			if !strings.EqualFold(ep.Product, "IDLE") && ep.Product != "" {
-				state = StateUnknown
-				note = "Conectado via 2.4 GHz"
-				if pct, ok := hid.ReadGenericBatteryStrength(ep); ok {
-					lvl = pct
-					state = StateDischarging
-					note = ""
-				}
-			}
-			results = append(results, DeviceBattery{
-				ID:          "hid:" + vidPid,
-				Name:        name,
-				Vendor:      "8BitDo",
-				Type:        TypeGamepad,
-				Connection:  "2.4 GHz",
-				Level:       lvl,
-				LastKnown:   lvl,
-				State:       state,
-				VID:         ep.VendorID,
-				PID:         ep.ProductID,
-				Protocol:    "8BitDo 2.4G",
-				Note:        note,
-				LastUpdated: time.Now(),
-			})
-			continue
-		}
-
-		// SONiX 05AC:024F wireless/tri-mode keyboard with UP=0xFF13 (when not matched by 20-byte dongle)
-		if ep.VendorID == 0x05AC && ep.ProductID == 0x024F && ep.UsagePage == 0xFF13 && strings.EqualFold(strings.TrimSpace(ep.Manufacturer), "SONiX") {
-			handled[vidPid] = true
-			name := ep.Product
-			if name == "" || strings.EqualFold(name, "Gaming Keyboard") {
-				name = "Teclado SONiX Wireless"
-			}
-			results = append(results, DeviceBattery{
-				ID:          "hid:" + vidPid,
-				Name:        name,
-				Vendor:      "SONiX",
-				Type:        TypeKeyboard,
-				Connection:  "USB / 2.4 GHz",
-				Level:       -1,
-				LastKnown:   -1,
-				State:       StateUnknown,
-				VID:         ep.VendorID,
-				PID:         ep.ProductID,
-				Protocol:    "SONiX FF13",
-				Note:        "Protocolo sem leitura direta em USB (use Bluetooth p/ %)",
-				LastUpdated: time.Now(),
-			})
-			continue
-		}
-	}
-
-	return results, handled
+	return DefaultDriverRegistry().Scan(endpoints)
 }
 
 // queryCompxMouse queries Compx/Nordic 17-byte HID mice (ATK, VXE, MCHOSE, Zaopin, Incott, etc.).
@@ -318,6 +109,7 @@ func queryCompxMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 					} else {
 						res.State = StateDischarging
 					}
+					res.DPI, res.PollingRateHz = queryCompxTelemetry(dev)
 					return res, true
 				}
 			}
@@ -507,21 +299,28 @@ func queryLogitechHIDPP(ep hid.DeviceInfo) []DeviceBattery {
 			devType = TypeHeadset
 		}
 
+		var dpi, rateHz uint16
+		if devType == TypeMouse {
+			dpi, rateHz = queryLogitechHIDPPTelemetry(dev, devIdx, swID)
+		}
+
 		found = append(found, DeviceBattery{
-			ID:          fmt.Sprintf("hidpp:%04X:%04X:%02X", ep.VendorID, ep.ProductID, devIdx),
-			Name:        name,
-			Vendor:      "Logitech",
-			Type:        devType,
-			Connection:  "2.4 GHz (HID++)",
-			Level:       lvl,
-			LastKnown:   lvl,
-			ConfirmedAt: now,
-			State:       state,
-			VoltageMV:   mv,
-			VID:         ep.VendorID,
-			PID:         ep.ProductID,
-			Protocol:    fmt.Sprintf("HID++ 2.0 (0x%04X)", featID),
-			LastUpdated: now,
+			ID:            fmt.Sprintf("hidpp:%04X:%04X:%02X", ep.VendorID, ep.ProductID, devIdx),
+			Name:          name,
+			Vendor:        "Logitech",
+			Type:          devType,
+			Connection:    "2.4 GHz (HID++)",
+			Level:         lvl,
+			LastKnown:     lvl,
+			ConfirmedAt:   now,
+			State:         state,
+			VoltageMV:     mv,
+			DPI:           dpi,
+			PollingRateHz: rateHz,
+			VID:           ep.VendorID,
+			PID:           ep.ProductID,
+			Protocol:      fmt.Sprintf("HID++ 2.0 (0x%04X)", featID),
+			LastUpdated:   now,
 		})
 	}
 
@@ -615,23 +414,35 @@ func queryRazerWireless(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		name = fmt.Sprintf("Razer Wireless (%04X)", ep.ProductID)
 	}
 
+	devType := guessDeviceType(name)
+	var dpi, rateHz uint16
+	if devType == TypeMouse {
+		dpi, rateHz = queryRazerTelemetry(dev)
+	}
+
 	return DeviceBattery{
-		ID:          fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
-		Name:        name,
-		Vendor:      "Razer",
-		Type:        guessDeviceType(name),
-		Connection:  "2.4 GHz",
-		Level:       lvl,
-		LastKnown:   lvl,
-		State:       state,
-		VID:         ep.VendorID,
-		PID:         ep.ProductID,
-		Protocol:    "Razer HID",
-		LastUpdated: time.Now(),
+		ID:            fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID),
+		Name:          name,
+		Vendor:        "Razer",
+		Type:          devType,
+		Connection:    "2.4 GHz",
+		Level:         lvl,
+		LastKnown:     lvl,
+		State:         state,
+		DPI:           dpi,
+		PollingRateHz: rateHz,
+		VID:           ep.VendorID,
+		PID:           ep.ProductID,
+		Protocol:      "Razer HID",
+		LastUpdated:   time.Now(),
 	}, true
 }
 
 func razerCommand(dev *hid.Device, cmdClass, cmdID, dataSize byte) ([]byte, bool) {
+	return razerCommandWithArgs(dev, cmdClass, cmdID, dataSize)
+}
+
+func razerCommandWithArgs(dev *hid.Device, cmdClass, cmdID, dataSize byte, args ...byte) ([]byte, bool) {
 	// 91 bytes = 1 byte Report ID (0x00) + 90 byte Razer report.
 	// Try transaction ID 0x1F (classic wireless) then 0x3F (HyperPolling 8K / Viper V3 Pro / DeathAdder V3 Pro / modern headsets).
 	for _, txID := range []byte{0x1F, 0x3F} {
@@ -642,6 +453,11 @@ func razerCommand(dev *hid.Device, cmdClass, cmdID, dataSize byte) ([]byte, bool
 		pkt[6] = dataSize
 		pkt[7] = cmdClass
 		pkt[8] = cmdID
+		for i, a := range args {
+			if 9+i < 89 {
+				pkt[9+i] = a
+			}
+		}
 
 		var crc byte
 		for i := 3; i < 89; i++ {

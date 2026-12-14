@@ -20,7 +20,7 @@ import (
 )
 
 // CurrentVersion is embedded at build time (override via -ldflags "-X vylt/internal/updater.CurrentVersion=...").
-var CurrentVersion = "1.6.0"
+var CurrentVersion = "1.6.1"
 
 // ErrStoreManaged is returned when self-updating is blocked because Vylt is packaged for Microsoft Store (MSIX).
 var ErrStoreManaged = errors.New("updates are managed by Microsoft Store")

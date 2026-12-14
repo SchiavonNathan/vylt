@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"vylt/internal/battery"
+	"vylt/internal/config"
 )
 
 func makeTestThumb(w, h int, fill color.NRGBA) *image.NRGBA {
@@ -441,4 +442,176 @@ func TestDetectTaskbarEdgeAndVerticalLayout(t *testing.T) {
 	if fyT < waTop.Top+10 {
 		t.Fatalf("top taskbar flyout y=%d overlapped top taskbar (wa.Top=%d)", fyT, waTop.Top)
 	}
+}
+
+func TestTaskbarBrandBadgeLayoutAndRender(t *testing.T) {
+	cfg := &config.Store{}
+	_ = cfg.SetTaskbarBrandBadge(true)
+	_ = cfg.SetCustomBrand("unknown-1", "none")
+
+	devs := []battery.DeviceBattery{
+		{ID: "mouse-1", Name: "Logitech G Pro X Superlight", Type: battery.TypeMouse, Level: 80, LastKnown: 80, State: battery.StateDischarging},
+		{ID: "headset-1", Name: "HyperX Cloud III Wireless", Type: battery.TypeHeadset, Level: 100, LastKnown: 100, State: battery.StateFull},
+		{ID: "kb-1", Name: "Razer BlackWidow", Type: battery.TypeKeyboard, Level: 64, LastKnown: 64, State: battery.StateCharging},
+		{ID: "unknown-1", Name: "Generic Mouse", Type: battery.TypeMouse, Level: 55, LastKnown: 55, State: battery.StateDischarging},
+	}
+
+	twOff := &TaskbarWidget{}
+	twOn := &TaskbarWidget{cfg: cfg}
+
+	// Known brands add positive extra width; "none"/unknown adds zero
+	if twOn.itemBrandExtraW(devs[0]) <= 0 {
+		t.Fatalf("expected positive brand extra width for Logitech, got %v", twOn.itemBrandExtraW(devs[0]))
+	}
+	if twOn.itemBrandExtraW(devs[1]) <= 0 {
+		t.Fatalf("expected positive brand extra width for HyperX wordmark, got %v", twOn.itemBrandExtraW(devs[1]))
+	}
+	if twOn.itemBrandExtraW(devs[3]) != 0 {
+		t.Fatalf("expected 0 brand extra width when brand is none, got %v", twOn.itemBrandExtraW(devs[3]))
+	}
+
+	wOff, _ := twOff.computeSizeForScale(devs, false, 1.0)
+	wOn, _ := twOn.computeSizeForScale(devs, false, 1.0)
+	if wOn <= wOff {
+		t.Fatalf("expected taskbar width with brand badges (%d) > without (%d)", wOn, wOff)
+	}
+
+	for _, s := range []float32{1.0, 1.25, 1.5, 2.0} {
+		w, h := twOn.computeSizeForScale(devs, false, s)
+		for _, light := range []bool{false, true} {
+			c := newCanvas(0, int(w), int(h))
+			if c == nil {
+				t.Fatalf("newCanvas failed at scale %.2f", s)
+			}
+			twOn.renderToCanvasEx(c, devs, light, false, s, false)
+
+			// Verify no slot overflows canvas width
+			curX := (taskbarPadXLog + taskbarLogoSzLog + taskbarSepPreLog + 1 + taskbarSepPostLog) * s
+			for _, dev := range devs {
+				itemW := twOn.itemWidthLog(dev) * s
+				if curX+itemW > float32(w)+1 {
+					t.Fatalf("scale=%.2f dev=%s: slot right=%.1f exceeds canvas width=%d", s, dev.ID, curX+itemW, w)
+				}
+				curX += itemW + taskbarItemGapLog*s
+			}
+
+			if s == 1.5 {
+				if previewDir := os.Getenv("PREVIEW_DIR"); previewDir != "" {
+					bg := newCanvas(0, int(w)+24, int(h)+16)
+					if bg != nil {
+						if light {
+							bg.Clear(rgb(238, 240, 244))
+						} else {
+							bg.Clear(rgb(28, 28, 30))
+						}
+						for py := 0; py < int(h); py++ {
+							for px := 0; px < int(w); px++ {
+								off := (py*int(w) + px) * 4
+								a := c.pixels[off+3]
+								if a > 0 {
+									bg.blendPixel(px+12, py+8, rgba{R: c.pixels[off+2], G: c.pixels[off+1], B: c.pixels[off], A: 255}, float32(a)/255.0)
+								}
+							}
+						}
+						fname := "taskbar_brand_badge_dark.png"
+						if light {
+							fname = "taskbar_brand_badge_light.png"
+						}
+						savePNG(t, filepath.Join(previewDir, fname), bg)
+						bg.Close()
+					}
+				}
+			}
+			c.Close()
+		}
+	}
+
+	// Vertical taskbar render with brand badges enabled
+	leftBar := taskbarTarget{
+		Index:     1,
+		IsPrimary: true,
+		TrayRc:    rect{Left: 0, Top: 0, Right: 62, Bottom: 1080},
+		MonRc:     rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+	}
+	vw, vh := twOn.computeSizeForTarget(devs, false, leftBar, 1.0)
+	vc := newCanvas(0, int(vw), int(vh))
+	if vc == nil {
+		t.Fatal("newCanvas failed for vertical brand badge test")
+	}
+	twOn.renderToCanvasOriented(vc, devs, false, false, 1.0, false, true)
+	vc.Close()
+}
+
+func TestTaskbarHideVyltLogoLayoutAndRender(t *testing.T) {
+	cfgShown := &config.Store{}
+	cfgHidden := &config.Store{}
+	_ = cfgHidden.SetTaskbarHideLogo(true)
+
+	devs := []battery.DeviceBattery{
+		{ID: "mouse-1", Name: "Logitech G Pro X Superlight", Type: battery.TypeMouse, Level: 80, LastKnown: 80, State: battery.StateDischarging},
+		{ID: "headset-1", Name: "HyperX Cloud III Wireless", Type: battery.TypeHeadset, Level: 100, LastKnown: 100, State: battery.StateFull},
+	}
+
+	twShown := &TaskbarWidget{cfg: cfgShown}
+	twHidden := &TaskbarWidget{cfg: cfgHidden}
+
+	// Horizontal normal mode: hiding the logo shrinks width by logo + separator
+	wShown, hShown := twShown.computeSizeForScale(devs, false, 1.0)
+	wHidden, hHidden := twHidden.computeSizeForScale(devs, false, 1.0)
+	if wHidden >= wShown {
+		t.Fatalf("expected horizontal width without Vylt logo (%d) < with logo (%d)", wHidden, wShown)
+	}
+	if hHidden != hShown {
+		t.Fatalf("expected same height (%d vs %d)", hHidden, hShown)
+	}
+
+	// Horizontal compact mode & empty mode shrink when logo is hidden
+	wcShown, _ := twShown.computeSizeForScale(devs, true, 1.0)
+	wcHidden, _ := twHidden.computeSizeForScale(devs, true, 1.0)
+	if wcHidden >= wcShown {
+		t.Fatalf("expected compact width without Vylt logo (%d) < with logo (%d)", wcHidden, wcShown)
+	}
+	weShown, _ := twShown.computeSizeForScale(nil, false, 1.0)
+	weHidden, _ := twHidden.computeSizeForScale(nil, false, 1.0)
+	if weHidden >= weShown {
+		t.Fatalf("expected empty width without Vylt logo (%d) < with logo (%d)", weHidden, weShown)
+	}
+
+	// Render horizontal (normal, compact, empty) in dark & light themes
+	for _, compact := range []bool{false, true} {
+		for _, light := range []bool{false, true} {
+			w, h := twHidden.computeSizeForScale(devs, compact, 1.5)
+			c := newCanvas(0, int(w), int(h))
+			if c == nil {
+				t.Fatalf("newCanvas failed (compact=%v light=%v)", compact, light)
+			}
+			twHidden.renderToCanvasEx(c, devs, light, compact, 1.5, false)
+			c.Close()
+		}
+	}
+	ec := newCanvas(0, int(weHidden), int(hHidden))
+	if ec == nil {
+		t.Fatal("newCanvas failed for empty hidden-logo widget")
+	}
+	twHidden.renderToCanvasEx(ec, nil, false, false, 1.0, false)
+	ec.Close()
+
+	// Vertical mode: hiding the logo shrinks height
+	leftBar := taskbarTarget{
+		Index:     1,
+		IsPrimary: true,
+		TrayRc:    rect{Left: 0, Top: 0, Right: 62, Bottom: 1080},
+		MonRc:     rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+	}
+	_, vhShown := twShown.computeSizeForTarget(devs, false, leftBar, 1.0)
+	vwHidden, vhHidden := twHidden.computeSizeForTarget(devs, false, leftBar, 1.0)
+	if vhHidden >= vhShown {
+		t.Fatalf("expected vertical height without Vylt logo (%d) < with logo (%d)", vhHidden, vhShown)
+	}
+	vc := newCanvas(0, int(vwHidden), int(vhHidden))
+	if vc == nil {
+		t.Fatal("newCanvas failed for vertical hidden-logo widget")
+	}
+	twHidden.renderToCanvasOriented(vc, devs, false, false, 1.0, false, true)
+	vc.Close()
 }

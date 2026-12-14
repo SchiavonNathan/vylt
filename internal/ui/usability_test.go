@@ -99,7 +99,8 @@ func TestTwoStepQuitAndNoQuitInDetails(t *testing.T) {
 	f.settingsMode = false
 	f.expandedID = dev.ID
 	f.renderDeviceDetailScreen(cDet, 0, dev, time.Now(), false)
-	hasBack := false
+	hasBack, hasBackFoot := false, false
+	var hideRect, footBackRect rectF
 	for _, ha := range f.hitAreas {
 		if ha.ID == "exit" {
 			t.Fatal("device details screen must not expose exit hitArea")
@@ -107,9 +108,19 @@ func TestTwoStepQuitAndNoQuitInDetails(t *testing.T) {
 		if ha.ID == "det:back" {
 			hasBack = true
 		}
+		if ha.ID == "det:back:foot" {
+			hasBackFoot = true
+			footBackRect = ha.R
+		}
+		if ha.ID == "act:hide:0" {
+			hideRect = ha.R
+		}
 	}
-	if !hasBack {
-		t.Fatal("expected det:back hitArea in device details screen")
+	if !hasBack || !hasBackFoot {
+		t.Fatalf("expected distinct det:back (%v) and det:back:foot (%v) hitAreas in device details screen", hasBack, hasBackFoot)
+	}
+	if hideRect.Y+hideRect.H+8 > footBackRect.Y {
+		t.Fatalf("expected clean clearance between Hide button (bottom=%.1f) and footer Back (top=%.1f)", hideRect.Y+hideRect.H, footBackRect.Y)
 	}
 }
 

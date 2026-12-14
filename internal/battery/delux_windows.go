@@ -23,6 +23,8 @@ const (
 	deluxM900CablePID  uint16 = 0xFA24
 	xentaCableFA61PID  uint16 = 0xFA61
 	xentaCableNovaPID  uint16 = 0x2015
+	deluxDock2027PID   uint16 = 0x2027
+	bekenAresonVID     uint16 = 0x25A7
 
 	xentaStateBattery  byte = 0x01
 	xentaStateFull     byte = 0x02
@@ -40,14 +42,31 @@ type deluxM800Reading struct {
 	Model    [4]byte
 }
 
+func isDeluxProductHint(product, manufacturer string) bool {
+	lower := strings.ToLower(strings.TrimSpace(product + " " + manufacturer))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "delux") ||
+		strings.Contains(lower, "m400") ||
+		strings.Contains(lower, "m500") ||
+		strings.Contains(lower, "m600") ||
+		strings.Contains(lower, "m700") ||
+		strings.Contains(lower, "m800") ||
+		strings.Contains(lower, "m900")
+}
+
 func isDeluxM800Endpoint(ep hid.DeviceInfo) bool {
 	if ep.VendorID != deluxTelinkVID {
 		return false
 	}
-	if ep.ProductID != deluxM800CablePID && ep.ProductID != deluxM800RxPID {
+	if ep.UsagePage != 0xFF00 || (ep.Usage != 0x0001 && ep.Usage != 0x0000) || ep.FeatureReportLen < 33 {
 		return false
 	}
-	return ep.UsagePage == 0xFF00 && (ep.Usage == 0x0001 || ep.Usage == 0x0000) && ep.FeatureReportLen >= 33
+	if ep.ProductID == deluxM800CablePID || ep.ProductID == deluxM800RxPID {
+		return true
+	}
+	return isDeluxProductHint(ep.Product, ep.Manufacturer)
 }
 
 // parseDeluxM800Info decodes a 33-byte Feature Report 0x0C INFO (0x20) reply from a
@@ -174,7 +193,9 @@ func queryDeluxM800(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		return DeviceBattery{}, false
 	}
 
-	isReceiver := ep.ProductID == deluxM800RxPID
+	lowerProd := strings.ToLower(strings.TrimSpace(ep.Product))
+	isCable := ep.ProductID == deluxM800CablePID || strings.Contains(lowerProd, "wired") || strings.Contains(lowerProd, "cable")
+	isReceiver := !isCable
 	// If the USB cable endpoint reports unlinked, let the 2.4 GHz receiver answer instead.
 	if !isReceiver && !reading.Linked {
 		return DeviceBattery{}, false
@@ -201,8 +222,13 @@ func queryDeluxM800(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		}
 	}
 
+	devID := fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID)
+	if ep.ProductID == deluxM800CablePID || ep.ProductID == deluxM800RxPID {
+		devID = "hid:248A:M800"
+	}
+
 	return DeviceBattery{
-		ID:          "hid:248A:M800",
+		ID:          devID,
 		Name:        name,
 		Vendor:      vendor,
 		Type:        TypeMouse,
@@ -231,7 +257,7 @@ type xentaFrame struct {
 }
 
 func isXentaMousePID(pid uint16) bool {
-	if pid == xentaRxPID || pid == xentaRx8KPID || pid == deluxM900CablePID || pid == xentaCableFA61PID || pid == xentaCableNovaPID {
+	if pid == xentaRxPID || pid == xentaRx8KPID || pid == deluxM900CablePID || pid == xentaCableFA61PID || pid == xentaCableNovaPID || pid == deluxDock2027PID {
 		return true
 	}
 	// Delux M-series wired PIDs registered in DELUX.exe (1D57:FA71..FA79)
@@ -245,16 +271,42 @@ func isXentaReceiverPID(pid uint16) bool {
 	return pid == xentaRxPID || pid == xentaRx8KPID
 }
 
-func isXentaCandidateEndpoint(ep hid.DeviceInfo) bool {
-	if ep.VendorID != xentaVID || ep.UsagePage != 0x000A || ep.InputReportLen < 5 {
-		return false
-	}
-	if isXentaMousePID(ep.ProductID) {
+func isXentaReceiverEndpoint(ep hid.DeviceInfo) bool {
+	if isXentaReceiverPID(ep.ProductID) {
 		return true
 	}
-	// Accept unlisted Delux M-series / M400 revisions on the Xenta 1D57 platform
-	lower := strings.ToLower(ep.Product + " " + ep.Manufacturer)
-	return strings.Contains(lower, "delux") || strings.Contains(lower, "m400")
+	// Known wired/cable PIDs
+	if ep.ProductID == deluxM900CablePID || ep.ProductID == xentaCableFA61PID || ep.ProductID == xentaCableNovaPID ||
+		(ep.ProductID >= 0xFA71 && ep.ProductID <= 0xFA79) {
+		return false
+	}
+	// Unlisted Delux M400 / M-series wireless receivers matched by product string
+	lower := strings.ToLower(strings.TrimSpace(ep.Product))
+	if strings.Contains(lower, "wired") || strings.Contains(lower, "cable") {
+		return false
+	}
+	return isDeluxProductHint(ep.Product, ep.Manufacturer)
+}
+
+func isXentaCandidateEndpoint(ep hid.DeviceInfo) bool {
+	if ep.InputReportLen < 5 {
+		return false
+	}
+	isDeluxHint := isDeluxProductHint(ep.Product, ep.Manufacturer)
+	if ep.VendorID == xentaVID {
+		if ep.UsagePage == 0x000A {
+			return isXentaMousePID(ep.ProductID) || isDeluxHint
+		}
+		// Some Delux M-series / OpenMouse revisions expose passive reports on UsagePage 0x000B
+		if ep.UsagePage == 0x000B && isDeluxHint {
+			return true
+		}
+		return false
+	}
+	if ep.VendorID == bekenAresonVID && (ep.UsagePage == 0x000A || ep.UsagePage == 0x000B) && isDeluxHint {
+		return true
+	}
+	return false
 }
 
 // parseXentaFrame decodes one passive 5-byte Input Report 0x03 frame (`03 <model> <event> <b3> <b4>`).
@@ -467,7 +519,7 @@ func queryXentaMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	chosen, ok := pickXentaFrame(frames)
 	if !ok {
 		// On wired PIDs, silence means the endpoint isn't actively streaming; skip.
-		if !isXentaReceiverPID(ep.ProductID) {
+		if !isXentaReceiverEndpoint(ep) {
 			return DeviceBattery{}, false
 		}
 		name, vendor := xentaModelInfo(ep.ProductID, 0, false, ep.Product)
@@ -504,7 +556,7 @@ func queryXentaMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 
 	name, vendor := xentaModelInfo(ep.ProductID, chosen.Model, true, ep.Product)
 	conn := "2.4 GHz"
-	if !isXentaReceiverPID(ep.ProductID) {
+	if !isXentaReceiverEndpoint(ep) {
 		conn = "USB"
 	}
 

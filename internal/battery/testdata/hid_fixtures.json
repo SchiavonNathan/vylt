@@ -1,0 +1,251 @@
+[
+  {
+    "name": "logitech_1f20_discharging_3900mv",
+    "protocol": "logitech_adc_1f20",
+    "hex": "11 FF 08 0A 0F 3C 01",
+    "expect_ok": true,
+    "expect_min_level": 60,
+    "expect_max_level": 70,
+    "expect_state": "discharging",
+    "expect_voltage_mv": 3900
+  },
+  {
+    "name": "logitech_1f20_charging_4000mv",
+    "protocol": "logitech_adc_1f20",
+    "hex": "11 FF 08 0A 0F A0 03",
+    "expect_ok": true,
+    "expect_state": "charging",
+    "expect_voltage_mv": 4000
+  },
+  {
+    "name": "logitech_1f20_full",
+    "protocol": "logitech_adc_1f20",
+    "hex": "11 FF 08 0A 10 68 07",
+    "expect_ok": true,
+    "expect_level": 100,
+    "expect_state": "full",
+    "expect_voltage_mv": 4200
+  },
+  {
+    "name": "logitech_1f20_bogus_voltage_rejected",
+    "protocol": "logitech_adc_1f20",
+    "hex": "11 FF 08 0A 00 10 01",
+    "expect_ok": false
+  },
+  {
+    "name": "steelseries_aerox_discharging_70",
+    "protocol": "steelseries_mouse",
+    "hex": "92 0E 00",
+    "expect_ok": true,
+    "expect_level": 70,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "steelseries_aerox_charging_80",
+    "protocol": "steelseries_mouse",
+    "hex": "00 92 90 00",
+    "expect_ok": true,
+    "expect_level": 80,
+    "expect_state": "charging"
+  },
+  {
+    "name": "steelseries_rival650_85",
+    "protocol": "steelseries_mouse",
+    "hex": "AA 01 55",
+    "expect_ok": true,
+    "expect_level": 85,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "steelseries_arctis17_65",
+    "protocol": "steelseries_headset",
+    "variant": "arctis17",
+    "hex": "06 18 41 00",
+    "expect_ok": true,
+    "expect_level": 65,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "steelseries_arctis9_charging_50",
+    "protocol": "steelseries_headset",
+    "variant": "arctis9",
+    "hex": "00 20 00 7F 01",
+    "expect_ok": true,
+    "expect_level": 50,
+    "expect_state": "charging"
+  },
+  {
+    "name": "steelseries_nova_direct_82_charging",
+    "protocol": "steelseries_headset",
+    "variant": "nova",
+    "hex": "06 B0 52 01",
+    "expect_ok": true,
+    "expect_level": 82,
+    "expect_state": "charging"
+  },
+  {
+    "name": "corsair_bragi_840_permille",
+    "protocol": "corsair_bragi_battery",
+    "hex": "00 09 02 00 48 03",
+    "expect_ok": true,
+    "expect_level": 84
+  },
+  {
+    "name": "corsair_bragi_1000_permille",
+    "protocol": "corsair_bragi_battery",
+    "hex": "08 02 00 E8 03 00",
+    "expect_ok": true,
+    "expect_level": 100
+  },
+  {
+    "name": "corsair_bragi_invalid_permille",
+    "protocol": "corsair_bragi_battery",
+    "hex": "00 09 02 00 FF 0F",
+    "expect_ok": false
+  },
+  {
+    "name": "corsair_bragi_charge_charging",
+    "protocol": "corsair_bragi_charge",
+    "hex": "00 09 02 00 01",
+    "expect_ok": true,
+    "expect_state": "charging"
+  },
+  {
+    "name": "corsair_bragi_charge_full",
+    "protocol": "corsair_bragi_charge",
+    "hex": "09 02 00 03 00",
+    "expect_ok": true,
+    "expect_state": "full"
+  },
+  {
+    "name": "razer_headset_format_a_76",
+    "protocol": "razer_headset",
+    "hex": "05 00 00 00 00 00 00 07 80 00 4C",
+    "expect_ok": true,
+    "expect_level": 76,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "razer_headset_format_b_charging_45",
+    "protocol": "razer_headset",
+    "hex": "05 00 00 00 2D 01",
+    "expect_ok": true,
+    "expect_level": 45,
+    "expect_state": "charging"
+  },
+  {
+    "name": "razer_headset_format_b_full",
+    "protocol": "razer_headset",
+    "hex": "05 00 00 00 64 01",
+    "expect_ok": true,
+    "expect_level": 100,
+    "expect_state": "full"
+  },
+  {
+    "name": "sony_pulse_discharging_72",
+    "protocol": "sony_pulse",
+    "hex": "10 00 00 00 48 00",
+    "expect_ok": true,
+    "expect_level": 72,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "sony_pulse_charging_55",
+    "protocol": "sony_pulse",
+    "hex": "10 00 00 00 37 01",
+    "expect_ok": true,
+    "expect_level": 55,
+    "expect_state": "charging"
+  },
+  {
+    "name": "sony_pulse_invalid_over_100",
+    "protocol": "sony_pulse",
+    "hex": "10 00 00 00 C8 00",
+    "expect_ok": false
+  },
+  {
+    "name": "coolermaster_mm712_with_report_id_64",
+    "protocol": "coolermaster_mouse",
+    "hex": "00 52 01 00 40 00",
+    "expect_ok": true,
+    "expect_level": 64,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "coolermaster_mm731_charging_90",
+    "protocol": "coolermaster_mouse",
+    "hex": "52 01 00 5A 01 00",
+    "expect_ok": true,
+    "expect_level": 90,
+    "expect_state": "charging"
+  },
+  {
+    "name": "delux_m800_info_discharging_78",
+    "protocol": "delux_m800_info",
+    "hex": "0C 00 20 00 00 00 01 00 4D 38 30 32 00 00 00 00 00 00 4E 00",
+    "expect_ok": true,
+    "expect_level": 78,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "delux_m800_info_full",
+    "protocol": "delux_m800_info",
+    "hex": "0C 00 20 00 00 00 01 00 4D 38 30 32 00 00 00 00 00 00 64 02",
+    "expect_ok": true,
+    "expect_level": 100,
+    "expect_state": "full"
+  },
+  {
+    "name": "delux_m800_info_charging_suppresses_bogus_pct",
+    "protocol": "delux_m800_info",
+    "hex": "0C 00 20 00 00 00 01 00 4D 38 30 32 00 00 00 00 00 00 64 01",
+    "expect_ok": true,
+    "expect_level": -1,
+    "expect_state": "charging"
+  },
+  {
+    "name": "xenta_m900_passive_frame_62",
+    "protocol": "xenta_frame",
+    "hex": "03 30 40 00 3E",
+    "expect_ok": true,
+    "expect_level": 62
+  },
+  {
+    "name": "xenta_ack_frame_rejected",
+    "protocol": "xenta_frame",
+    "hex": "03 30 50 00 3E",
+    "expect_ok": false
+  },
+  {
+    "name": "hyperx_cloud_flight_full",
+    "protocol": "hyperx_cloud_flight",
+    "hex": "21 FF 05 10 05 00 00 00 00 00 00 00 00 00 00",
+    "expect_ok": true,
+    "expect_level": 100,
+    "expect_state": "full"
+  },
+  {
+    "name": "hyperx_cloud_flight_offline",
+    "protocol": "hyperx_cloud_flight",
+    "hex": "21 FF 05 00 00 00 00 00 00 00 00 00 00 00 00",
+    "expect_ok": true,
+    "expect_level": -1,
+    "expect_state": "offline"
+  },
+  {
+    "name": "hyperx_mouse_haste2_discharging_88",
+    "protocol": "hyperx_mouse",
+    "hex": "00 51 00 00 58 00",
+    "expect_ok": true,
+    "expect_level": 88,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "hyperx_mouse_haste2_charging_40",
+    "protocol": "hyperx_mouse",
+    "hex": "51 00 00 28 01 00",
+    "expect_ok": true,
+    "expect_level": 40,
+    "expect_state": "charging"
+  }
+]
