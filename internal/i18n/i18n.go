@@ -37,12 +37,16 @@ type Strings struct {
 	StatusOfflineCached  string
 	StatusOffOrStandby   string
 	StatusDongleDetected string
-	ActiveCountFmt string // fmt %d
-	LowestBattery  string
-	DetailsKicker  string
-	FooterHint     string
-	QuitConfirmBtn string
-	QuitConfirmHint string
+	ActiveCountFmt    string // fmt %d
+	ActiveOfTotalFmt  string // fmt %d, %d
+	LowestBattery     string
+	SparklineSpanFmt  string // fmt %s
+	SparklineLive     string
+	DetailsKicker     string
+	FooterHint        string
+	ReportDeviceShort string
+	QuitConfirmBtn    string
+	QuitConfirmHint   string
 
 	// Empty state & diagnostics
 	EmptyTipWake     string
@@ -327,12 +331,16 @@ var ptStrings = Strings{
 	StatusOfflineCached:  "Desconectado (última leitura)",
 	StatusOffOrStandby:   "Desligado / Em espera",
 	StatusDongleDetected: "Dongle detectado",
-	ActiveCountFmt: "%d ativos",
-	LowestBattery:   "MENOR BATERIA",
-	DetailsKicker:   "DETALHES",
-	FooterHint:      "Clique num card p/ ações",
-	QuitConfirmBtn:  "Encerrar Vylt?",
-	QuitConfirmHint: "Fecha o app e os widgets da barra",
+	ActiveCountFmt:    "%d ativos",
+	ActiveOfTotalFmt:  "%d/%d ativos",
+	LowestBattery:     "Menor bateria",
+	SparklineSpanFmt:  "Últimas %s",
+	SparklineLive:     "Ao vivo",
+	DetailsKicker:     "DETALHES",
+	FooterHint:        "Clique em um card para ações",
+	ReportDeviceShort: "Falta um dispositivo? GitHub ↗",
+	QuitConfirmBtn:    "Encerrar Vylt?",
+	QuitConfirmHint:   "Fecha o app e os widgets da barra",
 
 	EmptyTipWake:     "Mova o mouse ou ligue o periférico para despertar",
 	EmptyTipConn:     "Confira o dongle 2.4 GHz ou o Bluetooth do Windows",
@@ -374,7 +382,7 @@ var ptStrings = Strings{
 	AutostartErrGeneric:    "Não foi possível alterar inicialização",
 	AutostartOpenWin:       "Abrir",
 
-	ShowOnBar:        "Mostrar na Barra",
+	ShowOnBar:        "Mostrar na barra",
 	MuteAlerts:       "Silenciar alertas",
 	RenameDots:       "Renomear…",
 	HideDevice:       "Ocultar dispositivo",
@@ -605,12 +613,16 @@ var enStrings = Strings{
 	StatusOfflineCached:  "Disconnected (last reading)",
 	StatusOffOrStandby:   "Powered off / Standby",
 	StatusDongleDetected: "Dongle detected",
-	ActiveCountFmt: "%d active",
-	LowestBattery:   "LOWEST BATTERY",
-	DetailsKicker:   "DETAILS",
-	FooterHint:      "Click a card for actions",
-	QuitConfirmBtn:  "Quit Vylt?",
-	QuitConfirmHint: "Closes app & taskbar widgets",
+	ActiveCountFmt:    "%d active",
+	ActiveOfTotalFmt:  "%d/%d active",
+	LowestBattery:     "Lowest battery",
+	SparklineSpanFmt:  "Last %s",
+	SparklineLive:     "Live",
+	DetailsKicker:     "DETAILS",
+	FooterHint:        "Click a card for actions",
+	ReportDeviceShort: "Missing a device? GitHub ↗",
+	QuitConfirmBtn:    "Quit Vylt?",
+	QuitConfirmHint:   "Closes app & taskbar widgets",
 
 	EmptyTipWake:     "Move your mouse or wake the device from standby",
 	EmptyTipConn:     "Check your 2.4 GHz dongle or Windows Bluetooth",
@@ -652,7 +664,7 @@ var enStrings = Strings{
 	AutostartErrGeneric:    "Could not change startup setting",
 	AutostartOpenWin:       "Open",
 
-	ShowOnBar:        "Show on Taskbar",
+	ShowOnBar:        "Show on taskbar",
 	MuteAlerts:       "Mute alerts",
 	RenameDots:       "Rename…",
 	HideDevice:       "Hide device",

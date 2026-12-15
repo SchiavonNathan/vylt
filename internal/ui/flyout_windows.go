@@ -23,10 +23,10 @@ const (
 	flyoutFooterH       float32 = 38
 	flyoutListPadTop    float32 = 4
 	flyoutListPadBot    float32 = 8
-	flyoutHeroH         float32 = 90
-	flyoutTileH         float32 = 110
+	flyoutHeroH         float32 = 104
+	flyoutTileH         float32 = 116
 	flyoutTileGap       float32 = 10
-	detailLogicalHeight float32 = 460
+	detailLogicalHeight float32 = 510
 	flyoutRowH          float32 = 56
 	flyoutDetailH       float32 = 108
 	flyoutRowGap        float32 = 2
@@ -620,7 +620,6 @@ func flyoutDesiredHeightWithExtras(numDevices int, hasExpanded, showTips bool, h
 			gridRows := (rem + 1) / 2
 			bodyH += flyoutTileGap + float32(gridRows)*flyoutTileH + float32(gridRows-1)*flyoutTileGap
 		}
-		bodyH += flyoutTileGap + flyoutReportLinkH
 	}
 
 	totalLogicalH = flyoutHeaderH + flyoutListPadTop + bodyH + flyoutListPadBot + flyoutFooterH
@@ -864,19 +863,36 @@ func bentoTileBadge(d battery.DeviceBattery, pal uiPalette, tr i18n.Strings) (st
 }
 
 func bentoTileSub(d battery.DeviceBattery, now time.Time, tr i18n.Strings) string {
-	_ = now
 	switch d.State {
 	case battery.StateCharging:
 		if d.Connection != "" {
-			return tr.Charging + " · " + d.Connection
+			return d.Connection
 		}
-		return tr.Charging
+		if d.Protocol != "" {
+			return d.Protocol
+		}
+		return ""
 	case battery.StateFull:
+		if d.Connection != "" {
+			return d.Connection
+		}
 		return tr.Full
-	case battery.StateSleeping:
-		return tr.Standby
-	case battery.StateOffline:
-		return tr.Offline
+	case battery.StateSleeping, battery.StateOffline:
+		// Status ("Em espera" / "Desconectado") is already shown in the top-right badge;
+		// show connection or last-charged context instead of duplicating the status word.
+		if since := battery.FormatSinceCharge(d.LastChargedAt, now); since != "" {
+			return since
+		}
+		if d.Connection != "" {
+			return d.Connection
+		}
+		if d.Protocol != "" {
+			return d.Protocol
+		}
+		if d.LastKnown >= 0 {
+			return tr.LastReading
+		}
+		return ""
 	default:
 		if d.Connection != "" {
 			return d.Connection
@@ -884,8 +900,52 @@ func bentoTileSub(d battery.DeviceBattery, now time.Time, tr i18n.Strings) strin
 		if d.Protocol != "" {
 			return d.Protocol
 		}
-		return tr.InUse
+		return ""
 	}
+}
+
+// semanticBatteryColor returns a unified semantic color for battery bars and status accents
+// across the Hero card, Bento tiles, and Details screen:
+//   - Charging: accent (cyan/blue)
+//   - Offline/Sleeping/Unknown: sleepBar (muted slate)
+//   - Critical (<=15%): critical (red)
+//   - Caution (<=35%): caution (amber)
+//   - Healthy (>35%, including Full / 100%): success (emerald green)
+func semanticBatteryColor(dev battery.DeviceBattery, pal uiPalette) rgba {
+	effLvl := dev.EffectiveLevel()
+	isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
+	switch {
+	case dev.State == battery.StateCharging:
+		return pal.accent
+	case isSleep:
+		return pal.sleepBar
+	case effLvl >= 0 && effLvl <= 15:
+		return pal.critical
+	case effLvl >= 0 && effLvl <= 35:
+		return pal.caution
+	default:
+		return pal.success
+	}
+}
+
+func countActiveDevices(devices []battery.DeviceBattery) int {
+	n := 0
+	for _, d := range devices {
+		if d.State != battery.StateOffline && d.State != battery.StateSleeping && d.Level >= 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func heroSparklineContextLabel(samples []battery.Sample, tr i18n.Strings) string {
+	if len(samples) >= 2 {
+		span := samples[len(samples)-1].Time.Sub(samples[0].Time)
+		if durStr := formatTraceDuration(span); durStr != "" {
+			return fmt.Sprintf(tr.SparklineSpanFmt, durStr)
+		}
+	}
+	return tr.SparklineLive
 }
 
 // renderToCanvas draws the Nordic Bento 05A layout:
@@ -1118,25 +1178,9 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 			}
 			curY += tileH + gap
 		}
-
-		// Subtle "Device not found? Open GitHub issue" action row below device cards
-		repH := flyoutReportLinkH * s
-		if curY+repH >= headerH && curY <= listBottom {
-			repR := rectF{X: padX, Y: curY, W: contentW, H: repH}
-			f.hitAreas = append(f.hitAreas, hitArea{ID: "home:reportdevice", R: repR})
-			repBg := pal.cardBg
-			repTxtCol := pal.muted
-			if f.hoverID == "home:reportdevice" || f.focusHitID == "home:reportdevice" {
-				repBg = pal.hoverBg
-				repTxtCol = pal.accent
-			}
-			c.FillRoundedRect(repR.X, repR.Y, repR.W, repR.H, 9*s, repBg)
-			c.StrokeRoundedRect(repR.X, repR.Y, repR.W, repR.H, 9*s, 0.9*s, pal.cardBorder)
-			c.DrawUIText(tr.ReportDeviceLink, repR.X+8*s, repR.Y, repR.W-16*s, repR.H, 10.1*s, fwMedium, repTxtCol, dtCenter)
-		}
 	}
 
-	// === HEADER (48px): Vylt Logo + Title + Active Chip | Refresh & Settings Buttons ===
+	// === HEADER (48px): Vylt Logo + Title + Active Status Dot & Count | Refresh & Settings Buttons ===
 	c.ClearRect(0, 0, w, headerH, pal.bg)
 	logoSz := 18 * s
 	logoCol := pal.logoColor
@@ -1154,8 +1198,20 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 	c.DrawThemeText(pal, brandTitle, titleX, 0, brandW, headerH, 14.5*s, fwBold, pal.fg, dtLeft)
 
 	if len(devices) > 0 {
-		cntTxt := fmt.Sprintf(tr.ActiveCountFmt, len(devices))
-		c.DrawUIText(cntTxt, padX+logoSz+48*s, 1*s, 96*s, headerH, 11*s, fwMedium, pal.muted, dtLeft)
+		activeCnt := countActiveDevices(devices)
+		var cntTxt string
+		if activeCnt == len(devices) {
+			cntTxt = fmt.Sprintf(tr.ActiveCountFmt, activeCnt)
+		} else {
+			cntTxt = fmt.Sprintf(tr.ActiveOfTotalFmt, activeCnt, len(devices))
+		}
+		dotCol := pal.success
+		if activeCnt == 0 {
+			dotCol = pal.faint
+		}
+		chipX := titleX + brandW + 4*s
+		c.FillCircle(chipX+3.2*s, headerH/2+0.5*s, 3.0*s, dotCol)
+		c.DrawUIText(cntTxt, chipX+10*s, 0.5*s, 108*s, headerH, 11*s, fwMedium, pal.muted, dtLeft)
 	}
 
 	btnSz := 28 * s
@@ -1220,15 +1276,35 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 		c.StrokeRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, 1.1*s, pal.critical)
 		c.DrawThemeText(pal, tr.QuitConfirmBtn, exitR.X, exitR.Y, exitR.W, exitR.H, 10.8*s, fwSemibold, pal.critical, dtCenter)
 	} else {
-		exitW := c.MeasureUIText(tr.Quit, 11*s, fwSemibold) + 18*s
-		if exitW < 48*s {
-			exitW = 48 * s
+		exitTxtW := c.MeasureUIText(tr.Quit, 11*s, fwSemibold)
+		exitW := exitTxtW + 32*s
+		if exitW < 62*s {
+			exitW = 62 * s
 		}
 		exitH := 26 * s
 		exitR := rectF{X: w - padX - exitW, Y: footY + (footerH-exitH)/2, W: exitW, H: exitH}
 		f.hitAreas = append(f.hitAreas, hitArea{ID: "exit", R: exitR})
 
-		c.DrawThemeText(pal, tr.FooterHint, padX+2*s, footY, exitR.X-(padX+2*s)-8*s, footerH, 10.5*s, fwRegular, pal.muted, dtLeft)
+		// Subtle missing-device GitHub link in the footer (keeps main body clean & clutter-free)
+		if len(devices) > 0 {
+			repTxt := tr.ReportDeviceShort
+			repTxtW := c.MeasureUIText(repTxt, 10.2*s, fwMedium)
+			maxRepW := exitR.X - (padX - 4*s) - 8*s
+			repW := repTxtW + 12*s
+			if repW > maxRepW {
+				repW = maxRepW
+			}
+			repR := rectF{X: padX - 4*s, Y: footY + (footerH-exitH)/2, W: repW, H: exitH}
+			f.hitAreas = append(f.hitAreas, hitArea{ID: "home:reportdevice", R: repR})
+			repCol := pal.muted
+			if f.hoverID == "home:reportdevice" || f.focusHitID == "home:reportdevice" {
+				c.FillRoundedRect(repR.X, repR.Y, repR.W, repR.H, 7*s, pal.hoverBg)
+				repCol = pal.accent
+			}
+			c.DrawThemeText(pal, repTxt, repR.X+6*s, repR.Y, repR.W-12*s, repR.H, 10.2*s, fwMedium, repCol, dtLeft)
+		} else {
+			c.DrawThemeText(pal, tr.FooterHint, padX+2*s, footY, exitR.X-(padX+2*s)-8*s, footerH, 10.2*s, fwRegular, pal.muted, dtLeft)
+		}
 
 		exitCol := pal.muted
 		if f.hoverID == "exit" || f.focusHitID == "exit" {
@@ -1236,7 +1312,13 @@ func (f *Flyout) renderToCanvas(c *canvas, devices []battery.DeviceBattery, last
 			c.StrokeRoundedRect(exitR.X, exitR.Y, exitR.W, exitR.H, 7*s, 1*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 115))
 			exitCol = pal.critical
 		}
-		c.DrawThemeText(pal, tr.Quit, exitR.X, exitR.Y, exitR.W, exitR.H, 11*s, fwSemibold, exitCol, dtCenter)
+		iconSz := 11.5 * s
+		innerTotalW := iconSz + 5*s + exitTxtW
+		startX := exitR.X + (exitR.W-innerTotalW)/2
+		if !c.DrawFluentGlyph(glyphPower, startX, exitR.Y, iconSz, exitR.H, 11*s, exitCol) {
+			c.DrawArc(startX+iconSz/2, exitR.Y+exitR.H/2, 4*s, -55, 290, 1.3*s, exitCol)
+		}
+		c.DrawThemeText(pal, tr.Quit, startX+iconSz+5*s, exitR.Y, exitTxtW+4*s, exitR.H, 11*s, fwSemibold, exitCol, dtLeft)
 	}
 
 	f.drawFocusedHitRing(c, pal, s)
@@ -1247,8 +1329,26 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 	rowID := fmt.Sprintf("row:%d", idx)
 	f.hitAreas = append(f.hitAreas, hitArea{ID: rowID, R: r})
 
+	isHovered := f.hoverID == rowID
+	effLvl := dev.EffectiveLevel()
+	isFull := dev.State == battery.StateFull
+	isCharging := dev.State == battery.StateCharging
+	isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
+	barCol := semanticBatteryColor(dev, pal)
+
 	heroRad := pal.heroRadius * s
 	c.FillRoundedRect(r.X, r.Y, r.W, r.H, heroRad, pal.heroBg)
+
+	// Subtle status-tinted radial ambient glow behind the top-right percentage & sparkline
+	glowAlpha := float32(0.11)
+	if isSleep {
+		glowAlpha = 0.05
+	}
+	c.FillCardAmbientGlow(r.X, r.Y, r.W, r.H, heroRad, r.X+r.W-48*s, r.Y+24*s, 136*s, barCol, glowAlpha)
+
+	if isHovered {
+		c.FillRoundedRect(r.X, r.Y, r.W, r.H, heroRad, rgbaCol(255, 255, 255, 10))
+	}
 
 	bdrCol := pal.heroBorder
 	bdrW := pal.heroBorderWidth * s
@@ -1256,91 +1356,73 @@ func (f *Flyout) renderHeroCard(c *canvas, idx int, dev battery.DeviceBattery, r
 		bdrCol = pal.accent
 		bdrW = 2.0 * s
 	} else if f.focusIdx == idx {
-		bdrCol = pal.spark
+		bdrCol = barCol
+		bdrW = 1.4 * s
+	} else if isHovered {
+		bdrCol = rgbaCol(255, 255, 255, 52)
 	}
 	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, heroRad, bdrW, bdrCol)
 
 	inX := r.X + 14*s
-	inW := (r.X + r.W - 14*s) - inX
+	inW := r.W - 28*s
 
-	effLvl := dev.EffectiveLevel()
-	sparkW := 86 * s
-	sparkH := 38 * s
-	sparkX := r.X + r.W - 14*s - sparkW
-	sparkY := r.Y + 17*s
-	leftW := sparkX - inX - 8*s
-
-	// Top kicker row: device icon + kicker label + brand seal
-	kickerY := r.Y + 10*s
-	kickerStr := tr.LowestBattery
-	kickerCol := pal.heroMuted
-	kickerW := c.MeasureUIText(kickerStr, 9.2*s, fwBold)
-	c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY, 14*s, 11*s, pal.spark)
-	c.DrawThemeText(pal, kickerStr, inX+17*s, kickerY-1*s, kickerW+8*s, 15*s, 9.5*s, fwBold, kickerCol, dtLeft)
-	afterKickerX := inX + 17*s + kickerW + 7*s
-	if brand := f.resolveDeviceBrand(dev); brand.ID != battery.BrandUnknown {
-		sealX := afterKickerX
-		sealH := 16 * s
-		avail := (inX + leftW) - sealX
-		showText := c.MeasureBrandSeal(brand, sealH, s, true) <= avail
-		if showText || avail >= sealH {
-			c.DrawBrandSeal(brand, sealX, kickerY-1.5*s, sealH, s, showText, pal.heroPillBg, pal.heroBorder, pal.heroPillFg)
-		}
-	}
-
-	// Main title: "Device Name · 35%" keeping "%" always visible
-	titleSize := 14.2 * s
-	titleY := r.Y + 27*s
+	// Right column: prominent percentage on top + compact sparkline + time-span micro-label
+	pctStr := "—"
 	if effLvl >= 0 {
-		pctSuffix := fmt.Sprintf(" · %d%%", effLvl)
-		fullTitle := dev.Name + pctSuffix
-		if c.MeasureUIText(fullTitle, titleSize, fwBold) <= leftW {
-			c.DrawUIText(fullTitle, inX, titleY, leftW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
-		} else {
-			pctW := c.MeasureUIText(pctSuffix, titleSize, fwBold) + 2*s
-			nameW := leftW - pctW
-			if nameW < 40*s {
-				nameW = 40 * s
-			}
-			c.DrawUIText(dev.Name, inX, titleY, nameW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
-			c.DrawUIText(pctSuffix, inX+nameW, titleY, pctW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
-		}
-	} else {
-		c.DrawUIText(dev.Name, inX, titleY, leftW, 21*s, titleSize, fwBold, pal.heroFg, dtLeft)
+		pctStr = fmt.Sprintf("%d%%", effLvl)
+	}
+	pctCol := pal.heroFg
+	if isSleep {
+		pctCol = pal.heroMuted
+	} else if effLvl >= 0 && effLvl <= 15 && dev.State == battery.StateDischarging {
+		pctCol = pal.critical
 	}
 
-	// Clean minimal subtitle
+	rightColW := 86 * s
+	rightColX := r.X + r.W - 14*s - rightColW
+	leftW := rightColX - inX - 10*s
+
+	// 1) Top row: full-width kicker ("Menor bateria", never truncated) + prominent right-aligned percentage
+	kickerY := r.Y + 11*s
+	c.DrawFluentDeviceIcon(dev.Type, inX-1*s, kickerY, 14*s, 11.5*s, barCol)
+	c.DrawThemeText(pal, tr.LowestBattery, inX+17*s, kickerY-1*s, leftW-17*s, 16*s, 10.2*s, fwSemibold, pal.heroMuted, dtLeft)
+	c.DrawThemeText(pal, pctStr, rightColX, r.Y+8*s, rightColW, 24*s, 20.5*s, fwBold, pctCol, dtRight)
+
+	// 2) Middle left: crisp device name + brand & connection subtitle
+	c.DrawUIText(dev.Name, inX, r.Y+33*s, leftW, 20*s, 13.8*s, fwBold, pal.heroFg, dtLeft)
+
+	subY := r.Y + 54*s
+	subX := inX
+	subAvailW := leftW
+	if brand := f.resolveDeviceBrand(dev); brand.ID != battery.BrandUnknown {
+		sealH := 15 * s
+		sw := c.DrawBrandSeal(brand, subX, subY+0.5*s, sealH, s, true, pal.heroPillBg, pal.heroBorder, pal.heroPillFg)
+		subX += sw + 6*s
+		subAvailW -= sw + 6*s
+	}
 	subTxt := bentoTileSub(dev, now, tr)
-	c.DrawThemeText(pal, subTxt, inX, r.Y+47*s, leftW, 15*s, 10.2*s, fwRegular, pal.heroMuted, dtLeft)
-
-	// Right-side discharge sparkline curve
-	sparkCol := pal.spark
-	if dev.State == battery.StateCharging {
-		sparkCol = pal.accent
-	} else if effLvl >= 0 && effLvl <= 15 {
-		sparkCol = pal.critical
+	if subTxt != "" && subAvailW > 18*s {
+		c.DrawThemeText(pal, subTxt, subX, subY, subAvailW, 16*s, 10.2*s, fwRegular, pal.heroMuted, dtLeft)
 	}
-	c.DrawHeroSparkline(dev.DischargeTrace, effLvl, dev.State == battery.StateCharging, sparkX, sparkY, sparkW, sparkH, 2.2*s, sparkCol)
 
-	// Bottom battery meter (themed vector bar or 16-Bit Pixel Hearts!)
-	barY := r.Y + 71*s
+	// 3) Middle right: compact discharge sparkline + subtle temporal context label
+	sparkW := 78 * s
+	sparkH := 25 * s
+	sparkX := r.X + r.W - 14*s - sparkW
+	sparkY := r.Y + 35*s
+	c.DrawHeroSparkline(dev.DischargeTrace, effLvl, isCharging, sparkX, sparkY, sparkW, sparkH, 2.0*s, barCol)
+
+	spanLbl := heroSparklineContextLabel(dev.DischargeTrace, tr)
+	spanRightPad := float32(0)
+	if isHovered {
+		spanRightPad = 12 * s
+		c.DrawFluentGlyph(glyphChevronR, r.X+r.W-14*s-10*s, r.Y+62*s, 10*s, 13*s, 8.5*s, pal.heroMuted)
+	}
+	c.DrawThemeText(pal, spanLbl, rightColX, r.Y+62*s, rightColW-spanRightPad, 13*s, 8.8*s, fwMedium, pal.heroMuted, dtRight)
+
+	// 4) Bottom unified semantic battery bar
+	barY := r.Y + r.H - 15*s
 	barH := 5.5 * s
-	isFull := dev.State == battery.StateFull
-	isCharging := dev.State == battery.StateCharging
-	isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
-	barCol := pal.spark
-	switch {
-	case isFull:
-		barCol = pal.success
-	case isCharging:
-		barCol = pal.accent
-	case isSleep:
-		barCol = pal.sleepBar
-	case effLvl <= 15:
-		barCol = pal.critical
-	case effLvl <= 35:
-		barCol = pal.caution
-	}
 	c.DrawThemedBatteryBarEx(inX, barY, inW, barH, effLvl, barCol, pal.heroTrack, pal, true, isFull, isCharging, isSleep, s, f.shimmerPhase())
 }
 
@@ -1445,10 +1527,12 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 
 	curY := headerH + 4*s
 
-	// === 1) HERO SUMMARY CARD (94px) ===
-	heroH := 92 * s
+	// === 1) HERO SUMMARY CARD (82px) ===
+	heroH := 82 * s
 	heroR := rectF{X: padX, Y: curY, W: contentW, H: heroH}
+	detBarCol := semanticBatteryColor(dev, pal)
 	c.FillRoundedRect(heroR.X, heroR.Y, heroR.W, heroR.H, 16*s, pal.heroBg)
+	c.FillCardAmbientGlow(heroR.X, heroR.Y, heroR.W, heroR.H, 16*s, heroR.X+heroR.W-48*s, heroR.Y+24*s, 130*s, detBarCol, 0.10)
 	c.StrokeRoundedRect(heroR.X, heroR.Y, heroR.W, heroR.H, 16*s, 1*s, pal.heroBorder)
 
 	hInX := heroR.X + 14*s
@@ -1528,21 +1612,6 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		c.DrawUIText(badgeTxt, nameX, heroR.Y+34*s, nameW, 16*s, 11*s, fwSemibold, badgeCol, dtLeft)
 	}
 
-	if len(dev.SubBatteries) == 0 {
-		if teleTxt := battery.FormatMouseTelemetry(dev.DPI, dev.PollingRateHz); teleTxt != "" {
-			pillH := 16 * s
-			pillW := c.MeasureUIText(teleTxt, 9.5*s, fwSemibold) + 12*s
-			maxPillW := (hInX + hInW) - nameX
-			if pillW > maxPillW {
-				pillW = maxPillW
-			}
-			pillX := nameX
-			pillY := heroR.Y + 53*s
-			c.FillRoundedRect(pillX, pillY, pillW, pillH, 5*s, pal.heroPillBg)
-			c.DrawUIText(teleTxt, pillX+4*s, pillY, pillW-8*s, pillH, 9.5*s, fwSemibold, pal.heroPillFg, dtCenter)
-		}
-	}
-
 	if len(dev.SubBatteries) > 0 {
 		chipY := heroR.Y + heroH - 25*s
 		chipH := 17 * s
@@ -1572,20 +1641,7 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		isFull := dev.State == battery.StateFull
 		isCharging := dev.State == battery.StateCharging
 		isSleep := dev.Level < 0 || dev.State == battery.StateSleeping || dev.State == battery.StateOffline
-		barCol := pal.spark
-		switch {
-		case isFull:
-			barCol = pal.success
-		case isCharging:
-			barCol = pal.accent
-		case isSleep:
-			barCol = pal.sleepBar
-		case effLvl <= 15:
-			barCol = pal.critical
-		case effLvl <= 35:
-			barCol = pal.caution
-		}
-		c.DrawThemedBatteryBarEx(hInX, barY, hInW, barH, effLvl, barCol, pal.heroTrack, pal, true, isFull, isCharging, isSleep, s, f.shimmerPhase())
+		c.DrawThemedBatteryBarEx(hInX, barY, hInW, barH, effLvl, detBarCol, pal.heroTrack, pal, true, isFull, isCharging, isSleep, s, f.shimmerPhase())
 	}
 	curY += heroH + 10*s
 
@@ -1602,7 +1658,7 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		firstS := dev.DischargeTrace[0]
 		lastS := dev.DischargeTrace[len(dev.DischargeTrace)-1]
 		spanDur := lastS.Time.Sub(firstS.Time)
-		spanTxt := fmt.Sprintf("%d%% -> %d%%", firstS.Level, lastS.Level)
+		spanTxt := fmt.Sprintf("%d%% → %d%%", firstS.Level, lastS.Level)
 		if durStr := formatTraceDuration(spanDur); durStr != "" {
 			spanTxt += " · " + durStr
 		}
@@ -1660,6 +1716,21 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 	drawStatCard(padX, curY, tr.DetailConsumptionLbl, drainVal)
 
 	sinceTxt := battery.FormatSinceCharge(dev.LastChargedAt, refNow)
+	if strings.HasPrefix(sinceTxt, "Carga ") {
+		sinceTxt = strings.TrimPrefix(sinceTxt, "Carga ")
+		if len(sinceTxt) > 0 {
+			r := []rune(sinceTxt)
+			r[0] = []rune(strings.ToUpper(string(r[0])))[0]
+			sinceTxt = string(r)
+		}
+	} else if strings.HasPrefix(sinceTxt, "Charged ") {
+		sinceTxt = strings.TrimPrefix(sinceTxt, "Charged ")
+		if len(sinceTxt) > 0 {
+			r := []rune(sinceTxt)
+			r[0] = []rune(strings.ToUpper(string(r[0])))[0]
+			sinceTxt = string(r)
+		}
+	}
 	drawStatCard(padX+tColW+tGap, curY, tr.DetailLastChargeLbl, sinceTxt)
 
 	protoTxt := dev.Protocol
@@ -1673,75 +1744,165 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 	drawStatCard(padX+(tColW+tGap)*2, curY, tr.DetailProtocolLbl, protoTxt)
 	curY += tCardH + 12*s
 
-	// === 4) 3x2 QUICK ACTIONS BENTO GRID ===
+	// === 4) GROUPED WINDOWS 11 / iOS SETTINGS ACTION CARD + ISOLATED HIDE ACTION ===
 	c.DrawUIText(tr.DetailActionsTitle, padX+2*s, curY, contentW, 15*s, 10.5*s, fwSemibold, pal.muted, dtLeft)
 	curY += 18 * s
 
-	type actBtn struct {
-		id     string
-		label  string
-		active bool
-		danger bool
-	}
 	barOn := f.cfg == nil || f.cfg.IsShownOnBar(dev.ID)
-	alertLbl := tr.DetailAlert
-	alertActive := false
+	alertMuted := false
+	alertVal := tr.AlertDefault
 	if f.cfg != nil {
 		if f.cfg.IsAlertMuted(dev.ID) {
-			alertLbl = tr.AlertMuted
-			alertActive = true
+			alertMuted = true
+			alertVal = tr.AlertMuted
 		} else if ov, ok := f.cfg.Get().AlertOverrides[dev.ID]; ok && ov > 0 {
-			alertLbl = fmt.Sprintf("%s %d%%", tr.DetailAlert, ov)
-			alertActive = true
+			alertVal = fmt.Sprintf("%d%%", ov)
+		} else {
+			alertVal = fmt.Sprintf("%s (%d%%)", tr.AlertDefault, f.cfg.Get().LowBatteryPercent)
 		}
 	}
-	linkLbl := tr.DetailLink
 	linkActive := len(dev.LinkedIDs) > 0
+	linkLbl := tr.DetailLink
 	if linkActive {
 		linkLbl = tr.DetailUnlink
 	}
 
-	btns := []actBtn{
-		{id: fmt.Sprintf("act:bar:%d", idx), label: tr.DetailBar, active: barOn},
-		{id: fmt.Sprintf("act:alert:%d", idx), label: alertLbl, active: alertActive},
-		{id: fmt.Sprintf("act:icon:%d", idx), label: tr.DetailIcon},
-		{id: fmt.Sprintf("act:rename:%d", idx), label: tr.DetailRename},
-		{id: fmt.Sprintf("act:link:%d", idx), label: linkLbl, active: linkActive},
-		{id: fmt.Sprintf("act:hide:%d", idx), label: tr.DetailHide, danger: true},
+	grpRowH := 34 * s
+	grpH := grpRowH * 3
+	grpRad := 12 * s
+	grpR := rectF{X: padX, Y: curY, W: contentW, H: grpH}
+	c.FillRoundedRect(grpR.X, grpR.Y, grpR.W, grpR.H, grpRad, pal.cardBg)
+
+	rowBarID := fmt.Sprintf("act:bar:%d", idx)
+	rowAlertID := fmt.Sprintf("act:alert:%d", idx)
+	segIconID := fmt.Sprintf("act:icon:%d", idx)
+	segRenameID := fmt.Sprintf("act:rename:%d", idx)
+	segLinkID := fmt.Sprintf("act:link:%d", idx)
+	hideID := fmt.Sprintf("act:hide:%d", idx)
+
+	// Row 1: Show on Taskbar + real Win11 Toggle Switch
+	r1 := rectF{X: grpR.X, Y: grpR.Y, W: grpR.W, H: grpRowH}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: rowBarID, R: r1})
+	if f.hoverID == rowBarID || f.focusHitID == rowBarID {
+		c.FillRoundedRect(r1.X+2*s, r1.Y+2*s, r1.W-4*s, r1.H-3*s, 9*s, pal.hoverBg)
 	}
+	r1IconCol := pal.muted
+	if barOn {
+		r1IconCol = pal.accent
+	}
+	c.DrawFluentGlyph(glyphPin, r1.X+11*s, r1.Y, 16*s, r1.H, 12.5*s, r1IconCol)
+	swW := 34 * s
+	swH := 18 * s
+	swX := r1.X + r1.W - 12*s - swW
+	c.DrawUIText(tr.ShowOnBar, r1.X+33*s, r1.Y, swX-(r1.X+33*s)-8*s, r1.H, 11.2*s, fwSemibold, pal.fg, dtLeft)
+	f.drawWin11Switch(c, swX, r1.Y+(r1.H-swH)/2, swW, swH, barOn, f.hoverID == rowBarID, pal)
 
-	aGap := 7 * s
-	aColW := (contentW - aGap*2) / 3
-	aBtnH := 32 * s
-	for i, b := range btns {
-		col := i % 3
-		row := i / 3
-		bx := padX + float32(col)*(aColW+aGap)
-		by := curY + float32(row)*(aBtnH+aGap)
-		br := rectF{X: bx, Y: by, W: aColW, H: aBtnH}
-		f.hitAreas = append(f.hitAreas, hitArea{ID: b.id, R: br})
+	// Hairline between Row 1 and Row 2
+	c.FillRect(grpR.X+12*s, grpR.Y+grpRowH, grpR.W-24*s, 1, pal.hairline)
 
-		bg := pal.cardBg
-		bdr := pal.cardBorder
+	// Row 2: Battery alert threshold + current value + chevron
+	r2 := rectF{X: grpR.X, Y: grpR.Y + grpRowH, W: grpR.W, H: grpRowH}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: rowAlertID, R: r2})
+	if f.hoverID == rowAlertID || f.focusHitID == rowAlertID {
+		c.FillRoundedRect(r2.X+2*s, r2.Y+1.5*s, r2.W-4*s, r2.H-3*s, 8*s, pal.hoverBg)
+	}
+	bellGlyph := glyphBell
+	bellCol := pal.muted
+	valCol := pal.muted
+	if alertMuted {
+		bellGlyph = glyphBellOff
+		bellCol = pal.caution
+		valCol = pal.caution
+	} else if f.cfg != nil {
+		if ov, ok := f.cfg.Get().AlertOverrides[dev.ID]; ok && ov > 0 {
+			bellCol = pal.accent
+			valCol = pal.accent
+		}
+	}
+	c.DrawFluentGlyph(bellGlyph, r2.X+11*s, r2.Y, 16*s, r2.H, 12.5*s, bellCol)
+	chevX := r2.X + r2.W - 23*s
+	c.DrawFluentGlyph(glyphChevronR, chevX, r2.Y+0.5*s, 12*s, r2.H, 9.0*s, pal.faint)
+	valW := c.MeasureUIText(alertVal, 10.5*s, fwSemibold) + 4*s
+	if valW > 116*s {
+		valW = 116 * s
+	}
+	valX := chevX - valW - 4*s
+	c.DrawUIText(alertVal, valX, r2.Y, valW, r2.H, 10.5*s, fwSemibold, valCol, dtRight)
+	c.DrawUIText(tr.AlertMenu, r2.X+33*s, r2.Y, valX-(r2.X+33*s)-6*s, r2.H, 11.2*s, fwSemibold, pal.fg, dtLeft)
+
+	// Hairline between Row 2 and Row 3
+	c.FillRect(grpR.X+12*s, grpR.Y+grpRowH*2, grpR.W-24*s, 1, pal.hairline)
+
+	// Row 3: 3 segmented customization actions (Icon · Rename · Link) inside the grouped card footer
+	type segAction struct {
+		id     string
+		label  string
+		glyph  string
+		active bool
+		isDev  bool
+	}
+	segs := []segAction{
+		{id: segIconID, label: tr.DetailIcon, isDev: true},
+		{id: segRenameID, label: tr.DetailRename, glyph: glyphEdit},
+		{id: segLinkID, label: linkLbl, glyph: glyphLink, active: linkActive},
+	}
+	segW := grpR.W / 3
+	r3Y := grpR.Y + grpRowH*2
+	for si, sg := range segs {
+		sr := rectF{X: grpR.X + float32(si)*segW, Y: r3Y, W: segW, H: grpRowH}
+		f.hitAreas = append(f.hitAreas, hitArea{ID: sg.id, R: sr})
+		if si > 0 {
+			c.FillRect(sr.X, r3Y+7*s, 1, grpRowH-14*s, pal.hairline)
+		}
+		if f.hoverID == sg.id || f.focusHitID == sg.id {
+			c.FillRoundedRect(sr.X+3*s, sr.Y+2.5*s, sr.W-6*s, sr.H-5*s, 8*s, pal.hoverBg)
+		}
 		fg := pal.fg
-		if b.active {
-			bg = rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 28)
-			bdr = rgbaCol(pal.accent.R, pal.accent.G, pal.accent.B, 100)
+		icCol := pal.muted
+		if sg.active {
 			fg = pal.accent
+			icCol = pal.accent
 		}
-		if f.hoverID == b.id {
-			if b.danger {
-				bg = pal.dangerBg
-				bdr = pal.critical
-				fg = pal.critical
-			} else {
-				bg = pal.hoverBg
-			}
+		lblW := c.MeasureUIText(sg.label, 10.8*s, fwSemibold)
+		icW := 13 * s
+		totW := icW + 5*s + lblW
+		if totW > sr.W-10*s {
+			totW = sr.W - 10*s
 		}
-		c.FillRoundedRect(br.X, br.Y, br.W, br.H, 10*s, bg)
-		c.StrokeRoundedRect(br.X, br.Y, br.W, br.H, 10*s, 1*s, bdr)
-		c.DrawUIText(b.label, br.X+3*s, br.Y, br.W-6*s, br.H, 11*s, fwSemibold, fg, dtCenter)
+		sx := sr.X + (sr.W-totW)/2
+		if sg.isDev {
+			c.DrawFluentDeviceIcon(dev.Type, sx, sr.Y+(sr.H-14*s)/2, 14*s, 11.5*s, icCol)
+		} else {
+			c.DrawFluentGlyph(sg.glyph, sx, sr.Y, icW, sr.H, 11.5*s, icCol)
+		}
+		c.DrawUIText(sg.label, sx+icW+5*s, sr.Y, sr.X+sr.W-(sx+icW+5*s)-4*s, sr.H, 10.8*s, fwSemibold, fg, dtLeft)
 	}
+
+	c.StrokeRoundedRect(grpR.X, grpR.Y, grpR.W, grpR.H, grpRad, 1*s, pal.cardBorder)
+
+	curY += grpH + 8*s
+
+	// Isolated destructive action below the grouped card (prevents accidental clicks, keeps clean clearance above footer)
+	hideH := 30 * s
+	hideR := rectF{X: padX, Y: curY, W: contentW, H: hideH}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: hideID, R: hideR})
+	hideBg := pal.cardBg
+	hideBdr := pal.cardBorder
+	hideIconCol := rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 195)
+	hideFg := pal.muted
+	if f.hoverID == hideID || f.focusHitID == hideID {
+		hideBg = pal.dangerBg
+		hideBdr = rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 145)
+		hideIconCol = pal.critical
+		hideFg = pal.critical
+	}
+	c.FillRoundedRect(hideR.X, hideR.Y, hideR.W, hideR.H, 10*s, hideBg)
+	c.StrokeRoundedRect(hideR.X, hideR.Y, hideR.W, hideR.H, 10*s, 1*s, hideBdr)
+	hideTxtW := c.MeasureUIText(tr.HideDevice, 10.8*s, fwSemibold)
+	hideTotW := 13*s + 6*s + hideTxtW
+	hideStartX := hideR.X + (hideR.W-hideTotW)/2
+	c.DrawFluentGlyph(glyphHide, hideStartX, hideR.Y, 13*s, hideR.H, 11.5*s, hideIconCol)
+	c.DrawUIText(tr.HideDevice, hideStartX+19*s, hideR.Y, hideTxtW+4*s, hideR.H, 10.8*s, fwSemibold, hideFg, dtLeft)
 
 	// === FOOTER (38px): Voltar (never quit the whole app from Device Details) ===
 	footY := h - footerH
@@ -1775,28 +1936,24 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 	isCharging := dev.State == battery.StateCharging
 	isFull := dev.State == battery.StateFull
 
-	// State-specific thematic accent color (for Cyberdeck top strips, borders, and icon accents)
-	stateCol := pal.neutralBar
-	switch {
-	case isFull:
-		stateCol = pal.success
-	case isCharging:
-		stateCol = pal.accent
-	case isSleep:
-		stateCol = pal.sleepBar
-	case effLvl >= 0 && effLvl <= 15:
-		stateCol = pal.critical
-	case effLvl >= 0 && effLvl <= 30:
-		stateCol = pal.caution
-	}
+	// Unified semantic battery color (green >35%, amber <=35%, red <=15%, accent charging, slate offline)
+	stateCol := semanticBatteryColor(dev, pal)
 
 	tileRad := pal.cardRadius * s
-	c.FillRoundedRect(r.X, r.Y, r.W, r.H, tileRad, pal.cardBg)
+	cardFill := pal.cardBg
+	if isSleep {
+		// Visually separate offline/standby cards from active devices
+		cardFill = blendRGB(pal.cardBg, pal.bg, 0.36)
+	}
+	c.FillRoundedRect(r.X, r.Y, r.W, r.H, tileRad, cardFill)
 	if isHovered {
 		c.FillRoundedRect(r.X, r.Y, r.W, r.H, tileRad, pal.hoverBg)
 	}
 
 	bdrCol := pal.cardBorder
+	if isSleep {
+		bdrCol = blendRGB(pal.cardBorder, pal.bg, 0.35)
+	}
 	bdrW := pal.borderWidth * s
 	if f.dragMoved && f.dragTarget == idx && f.dragRow != idx {
 		bdrCol = pal.accent
@@ -1804,23 +1961,50 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 	} else if isFocused {
 		bdrCol = pal.accent
 		bdrW = 1.4 * s
+	} else if isHovered {
+		if pal.light {
+			bdrCol = blendRGB(pal.cardBorder, pal.fg, 0.22)
+		} else {
+			bdrCol = rgbaCol(255, 255, 255, 42)
+		}
 	}
 	c.StrokeRoundedRect(r.X, r.Y, r.W, r.H, tileRad, bdrW, bdrCol)
 
 	inX := r.X + 12*s
 	inW := r.W - 24*s
 
-	// 1) Top row: icon box (32x32) + brand seal + top-right large percentage & status badge
+	// 1) Top row: single clean device icon box (32x32) with integrated corner brand micro-badge
+	// + spacious right-aligned percentage & status badge
 	boxSz := 32 * s
 	boxY := r.Y + 11*s
 	boxRad := max32(0, pal.cardRadius-5) * s
 	boxBg := pal.iconBoxBg
 	iconCol := pal.fg
 	if isSleep {
-		iconCol = pal.muted
+		boxBg = blendRGB(pal.iconBoxBg, pal.bg, 0.35)
+		iconCol = pal.faint
 	}
 	c.FillRoundedRect(inX, boxY, boxSz, boxSz, boxRad, boxBg)
 	c.DrawFluentDeviceIcon(dev.Type, inX+4*s, boxY+4*s, boxSz-8*s, 15*s, iconCol)
+
+	iconClusterEndX := inX + boxSz
+	if brand := f.resolveDeviceBrand(dev); brand.ID != battery.BrandUnknown {
+		// Compact brand badge tucked into the bottom-right corner of the icon box
+		bSz := 16 * s
+		bx := inX + boxSz - 9*s
+		by := boxY + boxSz - 11*s
+		bFg := pal.chipFg
+		bBg := pal.chipBg
+		if isSleep {
+			bFg = pal.faint
+			bBg = blendRGB(pal.chipBg, pal.bg, 0.35)
+		}
+		c.FillRoundedRect(bx-1*s, by-1*s, bSz+2*s, bSz+2*s, 5.5*s, cardFill)
+		c.FillRoundedRect(bx, by, bSz, bSz, 4.5*s, bBg)
+		c.StrokeRoundedRect(bx, by, bSz, bSz, 4.5*s, 0.8*s, bdrCol)
+		c.DrawBrandIcon(brand.ID, bx+2.5*s, by+2.5*s, bSz-5*s, bSz-5*s, bFg)
+		iconClusterEndX = bx + bSz
+	}
 
 	pctStr := "—"
 	if effLvl >= 0 {
@@ -1828,51 +2012,63 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 	}
 	pctCol := pal.fg
 	if isSleep {
-		pctCol = pal.muted
+		pctCol = pal.faint
 	} else if effLvl >= 0 && effLvl <= 15 && dev.State == battery.StateDischarging {
 		pctCol = pal.critical
 	}
 	badgeTxt, badgeCol := bentoTileBadge(dev, pal, tr)
-
-	// Measure right-hand percentage + status width so brand seal never squeezes status labels
-	pctNeedW := c.MeasureUIText(pctStr, 17*s, fwBold)
-	badgeNeedW := c.MeasureUIText(badgeTxt, 9.8*s, fwSemibold)
-	rightNeedW := max32(pctNeedW, badgeNeedW) + 4*s
-
-	sealEndX := inX + boxSz
-	if brand := f.resolveDeviceBrand(dev); brand.ID != battery.BrandUnknown {
-		sealH := 20 * s
-		sealX := inX + boxSz + 4.5*s
-		sealY := boxY + (boxSz-sealH)/2
-		sealFg := pal.chipFg
-		if isSleep {
-			sealFg = pal.muted
-		}
-		showLabel := r.W > 240*s
-		availSealW := (inX + inW - rightNeedW) - sealX - 2*s
-		wantW := c.MeasureBrandSeal(brand, sealH, s, showLabel)
-		if wantW <= availSealW {
-			sw := c.DrawBrandSeal(brand, sealX, sealY, sealH, s, showLabel, pal.chipBg, pal.cardBorder, sealFg)
-			sealEndX = sealX + sw
-		} else if availSealW >= 18*s {
-			c.FillRoundedRect(sealX, sealY, availSealW, sealH, pal.chipRadius*s, pal.chipBg)
-			c.StrokeRoundedRect(sealX, sealY, availSealW, sealH, pal.chipRadius*s, 0.9*s, pal.cardBorder)
-			c.DrawBrandIcon(brand.ID, sealX+3*s, sealY+3.5*s, availSealW-6*s, sealH-7*s, sealFg)
-			sealEndX = sealX + availSealW
-		}
+	if isSleep {
+		badgeCol = pal.faint
 	}
 
-	rightX := sealEndX + 3*s
+	rightX := iconClusterEndX + 5*s
 	rightW := (inX + inW) - rightX
 	c.DrawThemeText(pal, pctStr, rightX, r.Y+9*s, rightW, 21*s, 17*s, fwBold, pctCol, dtRight)
 	c.DrawThemeText(pal, badgeTxt, rightX, r.Y+29*s, rightW, 14*s, 9.5*s, fwBold, badgeCol, dtRight)
 
-	// 2) Middle: Device name + concise subtitle
-	c.DrawUIText(dev.Name, inX, r.Y+51*s, inW, 18*s, 12.2*s, fwSemibold, pal.fg, dtLeft)
-	sub := bentoTileSub(dev, now, tr)
-	c.DrawThemeText(pal, sub, inX, r.Y+68*s, inW, 15*s, 10*s, fwRegular, pal.muted, dtLeft)
+	// 2) Middle: Device name (wraps cleanly up to 2 lines to avoid awkward mid-word truncation) + non-duplicate subtitle
+	titleCol := pal.fg
+	subCol := pal.muted
+	if isSleep {
+		titleCol = blendRGB(pal.fg, pal.muted, 0.48)
+		subCol = pal.faint
+	}
 
-	// 3) Bottom: either clean TWS sub-battery chips OR themed battery progress bar
+	nameSize := 11.8 * s
+	nameY := r.Y + 50*s
+	sub := bentoTileSub(dev, now, tr)
+	singleLine := c.MeasureUIText(dev.Name, nameSize, fwSemibold) <= inW
+	if singleLine {
+		c.DrawUIText(dev.Name, inX, nameY, inW, 18*s, nameSize, fwSemibold, titleCol, dtLeft)
+		subAvailW := inW
+		if isHovered {
+			subAvailW -= 12 * s
+			c.DrawFluentGlyph(glyphChevronR, inX+inW-10*s, r.Y+70*s, 10*s, 14*s, 8.5*s, pal.muted)
+		}
+		if sub != "" {
+			c.DrawThemeText(pal, sub, inX, r.Y+69*s, subAvailW, 15*s, 10*s, fwRegular, subCol, dtLeft)
+		}
+	} else {
+		// Allow clean 2-line wrap; place subtitle compactly below if present and space permits
+		if sub != "" {
+			c.DrawUITextWrap(dev.Name, inX, nameY-2*s, inW, 28*s, 11.2*s, fwSemibold, titleCol, dtLeft)
+			subAvailW := inW
+			if isHovered {
+				subAvailW -= 12 * s
+				c.DrawFluentGlyph(glyphChevronR, inX+inW-10*s, r.Y+77*s, 10*s, 13*s, 8.5*s, pal.muted)
+			}
+			c.DrawThemeText(pal, sub, inX, r.Y+77*s, subAvailW, 14*s, 9.5*s, fwRegular, subCol, dtLeft)
+		} else {
+			nameAvailW := inW
+			if isHovered {
+				nameAvailW -= 12 * s
+				c.DrawFluentGlyph(glyphChevronR, inX+inW-10*s, nameY+8*s, 10*s, 14*s, 8.5*s, pal.muted)
+			}
+			c.DrawUITextWrap(dev.Name, inX, nameY+1*s, nameAvailW, 32*s, 11.5*s, fwSemibold, titleCol, dtLeft)
+		}
+	}
+
+	// 3) Bottom: either clean TWS sub-battery chips OR unified semantic battery progress bar
 	if len(dev.SubBatteries) > 0 {
 		chipY := r.Y + r.H - 23*s
 		chipH := 16 * s
@@ -1902,8 +2098,12 @@ func (f *Flyout) renderBentoTile(c *canvas, idx int, dev battery.DeviceBattery, 
 		}
 	} else {
 		barH := 5.5 * s
-		barY := r.Y + r.H - 15*s
-		c.DrawThemedBatteryBarEx(inX, barY, inW, barH, effLvl, stateCol, pal.track, pal, false, isFull, isCharging, isSleep, s, f.shimmerPhase())
+		barY := r.Y + r.H - 14.5*s
+		trackCol := pal.track
+		if isSleep {
+			trackCol = blendRGB(pal.track, pal.bg, 0.35)
+		}
+		c.DrawThemedBatteryBarEx(inX, barY, inW, barH, effLvl, stateCol, trackCol, pal, false, isFull, isCharging, isSleep, s, f.shimmerPhase())
 	}
 }
 

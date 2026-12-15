@@ -938,6 +938,13 @@ const (
 	glyphPower    = "\uE7E8"
 	glyphChevronD = "\uE70D"
 	glyphChevronU = "\uE70E"
+	glyphChevronR = "\uE76C"
+	glyphPin      = "\uE718"
+	glyphBell     = "\uEA8F"
+	glyphBellOff  = "\uED5A"
+	glyphEdit     = "\uE70F"
+	glyphLink     = "\uE71B"
+	glyphHide     = "\uED1A"
 )
 
 func (c *canvas) DrawFluentGlyph(glyph string, x, y, w, h, sizePx float32, col rgba) bool {

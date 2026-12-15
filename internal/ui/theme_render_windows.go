@@ -101,6 +101,69 @@ func (c *canvas) FillRoundedRectGradH(x, y, w, h, r float32, c1, c2 rgba) {
 	}
 }
 
+// FillCardAmbientGlow paints a subtle radial ambient glow clipped inside a rounded card,
+// giving Hero cards a soft status-tinted depth without hurting contrast.
+func (c *canvas) FillCardAmbientGlow(x, y, w, h, r float32, gx, gy, radius float32, col rgba, maxAlpha float32) {
+	if w <= 2 || h <= 2 || radius <= 1 || maxAlpha <= 0.004 {
+		return
+	}
+	if r > w/2 {
+		r = w / 2
+	}
+	if r > h/2 {
+		r = h / 2
+	}
+	cx := x + w/2
+	cy := y + h/2
+	bx := w / 2
+	by := h / 2
+
+	minX := int(math.Floor(float64(max32(x, gx-radius))))
+	maxX := int(math.Ceil(float64(min32(x+w, gx+radius))))
+	minY := int(math.Floor(float64(max32(y, gy-radius))))
+	maxY := int(math.Ceil(float64(min32(y+h, gy+radius))))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+	if minX >= maxX || minY >= maxY {
+		return
+	}
+
+	invR := 1.0 / radius
+	for py := minY; py < maxY; py++ {
+		fy := float32(py) + 0.5 - cy
+		dy := float32(py) + 0.5 - gy
+		dy2 := dy * dy
+		for px := minX; px < maxX; px++ {
+			dx := float32(px) + 0.5 - gx
+			dist := float32(math.Sqrt(float64(dx*dx+dy2))) * invR
+			if dist >= 1.0 {
+				continue
+			}
+			fx := float32(px) + 0.5 - cx
+			d := sdfRoundedBox(fx, fy, bx, by, r)
+			cov := clamp01(0.5 - d)
+			if cov <= 0.004 {
+				continue
+			}
+			falloff := 1.0 - dist
+			alpha := maxAlpha * falloff * falloff
+			if alpha > 0.004 {
+				c.blendPixel(px, py, col, cov*alpha)
+			}
+		}
+	}
+}
+
 // DrawThemeText renders UI text using Vylt's Plus Jakarta Sans / Segoe UI font stack.
 func (c *canvas) DrawThemeText(pal uiPalette, text string, x, y, w, h, sizePx float32, weight int32, col rgba, align uint32) {
 	c.DrawUIText(text, x, y, w, h, sizePx, weight, col, align)
