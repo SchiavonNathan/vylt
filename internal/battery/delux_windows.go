@@ -17,6 +17,11 @@ const (
 	deluxM800RxPID    uint16 = 0x5B2F
 	deluxM800ReportID byte   = 0x0C
 
+	deluxShinetekVID    uint16 = 0x1A2C
+	deluxM400RxPID      uint16 = 0x8FFF
+	deluxM400CablePID   uint16 = 0x9046
+	machenikeM7CablePID uint16 = 0x9016
+
 	xentaVID           uint16 = 0x1D57
 	xentaRxPID         uint16 = 0xFA60
 	xentaRx8KPID       uint16 = 0xFA65
@@ -240,6 +245,186 @@ func queryDeluxM800(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		VID:         ep.VendorID,
 		PID:         ep.ProductID,
 		Protocol:    "Delux M800 HID",
+		LastUpdated: now,
+	}, true
+}
+
+// -----------------------------------------------------------------------------
+// Delux M400 / Machenike M7 Pro (Shinetek / Semico 1A2C:8FFF 2.4G, 1A2C:9046 USB)
+// 65-byte vendor Interrupt OUT/IN protocol on UsagePage 0xFF02 / Usage 0x0002.
+// -----------------------------------------------------------------------------
+
+type deluxShinetekReading struct {
+	Linked   bool
+	Level    int // 0..100, or -1 when sleeping/unlinked
+	Charging bool
+	Full     bool
+	Status   byte
+}
+
+func isDeluxShinetekEndpoint(ep hid.DeviceInfo) bool {
+	if ep.VendorID != deluxShinetekVID {
+		return false
+	}
+	if ep.UsagePage != 0xFF02 || ep.Usage != 0x0002 || ep.InputReportLen != 65 || ep.OutputReportLen != 65 {
+		return false
+	}
+	return ep.ProductID == deluxM400RxPID ||
+		ep.ProductID == deluxM400CablePID ||
+		ep.ProductID == machenikeM7CablePID
+}
+
+func buildDeluxShinetekQuery(pid uint16) []byte {
+	req := make([]byte, 65)
+	req[0] = 0x00 // HID Report ID
+	if pid == deluxM400RxPID {
+		// 2.4 GHz dongle battery/status poll: BB AA 99 88 09 FD
+		req[1] = 0xBB
+		req[2] = 0xAA
+		req[3] = 0x99
+		req[4] = 0x88
+		req[5] = 0x09
+		req[6] = 0xFD
+	} else {
+		// Wired USB battery/status poll: 08 FD
+		req[1] = 0x08
+		req[2] = 0xFD
+	}
+	return req
+}
+
+// parseDeluxShinetekReply decodes a 65-byte (with Report ID 0x00) or 64-byte reply
+// from a Shinetek/Semico 1A2C mouse (`AA 55 CC 33 <b4> <level> <status>`).
+func parseDeluxShinetekReply(resp []byte) (deluxShinetekReading, bool) {
+	offset := 0
+	if len(resp) >= 8 && resp[0] == 0x00 && resp[1] == 0xAA {
+		offset = 1
+	}
+	if len(resp) < offset+7 {
+		return deluxShinetekReading{}, false
+	}
+	p := resp[offset:]
+	if p[0] != 0xAA || p[1] != 0x55 || p[2] != 0xCC || p[3] != 0x33 {
+		return deluxShinetekReading{}, false
+	}
+
+	rawLevel := p[5]
+	status := p[6]
+	if status == 0x00 {
+		return deluxShinetekReading{
+			Linked: false,
+			Level:  -1,
+			Status: status,
+		}, true
+	}
+	if rawLevel > 100 {
+		return deluxShinetekReading{}, false
+	}
+
+	charging := status == 0x03
+	full := charging && rawLevel >= 100
+	return deluxShinetekReading{
+		Linked:   true,
+		Level:    int(rawLevel),
+		Charging: charging,
+		Full:     full,
+		Status:   status,
+	}, true
+}
+
+func deluxShinetekModelInfo(ep hid.DeviceInfo) (name, vendor, devID string) {
+	prodTrim := strings.TrimSpace(ep.Product)
+	prodLower := strings.ToLower(prodTrim)
+
+	if ep.ProductID == machenikeM7CablePID || strings.Contains(prodLower, "machenike") {
+		return "Machenike M7 Pro", "Machenike", "hid:1A2C:M7PRO"
+	}
+	if ep.ProductID == deluxM400CablePID || strings.Contains(prodLower, "m400") {
+		return "Delux M400", "Delux", "hid:1A2C:M400"
+	}
+	if prodTrim != "" && !strings.EqualFold(prodTrim, "USB Composite Device") && !strings.EqualFold(prodTrim, "2.4G Wireless Receiver") {
+		return prodTrim, "Delux", fmt.Sprintf("hid:%04X:%04X", ep.VendorID, ep.ProductID)
+	}
+	return "Delux M400", "Delux", "hid:1A2C:M400"
+}
+
+// queryDeluxShinetek polls a Delux M400 / Machenike M7 Pro (1A2C:8FFF 2.4 GHz or
+// 1A2C:9046 / 1A2C:9016 USB) on UsagePage 0xFF02 / Usage 0x0002.
+func queryDeluxShinetek(ep hid.DeviceInfo) (DeviceBattery, bool) {
+	dev, err := hid.Open(ep)
+	if err != nil {
+		return DeviceBattery{}, false
+	}
+	defer dev.Close()
+
+	req := buildDeluxShinetekQuery(ep.ProductID)
+	var (
+		reading deluxShinetekReading
+		gotAny  bool
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		dev.Flush()
+		if _, err := dev.Write(req, 250*time.Millisecond); err != nil {
+			continue
+		}
+		resp, err := dev.Read(350 * time.Millisecond)
+		if err != nil {
+			continue
+		}
+		parsed, ok := parseDeluxShinetekReply(resp)
+		if !ok {
+			continue
+		}
+		reading = parsed
+		gotAny = true
+		if parsed.Linked {
+			break
+		}
+	}
+
+	if !gotAny {
+		return DeviceBattery{}, false
+	}
+
+	isCable := ep.ProductID == deluxM400CablePID || ep.ProductID == machenikeM7CablePID
+	if isCable && !reading.Linked {
+		return DeviceBattery{}, false
+	}
+
+	now := time.Now()
+	name, vendor, devID := deluxShinetekModelInfo(ep)
+	conn := "2.4 GHz"
+	if isCable || reading.Status == 0x03 {
+		conn = "USB"
+	}
+
+	state := StateSleeping
+	var confirmedAt time.Time
+	if reading.Linked {
+		confirmedAt = now
+		switch {
+		case reading.Full:
+			state = StateFull
+		case reading.Charging:
+			state = StateCharging
+		default:
+			state = StateDischarging
+		}
+	}
+
+	return DeviceBattery{
+		ID:          devID,
+		Name:        name,
+		Vendor:      vendor,
+		Type:        TypeMouse,
+		Connection:  conn,
+		Level:       reading.Level,
+		LastKnown:   reading.Level,
+		ConfirmedAt: confirmedAt,
+		State:       state,
+		VID:         ep.VendorID,
+		PID:         ep.ProductID,
+		Protocol:    "Delux M400 HID",
 		LastUpdated: now,
 	}, true
 }

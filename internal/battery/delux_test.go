@@ -206,3 +206,95 @@ func TestDeluxEndpointsAndModelNames(t *testing.T) {
 		t.Fatal("expected 0x2027 dock/wired PID to be recognized as Xenta mouse PID")
 	}
 }
+
+func TestDeluxM400ShinetekProtocol(t *testing.T) {
+	// Exact endpoint from real Delux M400 diagnostic (1A2C:8FFF Shinetek Technology)
+	m400Rx := hid.DeviceInfo{
+		VendorID:        0x1A2C,
+		ProductID:       0x8FFF,
+		UsagePage:       0xFF02,
+		Usage:           0x0002,
+		InputReportLen:  65,
+		OutputReportLen: 65,
+		Manufacturer:    "Shinetek Technology",
+		Product:         "USB Composite Device",
+	}
+	if !isDeluxShinetekEndpoint(m400Rx) {
+		t.Fatal("expected 1A2C:8FFF FF02/0002 65B to match Delux M400 Shinetek endpoint")
+	}
+	m400Cable := hid.DeviceInfo{
+		VendorID:        0x1A2C,
+		ProductID:       0x9046,
+		UsagePage:       0xFF02,
+		Usage:           0x0002,
+		InputReportLen:  65,
+		OutputReportLen: 65,
+	}
+	if !isDeluxShinetekEndpoint(m400Cable) {
+		t.Fatal("expected 1A2C:9046 FF02/0002 65B to match Delux M400 USB endpoint")
+	}
+	// Wrong usage page on same VID:PID must not match
+	if isDeluxShinetekEndpoint(hid.DeviceInfo{VendorID: 0x1A2C, ProductID: 0x8FFF, UsagePage: 0xFF01, Usage: 0xFF01, InputReportLen: 4}) {
+		t.Fatal("expected FF01/FF01 4B endpoint not to match")
+	}
+
+	// Verify query packet layouts
+	qRx := buildDeluxShinetekQuery(deluxM400RxPID)
+	if len(qRx) != 65 || qRx[0] != 0x00 || qRx[1] != 0xBB || qRx[2] != 0xAA || qRx[3] != 0x99 || qRx[4] != 0x88 || qRx[5] != 0x09 || qRx[6] != 0xFD {
+		t.Fatalf("unexpected 2.4G query bytes: %X", qRx[:8])
+	}
+	qCable := buildDeluxShinetekQuery(deluxM400CablePID)
+	if len(qCable) != 65 || qCable[0] != 0x00 || qCable[1] != 0x08 || qCable[2] != 0xFD {
+		t.Fatalf("unexpected USB query bytes: %X", qCable[:4])
+	}
+
+	// 2.4G connected & discharging (78%), with leading HID Report ID 0x00
+	resp24G := make([]byte, 65)
+	copy(resp24G[1:], []byte{0xAA, 0x55, 0xCC, 0x33, 0x00, 78, 0x01})
+	got, ok := parseDeluxShinetekReply(resp24G)
+	if !ok || !got.Linked || got.Level != 78 || got.Charging || got.Full {
+		t.Fatalf("unexpected 2.4G parse: ok=%v got=%+v", ok, got)
+	}
+
+	// USB charging (55%), without leading 0x00
+	respChg := []byte{0xAA, 0x55, 0xCC, 0x33, 0x00, 55, 0x03, 0x00}
+	got, ok = parseDeluxShinetekReply(respChg)
+	if !ok || !got.Linked || got.Level != 55 || !got.Charging || got.Full {
+		t.Fatalf("unexpected charging parse: ok=%v got=%+v", ok, got)
+	}
+
+	// USB full charge (100%)
+	respFull := []byte{0x00, 0xAA, 0x55, 0xCC, 0x33, 0x00, 100, 0x03}
+	got, ok = parseDeluxShinetekReply(respFull)
+	if !ok || !got.Linked || got.Level != 100 || !got.Charging || !got.Full {
+		t.Fatalf("unexpected full parse: ok=%v got=%+v", ok, got)
+	}
+
+	// Sleeping / unlinked (status == 0x00)
+	respSleep := []byte{0x00, 0xAA, 0x55, 0xCC, 0x33, 0x00, 0x00, 0x00}
+	got, ok = parseDeluxShinetekReply(respSleep)
+	if !ok || got.Linked || got.Level != -1 {
+		t.Fatalf("unexpected sleeping parse: ok=%v got=%+v", ok, got)
+	}
+
+	// Invalid header or out-of-range level rejected
+	if _, ok := parseDeluxShinetekReply([]byte{0x00, 0xAA, 0x55, 0xCC, 0x33, 0x00, 101, 0x01}); ok {
+		t.Fatal("expected level > 100 to be rejected")
+	}
+	if _, ok := parseDeluxShinetekReply([]byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x00, 50, 0x01}); ok {
+		t.Fatal("expected bad magic header to be rejected")
+	}
+
+	// Model naming & ID unification
+	name, vendor, devID := deluxShinetekModelInfo(m400Rx)
+	if name != "Delux M400" || vendor != "Delux" || devID != "hid:1A2C:M400" {
+		t.Fatalf("unexpected M400 rx model info: %q / %q / %q", name, vendor, devID)
+	}
+	name, vendor, devID = deluxShinetekModelInfo(m400Cable)
+	if name != "Delux M400" || vendor != "Delux" || devID != "hid:1A2C:M400" {
+		t.Fatalf("unexpected M400 cable model info: %q / %q / %q", name, vendor, devID)
+	}
+	if known := knownModelName(0x1A2C, 0x8FFF); known != "Delux M400" {
+		t.Fatalf("expected knownModelName(1A2C:8FFF) = Delux M400, got %q", known)
+	}
+}

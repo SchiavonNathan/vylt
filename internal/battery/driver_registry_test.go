@@ -192,6 +192,12 @@ func TestDefaultDriverRegistryRouting(t *testing.T) {
 			wantDriver: "delux-m800",
 		},
 		{
+			name:       "delux_m400_shinetek",
+			ep:         hid.DeviceInfo{VendorID: 0x1A2C, ProductID: 0x8FFF, UsagePage: 0xFF02, Usage: 0x0002, InputReportLen: 65, OutputReportLen: 65, Manufacturer: "Shinetek Technology", Product: "USB Composite Device"},
+			pass:       PassPrimary,
+			wantDriver: "delux-m400-shinetek",
+		},
+		{
 			name:       "xenta_m900",
 			ep:         hid.DeviceInfo{VendorID: 0x1D57, ProductID: 0xFA65, UsagePage: 0x000A, InputReportLen: 5},
 			pass:       PassPrimary,

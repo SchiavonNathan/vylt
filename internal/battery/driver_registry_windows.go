@@ -203,6 +203,27 @@ func buildDefaultDriverRegistry() *DriverRegistry {
 		},
 	})
 
+	// 10b) Delux M400 / Machenike M7 Pro (Shinetek/Semico 1A2C:8FFF 2.4G, 1A2C:9046/9016 USB, UP=0xFF02 65B)
+	r.Register(FuncDriver{
+		DriverName:     "delux-m400-shinetek",
+		DriverPriority: 105,
+		DriverPass:     PassPrimary,
+		VIDs:           []uint16{deluxShinetekVID},
+		MatchFn:        isDeluxShinetekEndpoint,
+		QueryFn: func(ep hid.DeviceInfo) ([]DeviceBattery, []string, bool) {
+			dev, ok := queryDeluxShinetek(ep)
+			if !ok {
+				return nil, nil, false
+			}
+			var extra []string
+			if ep.ProductID == deluxM400CablePID || ep.ProductID == machenikeM7CablePID {
+				// Cable takes precedence over 2.4 GHz receiver for the same mouse
+				extra = []string{fmt.Sprintf("%04X:%04X", deluxShinetekVID, deluxM400RxPID)}
+			}
+			return []DeviceBattery{dev}, extra, true
+		},
+	})
+
 	// 11) Delux M900 Pro / M-series & Xenta 1D57 passive Input Report 0x03 mice
 	r.Register(FuncDriver{
 		DriverName:     "xenta-1d57",

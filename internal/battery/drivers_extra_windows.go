@@ -40,6 +40,10 @@ func knownModelName(vid, pid uint16) string {
 	case 0x3554FB23:
 		return "Delux Wireless Mouse"
 	// Delux M400 / M800 / M900 series
+	case 0x1A2C8FFF, 0x1A2C9046:
+		return "Delux M400"
+	case 0x1A2C9016:
+		return "Machenike M7 Pro"
 	case 0x248A5B2E, 0x248A5B2F:
 		return "Delux M800 Pro"
 	case 0x1D57FA65, 0x1D57FA24:
