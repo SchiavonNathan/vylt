@@ -15,27 +15,30 @@ import (
 )
 
 const (
-	mediaTipWidthLog  float32 = 304
-	mediaTipHeightLog float32 = 60
+	mediaTipWidthLog      float32 = 304
+	mediaTipHeightLog     float32 = 60
+	timerMediaTooltipTick         = 26
 )
 
 // MediaTooltip is a lightweight floating Nordic Bento preview shown above the taskbar media widget on hover.
 type MediaTooltip struct {
-	hwnd    uintptr
-	cfg     *config.Store
-	battMgr *battery.Manager
-	scale   float32
-	snap    media.Snapshot
-	visible bool
+	hwnd     uintptr
+	cfg      *config.Store
+	mediaMgr *media.Manager
+	battMgr  *battery.Manager
+	scale    float32
+	snap     media.Snapshot
+	visible  bool
 }
 
 var activeMediaTooltip *MediaTooltip
 
-func newMediaTooltip(hInstance uintptr, cfg *config.Store, battMgr *battery.Manager) (*MediaTooltip, error) {
+func newMediaTooltip(hInstance uintptr, cfg *config.Store, mediaMgr *media.Manager, battMgr *battery.Manager) (*MediaTooltip, error) {
 	t := &MediaTooltip{
-		cfg:     cfg,
-		battMgr: battMgr,
-		scale:   1.0,
+		cfg:      cfg,
+		mediaMgr: mediaMgr,
+		battMgr:  battMgr,
+		scale:    1.0,
 	}
 	activeMediaTooltip = t
 
@@ -70,10 +73,8 @@ func (t *MediaTooltip) applyStyling() {
 	if t == nil || t.hwnd == 0 {
 		return
 	}
-	dark := int32(1)
-	if isEffectiveAppsLightTheme(t.cfg) {
-		dark = 0
-	}
+	pal := flyoutPaletteForTheme(effectiveThemePref(t.cfg), isEffectiveAppsLightTheme(t.cfg), false)
+	dark := pal.dwmDark
 	procDwmSetWindowAttribute.Call(t.hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 	round := int32(dwmwcpRoundSm)
 	procDwmSetWindowAttribute.Call(t.hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
@@ -101,6 +102,7 @@ func (t *MediaTooltip) Hide() {
 	}
 	t.visible = false
 	if t.hwnd != 0 {
+		procKillTimer.Call(t.hwnd, timerMediaTooltipTick)
 		procShowWindow.Call(t.hwnd, swHide)
 	}
 }
@@ -142,6 +144,7 @@ func (t *MediaTooltip) Show(sn media.Snapshot, anchorCenterX, anchorTopY int32, 
 	procSetWindowPos.Call(t.hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
 	procInvalidateRect.Call(t.hwnd, 0, 0)
 	procUpdateWindow.Call(t.hwnd)
+	procSetTimer.Call(t.hwnd, timerMediaTooltipTick, 350, 0)
 }
 
 func (t *MediaTooltip) renderToCanvas(c *canvas, sn media.Snapshot, lightTheme bool) {
@@ -151,7 +154,7 @@ func (t *MediaTooltip) renderToCanvas(c *canvas, sn media.Snapshot, lightTheme b
 	}
 	w := float32(c.w)
 	h := float32(c.h)
-	pal := flyoutPalette(lightTheme, false)
+	pal := flyoutPaletteForTheme(effectiveThemePref(t.cfg), lightTheme, false)
 
 	c.Clear(pal.cardBg)
 	bdrR := min32(8, pal.cardRadius) * s
@@ -160,20 +163,26 @@ func (t *MediaTooltip) renderToCanvas(c *canvas, sn media.Snapshot, lightTheme b
 	if sn.Active == nil {
 		return
 	}
+	accent := pal.accent
+	if sn.Active.Thumb != nil {
+		if rawCol, ok := ExtractAlbumAccentCached(sn.Active.ThumbKey, sn.Active.Thumb); ok {
+			accent, _ = tuneAlbumAccent(rawCol, pal.light)
+		}
+	}
 	padX := 11 * s
 	covSz := 34 * s
 	covY := 9 * s
 	if sn.Active.Thumb != nil {
 		c.DrawRoundedNRGBA(sn.Active.Thumb, padX, covY, covSz, covSz, 7*s)
 	} else {
-		c.DrawFallbackAlbumArt(padX, covY, covSz, 7*s, pal.accent)
+		c.DrawFallbackAlbumArt(padX, covY, covSz, 7*s, accent)
 	}
 
 	now := time.Now()
 	timeStr := media.FormatDuration(sn.Active.LivePosition(now))
 	timeW := 42 * s
 	timeX := w - padX - timeW
-	c.DrawUIText(timeStr, timeX, covY+8*s, timeW, 18*s, 11*s, fwSemibold, pal.accent, dtRight)
+	c.DrawUIText(timeStr, timeX, covY+8*s, timeW, 18*s, 11*s, fwSemibold, accent, dtRight)
 
 	textX := padX + covSz + 9*s
 	textW := timeX - textX - 6*s
@@ -213,7 +222,7 @@ func (t *MediaTooltip) renderToCanvas(c *canvas, sn media.Snapshot, lightTheme b
 	c.FillRoundedRect(padX, barY, barW, barH, barH/2, pal.track)
 	prog := sn.Active.Progress(now)
 	if prog > 0.005 {
-		c.FillRoundedRect(padX, barY, barW*prog, barH, barH/2, pal.accent)
+		c.FillRoundedRect(padX, barY, barW*prog, barH, barH/2, accent)
 	}
 }
 
@@ -226,6 +235,23 @@ func mediaTooltipWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintp
 	switch msg {
 	case wmEraseBkgnd:
 		return 1
+	case wmTimer:
+		if wParam == timerMediaTooltipTick {
+			if !t.visible {
+				procKillTimer.Call(hwnd, timerMediaTooltipTick)
+				return 0
+			}
+			if t.mediaMgr != nil {
+				sn := t.mediaMgr.Snapshot()
+				if !sn.HasMedia() {
+					t.Hide()
+					return 0
+				}
+				t.snap = sn
+			}
+			procInvalidateRect.Call(hwnd, 0, 0)
+		}
+		return 0
 	case wmPaint:
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))

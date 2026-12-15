@@ -293,7 +293,7 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	}
 
 	if mw, err := newMediaWidget(hInstance, mediaMgr, cfg); err == nil {
-		if tip, err := newMediaTooltip(hInstance, cfg, mgr); err == nil {
+		if tip, err := newMediaTooltip(hInstance, cfg, mediaMgr, mgr); err == nil {
 			mw.tooltip = tip
 		}
 		mw.onToggleFlyout = func(anchorX, anchorY int32, monH uintptr) {

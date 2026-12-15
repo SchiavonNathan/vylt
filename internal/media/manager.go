@@ -438,6 +438,18 @@ func (m *Manager) SelectSession(sessionID string) {
 	m.post(mediaCmd{kind: cmdSelectSession, sessionID: sessionID})
 }
 
+// FocusActivePlayer brings the active media player's window to the foreground.
+func (m *Manager) FocusActivePlayer() bool {
+	if m == nil || m.isDemo() {
+		return false
+	}
+	sn := m.Snapshot()
+	if sn.Active == nil {
+		return false
+	}
+	return FocusPlayerWindow(sn.Active.ID, sn.Active.AppName, sn.Active.Title)
+}
+
 func (m *Manager) isDemo() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

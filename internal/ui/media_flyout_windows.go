@@ -47,17 +47,20 @@ type MediaFlyout struct {
 	onOpenSettings func()
 	onHide         func()
 
-	scale          float32
-	hitAreas       []hitArea
-	hoverID        string
-	tracking       bool
-	lastHideTime   time.Time
-	anchorX        int32
-	anchorY        int32
-	anchorMonH     uintptr
-	lastWinH       int32
-	seekRect       rectF
-	volRect        rectF
+	scale             float32
+	hitAreas          []hitArea
+	hoverID           string
+	pressedID         string
+	tracking          bool
+	lastHideTime      time.Time
+	anchorX           int32
+	anchorY           int32
+	anchorMonH        uintptr
+	lastWinH          int32
+	seekRect          rectF
+	seekPreviewActive bool
+	seekPreviewFrac   float32
+	volRect           rectF
 	dragTarget     string // "", "seek", "vol", "appvol"
 	dragAppKey     string
 	dragAppRect    rectF
@@ -179,9 +182,11 @@ func (f *MediaFlyout) Hide() {
 	procShowWindow.Call(f.hwnd, swHide)
 	f.lastHideTime = time.Now()
 	f.hoverID = ""
+	f.pressedID = ""
 	f.dragTarget = ""
 	f.dragAppKey = ""
 	f.lastDragVal = -1
+	f.seekPreviewActive = false
 	f.releaseBackbuf()
 	if f.onHide != nil {
 		f.onHide()
@@ -540,10 +545,23 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	} else {
 		c.DrawFallbackAlbumArt(covX, covY, covSz, 11*s, heroAccent)
 	}
+	if hasActive {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:focus", R: rectF{X: covX, Y: covY, W: covSz, H: covSz}})
+		if f.hoverID == "media:focus" || f.pressedID == "media:focus" {
+			ringAlpha := uint8(170)
+			if f.pressedID == "media:focus" {
+				ringAlpha = 230
+			}
+			c.StrokeRoundedRect(covX-1*s, covY-1*s, covSz+2*s, covSz+2*s, 12*s, 1.6*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, ringAlpha))
+		}
+	}
 
 	// Status pill + Title + Artist/Album
 	metaX := covX + covSz + 13*s
 	metaW := padX + cardW - hPad - metaX
+	if hasActive {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:focus", R: rectF{X: metaX, Y: covY + 21*s, W: metaW, H: 40 * s}})
+	}
 
 	statusTxt := tr.MediaPaused
 	statusCol := pal.heroMuted
@@ -575,7 +593,11 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			sub = sn.Active.AppName
 		}
 	}
-	c.DrawUIText(title, metaX, covY+23*s, metaW, 21*s, 15.2*s, fwBold, pal.heroFg, dtLeft)
+	titleCol := pal.heroFg
+	if hasActive && f.hoverID == "media:focus" {
+		titleCol = blendRGB(pal.heroFg, heroAccent, 0.25)
+	}
+	c.DrawUIText(title, metaX, covY+23*s, metaW, 21*s, 15.2*s, fwBold, titleCol, dtLeft)
 	c.DrawUIText(sub, metaX, covY+44*s, metaW, 17*s, 11.2*s, fwRegular, pal.heroMuted, dtLeft)
 
 	// Interactive Seekbar / Timeline
@@ -589,9 +611,17 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	c.FillRoundedRect(seekX, seekY, seekW, trackH, trackH/2, pal.heroTrack)
 	var prog float32
 	elapsedStr, durStr := "0:00", "0:00"
+	elapsedCol := pal.heroMuted
 	if hasActive {
-		prog = sn.Active.Progress(now)
-		elapsedStr = media.FormatDuration(sn.Active.LivePosition(now))
+		if f.seekPreviewActive && sn.Active.Duration > 0 {
+			prog = f.seekPreviewFrac
+			previewPos := time.Duration(float64(sn.Active.Duration) * float64(prog))
+			elapsedStr = media.FormatDuration(previewPos)
+			elapsedCol = heroAccent
+		} else {
+			prog = sn.Active.Progress(now)
+			elapsedStr = media.FormatDuration(sn.Active.LivePosition(now))
+		}
 		if sn.Active.Duration > 0 {
 			durStr = media.FormatDuration(sn.Active.Duration)
 		} else {
@@ -613,7 +643,7 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	c.FillCircle(knobX, seekY+trackH/2, knobR, rgb(255, 255, 255))
 	c.StrokeCircle(knobX, seekY+trackH/2, knobR, 1.8*s, heroAccent)
 
-	c.DrawUIText(elapsedStr, seekX, seekY+8*s, 60*s, 14*s, 10*s, fwMedium, pal.heroMuted, dtLeft)
+	c.DrawUIText(elapsedStr, seekX, seekY+8*s, 60*s, 14*s, 10*s, fwMedium, elapsedCol, dtLeft)
 	c.DrawUIText(durStr, seekX+seekW-60*s, seekY+8*s, 60*s, 14*s, 10*s, fwMedium, pal.heroMuted, dtRight)
 
 	// Transport Controls Row: Shuffle | Prev | Play/Pause (accent circle) | Next | Repeat
@@ -638,31 +668,49 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	if hasActive && sn.Active.Shuffle {
 		shufCol = heroAccent
 	}
-	if f.hoverID == "media:shuffle" {
+	shufIc := 15 * s
+	if f.pressedID == "media:shuffle" {
+		c.FillCircle(shufR.X+shufR.W/2, shufR.Y+shufR.H/2, shufR.W/2, rgbaCol(255, 255, 255, 38))
+		shufIc = 13.5 * s
+	} else if f.hoverID == "media:shuffle" {
 		c.FillCircle(shufR.X+shufR.W/2, shufR.Y+shufR.H/2, shufR.W/2, rgbaCol(255, 255, 255, 20))
 	}
-	c.DrawMediaShuffleIcon(shufR.X+6.5*s, shufR.Y+6.5*s, 15*s, shufCol)
+	c.DrawMediaShuffleIcon(shufR.X+(shufR.W-shufIc)/2, shufR.Y+(shufR.H-shufIc)/2, shufIc, shufCol)
 
-	if f.hoverID == "media:prev" {
+	prevIc := 17 * s
+	if f.pressedID == "media:prev" {
+		c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, rgbaCol(255, 255, 255, 44))
+		prevIc = 15.2 * s
+	} else if f.hoverID == "media:prev" {
 		c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, rgbaCol(255, 255, 255, 22))
 	}
-	c.DrawMediaPrevIcon(prevR.X+6.5*s, prevR.Y+6.5*s, 17*s, pal.heroFg)
+	c.DrawMediaPrevIcon(prevR.X+(prevR.W-prevIc)/2, prevR.Y+(prevR.H-prevIc)/2, prevIc, pal.heroFg)
 
 	playBg := heroAccent
-	if f.hoverID == "media:play" {
+	playIc := 17 * s
+	playRCur := playR.W / 2
+	if f.pressedID == "media:play" {
+		playBg = blendRGB(heroAccent, rgb(0, 0, 0), 0.16)
+		playIc = 15.2 * s
+		playRCur = playR.W/2 - 0.8*s
+	} else if f.hoverID == "media:play" {
 		playBg = blendRGB(heroAccent, rgb(255, 255, 255), 0.16)
 	}
-	c.FillCircle(playR.X+playR.W/2, playR.Y+playR.H/2, playR.W/2, playBg)
+	c.FillCircle(playR.X+playR.W/2, playR.Y+playR.H/2, playRCur, playBg)
 	if playing {
-		c.DrawMediaPauseIcon(playR.X+10.5*s, playR.Y+10.5*s, 17*s, heroOnAccent)
+		c.DrawMediaPauseIcon(playR.X+(playR.W-playIc)/2, playR.Y+(playR.H-playIc)/2, playIc, heroOnAccent)
 	} else {
-		c.DrawMediaPlayIcon(playR.X+11*s, playR.Y+10.5*s, 17*s, heroOnAccent)
+		c.DrawMediaPlayIcon(playR.X+(playR.W-playIc)/2+0.5*s, playR.Y+(playR.H-playIc)/2, playIc, heroOnAccent)
 	}
 
-	if f.hoverID == "media:next" {
+	nextIc := 17 * s
+	if f.pressedID == "media:next" {
+		c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, rgbaCol(255, 255, 255, 44))
+		nextIc = 15.2 * s
+	} else if f.hoverID == "media:next" {
 		c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, rgbaCol(255, 255, 255, 22))
 	}
-	c.DrawMediaNextIcon(nextR.X+6.5*s, nextR.Y+6.5*s, 17*s, pal.heroFg)
+	c.DrawMediaNextIcon(nextR.X+(nextR.W-nextIc)/2, nextR.Y+(nextR.H-nextIc)/2, nextIc, pal.heroFg)
 
 	repCol := pal.heroMuted
 	repOne := false
@@ -670,10 +718,14 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 		repCol = heroAccent
 		repOne = sn.Active.Repeat == media.RepeatTrack
 	}
-	if f.hoverID == "media:repeat" {
+	repIc := 15 * s
+	if f.pressedID == "media:repeat" {
+		c.FillCircle(repR.X+repR.W/2, repR.Y+repR.H/2, repR.W/2, rgbaCol(255, 255, 255, 38))
+		repIc = 13.5 * s
+	} else if f.hoverID == "media:repeat" {
 		c.FillCircle(repR.X+repR.W/2, repR.Y+repR.H/2, repR.W/2, rgbaCol(255, 255, 255, 20))
 	}
-	c.DrawMediaRepeatIcon(repR.X+6.5*s, repR.Y+6.5*s, 15*s, repOne, repCol)
+	c.DrawMediaRepeatIcon(repR.X+(repR.W-repIc)/2, repR.Y+(repR.H-repIc)/2, repIc, repOne, repCol)
 
 	// === 3. AUDIO OUTPUT, VOLUME, FULL OUTPUT DROPDOWN & PER-APP MIXER CARD ===
 	curY += heroH + 12*s
@@ -1070,6 +1122,19 @@ func (f *MediaFlyout) hitTest(x, y float32) string {
 	return ""
 }
 
+func (f *MediaFlyout) previewSeekAt(mx float32) bool {
+	if f.mediaMgr == nil || f.seekRect.W <= 1 {
+		return false
+	}
+	sn := f.mediaMgr.Snapshot()
+	if sn.Active == nil || sn.Active.Duration <= 0 {
+		return false
+	}
+	f.seekPreviewActive = true
+	f.seekPreviewFrac = clamp01((mx - f.seekRect.X) / f.seekRect.W)
+	return true
+}
+
 func (f *MediaFlyout) applySeekAt(mx float32) {
 	if f.mediaMgr == nil || f.seekRect.W <= 1 {
 		return
@@ -1170,6 +1235,11 @@ func (f *MediaFlyout) handleClick(id string, mx float32) {
 	}
 
 	switch id {
+	case "media:focus":
+		f.Hide()
+		if f.mediaMgr != nil {
+			f.mediaMgr.FocusActivePlayer()
+		}
 	case "media:toggle_outputs":
 		f.togglePanelMode(mediaPanelOutputs)
 	case "media:toggle_mixer":
@@ -1262,8 +1332,9 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			return 0
 		}
 		if f.dragTarget == "seek" {
-			f.applySeekAt(mx)
-			procInvalidateRect.Call(hwnd, 0, 0)
+			if f.previewSeekAt(mx) {
+				procInvalidateRect.Call(hwnd, 0, 0)
+			}
 			return 0
 		}
 		if f.dragTarget == "appvol" {
@@ -1289,8 +1360,9 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		return 1
 	case wmMouseLeave:
 		f.tracking = false
-		if f.hoverID != "" {
+		if f.hoverID != "" || f.pressedID != "" {
 			f.hoverID = ""
+			f.pressedID = ""
 			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return 0
@@ -1310,7 +1382,7 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			f.dragTarget = "seek"
 			f.lastDragVal = -1
 			procSetCapture.Call(hwnd)
-			f.applySeekAt(mx)
+			f.previewSeekAt(mx)
 			procInvalidateRect.Call(hwnd, 0, 0)
 			return 0
 		}
@@ -1327,21 +1399,33 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				return 0
 			}
 		}
+		switch hit {
+		case "media:prev", "media:play", "media:next", "media:shuffle", "media:repeat", "media:focus":
+			f.pressedID = hit
+			procInvalidateRect.Call(hwnd, 0, 0)
+		}
 		return 0
 	case wmCaptureChanged:
-		if f.dragTarget != "" {
+		if f.dragTarget != "" || f.pressedID != "" || f.seekPreviewActive {
 			f.dragTarget = ""
 			f.dragAppKey = ""
+			f.pressedID = ""
 			f.lastDragVal = -1
+			f.seekPreviewActive = false
 			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return 0
 	case wmLButtonUp:
 		mx := float32(int16(lParam & 0xFFFF))
 		my := float32(int16((lParam >> 16) & 0xFFFF))
+		wasPressed := f.pressedID != ""
+		f.pressedID = ""
 		if f.dragTarget != "" {
 			if f.dragTarget == "vol" {
 				f.applyVolAt(mx, false)
+			} else if f.dragTarget == "seek" {
+				f.applySeekAt(mx)
+				f.seekPreviewActive = false
 			} else if f.dragTarget == "appvol" {
 				f.applyAppVolAt(f.dragAppKey, f.dragAppRect, mx, false)
 			}
@@ -1355,6 +1439,8 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		hit := f.hitTest(mx, my)
 		if hit != "" {
 			f.handleClick(hit, mx)
+			procInvalidateRect.Call(hwnd, 0, 0)
+		} else if wasPressed {
 			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return 0

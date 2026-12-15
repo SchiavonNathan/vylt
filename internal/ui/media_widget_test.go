@@ -176,3 +176,59 @@ func TestMediaHeadlessRenderPreviews(t *testing.T) {
 	saveOpaque("tooltip_dark.png", cTip)
 	cTip.Close()
 }
+
+func TestMediaWidgetIdleCompactAndFocusHitArea(t *testing.T) {
+	target := taskbarTarget{
+		Index:     1,
+		IsPrimary: true,
+		TrayRc:    rect{Left: 0, Top: 1032, Right: 1920, Bottom: 1080},
+		MonRc:     rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080},
+	}
+	w := &MediaWidget{scale: 1.0}
+	activeW, _ := w.computeSizeForState(false, false, target, 1.0)
+	idleW, idleH := w.computeSizeForState(false, true, target, 1.0)
+	if idleW >= activeW {
+		t.Fatalf("expected idle width (%d) < active width (%d)", idleW, activeW)
+	}
+
+	// Render idle pill without panic
+	idleSnap := media.Snapshot{Volume: 0.68, OutputName: "Fones de ouvido (MCHOSE V9 PRO)"}
+	cIdle := newCanvas(0, int(idleW), int(idleH))
+	if cIdle == nil {
+		t.Fatalf("newCanvas failed for idle widget")
+	}
+	w.renderToCanvasOriented(cIdle, idleSnap, false, false, 1.0, true, "body", "", false)
+	cIdle.Close()
+
+	// Verify MediaFlyout registers media:focus hit area and smooth seek preview works
+	mgr := media.NewManager()
+	mgr.SetDemoMode(true)
+	sn := mgr.Snapshot()
+	mf := &MediaFlyout{scale: 1.0, mediaMgr: mgr}
+	hCur := mf.desiredHeight(sn)
+	cFly := newCanvas(0, int(mediaFlyoutWidthLog), int(hCur))
+	if cFly == nil {
+		t.Fatalf("newCanvas failed for flyout")
+	}
+	defer cFly.Close()
+	mf.renderToCanvas(cFly, sn, nil, false)
+
+	foundFocus := false
+	for _, ha := range mf.hitAreas {
+		if ha.ID == "media:focus" {
+			foundFocus = true
+			break
+		}
+	}
+	if !foundFocus {
+		t.Fatalf("expected media:focus hit area on active flyout")
+	}
+
+	midX := mf.seekRect.X + mf.seekRect.W*0.5
+	if !mf.previewSeekAt(midX) {
+		t.Fatalf("expected previewSeekAt to succeed")
+	}
+	if !mf.seekPreviewActive || mf.seekPreviewFrac < 0.49 || mf.seekPreviewFrac > 0.51 {
+		t.Fatalf("unexpected seek preview state: active=%v frac=%v", mf.seekPreviewActive, mf.seekPreviewFrac)
+	}
+}
