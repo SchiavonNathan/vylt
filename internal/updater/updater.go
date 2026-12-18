@@ -20,7 +20,7 @@ import (
 )
 
 // CurrentVersion is embedded at build time (override via -ldflags "-X vylt/internal/updater.CurrentVersion=...").
-var CurrentVersion = "1.6.4"
+var CurrentVersion = "1.7.0"
 
 // ErrStoreManaged is returned when self-updating is blocked because Vylt is packaged for Microsoft Store (MSIX).
 var ErrStoreManaged = errors.New("updates are managed by Microsoft Store")
@@ -30,8 +30,12 @@ var (
 	ErrRateLimited      = errors.New("update server rate limit exceeded")
 	ErrServerStatus     = errors.New("update server returned error status")
 	ErrChecksumMismatch = errors.New("sha256 verification failed")
+	ErrUntrustedURL     = errors.New("untrusted update URL")
 	ErrWriteFailed      = errors.New("failed to write update file")
 )
+
+// allowLoopbackForTest enables http://127.0.0.1 / localhost endpoints strictly in unit tests.
+var allowLoopbackForTest bool
 
 // ErrorKind categorizes update check/download failures so the UI can show actionable messages.
 type ErrorKind string
@@ -51,7 +55,7 @@ func ClassifyError(err error) ErrorKind {
 	if err == nil {
 		return ErrKindNone
 	}
-	if errors.Is(err, ErrChecksumMismatch) {
+	if errors.Is(err, ErrChecksumMismatch) || errors.Is(err, ErrUntrustedURL) {
 		return ErrKindChecksum
 	}
 	if errors.Is(err, ErrRateLimited) {
@@ -107,7 +111,53 @@ func CheckLatest(ctx context.Context) (*ReleaseInfo, bool, error) {
 	return CheckLatestFromURL(ctx, LatestReleaseAPI, CurrentVersion)
 }
 
+// ValidateUpdateURL enforces HTTPS and an explicit allowlist of official GitHub release hosts.
+func ValidateUpdateURL(rawURL string, allowAPI bool) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUntrustedURL, err)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: userinfo not allowed", ErrUntrustedURL)
+	}
+	host := strings.ToLower(u.Hostname())
+	if allowLoopbackForTest && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) &&
+		(host == "127.0.0.1" || host == "localhost" || host == "::1") {
+		return nil
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("%w: non-https scheme %q", ErrUntrustedURL, u.Scheme)
+	}
+	switch host {
+	case "github.com",
+		"objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"github-releases.githubusercontent.com":
+		return nil
+	case "api.github.com":
+		if allowAPI {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: disallowed host %q", ErrUntrustedURL, host)
+}
+
+func newUpdateHTTPClient(timeout time.Duration, allowAPI bool) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("%w: too many redirects", ErrUntrustedURL)
+			}
+			return ValidateUpdateURL(req.URL.String(), allowAPI)
+		},
+	}
+}
+
 func CheckLatestFromURL(ctx context.Context, apiURL, currentVer string) (*ReleaseInfo, bool, error) {
+	if err := ValidateUpdateURL(apiURL, true); err != nil {
+		return nil, false, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, false, err
@@ -115,7 +165,7 @@ func CheckLatestFromURL(ctx context.Context, apiURL, currentVer string) (*Releas
 	req.Header.Set("User-Agent", "Vylt/"+currentVer)
 	req.Header.Set("Accept", "application/vnd.github+json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := newUpdateHTTPClient(10*time.Second, true)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, false, err
@@ -142,6 +192,9 @@ func CheckLatestFromURL(ctx context.Context, apiURL, currentVer string) (*Releas
 		HTMLURL: payload.HTMLURL,
 	}
 	for _, a := range payload.Assets {
+		if err := ValidateUpdateURL(a.BrowserDownloadURL, false); err != nil {
+			continue
+		}
 		switch strings.ToLower(a.Name) {
 		case "vylt.exe":
 			info.ExeURL = a.BrowserDownloadURL
@@ -205,10 +258,20 @@ func VerifySHA256(data []byte, checksumContent string) error {
 
 const maxDownloadBytes = 64 * 1024 * 1024 // 64 MB safety cap
 
-// DownloadVerified downloads assetURL with progress reporting and verifies SHA-256 against checksumURL when provided.
+// DownloadVerified downloads assetURL with progress reporting and requires SHA-256
+// verification against checksumURL (fail-closed).
 func DownloadVerified(ctx context.Context, assetURL, checksumURL string, onProgress func(pct int)) ([]byte, error) {
-	if assetURL == "" {
+	if strings.TrimSpace(assetURL) == "" {
 		return nil, errors.New("empty asset url")
+	}
+	if strings.TrimSpace(checksumURL) == "" {
+		return nil, fmt.Errorf("%w: missing sha256 checksum url", ErrChecksumMismatch)
+	}
+	if err := ValidateUpdateURL(assetURL, false); err != nil {
+		return nil, err
+	}
+	if err := ValidateUpdateURL(checksumURL, false); err != nil {
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
@@ -216,7 +279,7 @@ func DownloadVerified(ctx context.Context, assetURL, checksumURL string, onProgr
 	}
 	req.Header.Set("User-Agent", "Vylt/"+CurrentVersion)
 
-	client := &http.Client{Timeout: 3 * time.Minute}
+	client := newUpdateHTTPClient(3*time.Minute, false)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -269,30 +332,28 @@ func DownloadVerified(ctx context.Context, assetURL, checksumURL string, onProgr
 		onProgress(100)
 	}
 
-	if checksumURL != "" {
-		creq, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		creq.Header.Set("User-Agent", "Vylt/"+CurrentVersion)
-		cresp, err := client.Do(creq)
-		if err != nil {
-			return nil, fmt.Errorf("checksum download failed: %w", err)
-		}
-		defer cresp.Body.Close()
-		if cresp.StatusCode == http.StatusTooManyRequests || cresp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("%w: checksum status %d", ErrRateLimited, cresp.StatusCode)
-		}
-		if cresp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%w: checksum status %d", ErrServerStatus, cresp.StatusCode)
-		}
-		cbytes, err := io.ReadAll(io.LimitReader(cresp.Body, 4096))
-		if err != nil {
-			return nil, err
-		}
-		if err := VerifySHA256(data, string(cbytes)); err != nil {
-			return nil, err
-		}
+	creq, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	creq.Header.Set("User-Agent", "Vylt/"+CurrentVersion)
+	cresp, err := client.Do(creq)
+	if err != nil {
+		return nil, fmt.Errorf("checksum download failed: %w", err)
+	}
+	defer cresp.Body.Close()
+	if cresp.StatusCode == http.StatusTooManyRequests || cresp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: checksum status %d", ErrRateLimited, cresp.StatusCode)
+	}
+	if cresp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: checksum status %d", ErrServerStatus, cresp.StatusCode)
+	}
+	cbytes, err := io.ReadAll(io.LimitReader(cresp.Body, 4096))
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifySHA256(data, string(cbytes)); err != nil {
+		return nil, err
 	}
 	return data, nil
 }

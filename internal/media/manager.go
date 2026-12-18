@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ const (
 	cmdSetVolume
 	cmdToggleMute
 	cmdSetOutput
+	cmdSetMicVolume
+	cmdToggleMicMute
+	cmdSetInput
 	cmdSelectSession
 	cmdSetAppVolume
 	cmdToggleAppMute
@@ -44,6 +48,7 @@ type mediaCmd struct {
 	pos       time.Duration
 	vol       float32
 	outputID  string
+	inputID   string
 	appKey    string
 }
 
@@ -59,12 +64,16 @@ type Manager struct {
 	// Coalesced latest-value volume slots so high-frequency slider drags
 	// update the UI optimistically at 0ms latency and apply only the newest
 	// level to Windows Core Audio without queueing or stalling.
-	pendingVol      float32
-	hasPendingVol   bool
-	pendingUnmute   bool
-	lastVolSetAt    time.Time
-	pendingAppVol   map[string]float32
-	lastAppVolSetAt map[string]time.Time
+	pendingVol       float32
+	hasPendingVol    bool
+	pendingUnmute    bool
+	lastVolSetAt     time.Time
+	pendingMicVol    float32
+	hasPendingMicVol bool
+	pendingMicUnmute bool
+	lastMicVolSetAt  time.Time
+	pendingAppVol    map[string]float32
+	lastAppVolSetAt  map[string]time.Time
 
 	// Transient media transition hold: prevents the taskbar widget and flyout
 	// from vanishing or flashing "No media" when apps (especially browsers like
@@ -99,7 +108,7 @@ func (m *Manager) SetDemoMode(enabled bool) {
 		m.snap = buildDemoSnapshot(m.selectedID)
 	}
 	cb := m.onChange
-	sn := m.snap
+	sn := cloneSnapshot(m.snap)
 	m.mu.Unlock()
 	if enabled && cb != nil {
 		cb(sn)
@@ -112,10 +121,38 @@ func (m *Manager) SetOnChange(fn func(Snapshot)) {
 	m.mu.Unlock()
 }
 
+func cloneSnapshot(sn Snapshot) Snapshot {
+	if sn.Active != nil {
+		cp := *sn.Active
+		sn.Active = &cp
+	}
+	if len(sn.Sessions) > 0 {
+		cp := make([]SessionInfo, len(sn.Sessions))
+		copy(cp, sn.Sessions)
+		sn.Sessions = cp
+	}
+	if len(sn.Outputs) > 0 {
+		cp := make([]AudioOutput, len(sn.Outputs))
+		copy(cp, sn.Outputs)
+		sn.Outputs = cp
+	}
+	if len(sn.Inputs) > 0 {
+		cp := make([]AudioInput, len(sn.Inputs))
+		copy(cp, sn.Inputs)
+		sn.Inputs = cp
+	}
+	if len(sn.AppSessions) > 0 {
+		cp := make([]AppAudioSession, len(sn.AppSessions))
+		copy(cp, sn.AppSessions)
+		sn.AppSessions = cp
+	}
+	return sn
+}
+
 func (m *Manager) Snapshot() Snapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.snap
+	return cloneSnapshot(m.snap)
 }
 
 func (m *Manager) Start() {
@@ -139,16 +176,18 @@ func (m *Manager) TogglePlayPause() {
 	if m.isDemo() {
 		m.mu.Lock()
 		if m.snap.Active != nil {
-			if m.snap.Active.Status == StatusPlaying {
-				m.snap.Active.Position = m.snap.Active.LivePosition(time.Now())
-				m.snap.Active.Status = StatusPaused
+			nextActive := *m.snap.Active
+			if nextActive.Status == StatusPlaying {
+				nextActive.Position = nextActive.LivePosition(time.Now())
+				nextActive.Status = StatusPaused
 			} else {
-				m.snap.Active.Status = StatusPlaying
-				m.snap.Active.LastUpdated = time.Now()
+				nextActive.Status = StatusPlaying
+				nextActive.LastUpdated = time.Now()
 			}
+			m.snap.Active = &nextActive
 			m.syncDemoActiveLocked()
 		}
-		cb, out := m.onChange, m.snap
+		cb, out := m.onChange, cloneSnapshot(m.snap)
 		m.mu.Unlock()
 		if cb != nil {
 			cb(out)
@@ -200,11 +239,13 @@ func (m *Manager) Seek(pos time.Duration) {
 	if m.isDemo() {
 		m.mu.Lock()
 		if m.snap.Active != nil {
-			m.snap.Active.Position = pos
-			m.snap.Active.LastUpdated = time.Now()
+			nextActive := *m.snap.Active
+			nextActive.Position = pos
+			nextActive.LastUpdated = time.Now()
+			m.snap.Active = &nextActive
 			m.syncDemoActiveLocked()
 		}
-		cb, out := m.onChange, m.snap
+		cb, out := m.onChange, cloneSnapshot(m.snap)
 		m.mu.Unlock()
 		if cb != nil {
 			cb(out)
@@ -223,10 +264,12 @@ func (m *Manager) ToggleShuffle() {
 	if m.isDemo() {
 		m.mu.Lock()
 		if m.snap.Active != nil {
-			m.snap.Active.Shuffle = !m.snap.Active.Shuffle
+			nextActive := *m.snap.Active
+			nextActive.Shuffle = !nextActive.Shuffle
+			m.snap.Active = &nextActive
 			m.syncDemoActiveLocked()
 		}
-		cb, out := m.onChange, m.snap
+		cb, out := m.onChange, cloneSnapshot(m.snap)
 		m.mu.Unlock()
 		if cb != nil {
 			cb(out)
@@ -245,10 +288,12 @@ func (m *Manager) CycleRepeat() {
 	if m.isDemo() {
 		m.mu.Lock()
 		if m.snap.Active != nil {
-			m.snap.Active.Repeat = (m.snap.Active.Repeat + 1) % 3
+			nextActive := *m.snap.Active
+			nextActive.Repeat = (nextActive.Repeat + 1) % 3
+			m.snap.Active = &nextActive
 			m.syncDemoActiveLocked()
 		}
-		cb, out := m.onChange, m.snap
+		cb, out := m.onChange, cloneSnapshot(m.snap)
 		m.mu.Unlock()
 		if cb != nil {
 			cb(out)
@@ -288,7 +333,7 @@ func (m *Manager) SetVolume(v float32) {
 		m.hasPendingVol = true
 		m.lastVolSetAt = time.Now()
 	}
-	cb, out := m.onChange, m.snap
+	cb, out := m.onChange, cloneSnapshot(m.snap)
 	m.mu.Unlock()
 	if demo {
 		if cb != nil {
@@ -307,7 +352,7 @@ func (m *Manager) ToggleMute() {
 	if !demo {
 		m.lastVolSetAt = time.Now()
 	}
-	cb, out := m.onChange, m.snap
+	cb, out := m.onChange, cloneSnapshot(m.snap)
 	m.mu.Unlock()
 	if demo {
 		if cb != nil {
@@ -319,24 +364,181 @@ func (m *Manager) ToggleMute() {
 }
 
 func (m *Manager) SetOutput(outputID string) {
-	if m.isDemo() {
-		m.mu.Lock()
-		for i := range m.snap.Outputs {
-			isDef := m.snap.Outputs[i].ID == outputID
-			m.snap.Outputs[i].IsDefault = isDef
+	if outputID == "" {
+		return
+	}
+	m.mu.Lock()
+	if len(m.snap.Outputs) > 0 {
+		nextOutputs := make([]AudioOutput, len(m.snap.Outputs))
+		copy(nextOutputs, m.snap.Outputs)
+		for i := range nextOutputs {
+			isDef := nextOutputs[i].ID == outputID
+			nextOutputs[i].IsDefault = isDef
 			if isDef {
-				m.snap.OutputID = m.snap.Outputs[i].ID
-				m.snap.OutputName = m.snap.Outputs[i].Name
+				m.snap.OutputID = nextOutputs[i].ID
+				m.snap.OutputName = nextOutputs[i].Name
 			}
 		}
-		cb, out := m.onChange, m.snap
-		m.mu.Unlock()
+		m.snap.Outputs = nextOutputs
+	}
+	demo := m.demoMode
+	cb, out := m.onChange, cloneSnapshot(m.snap)
+	m.mu.Unlock()
+	if demo {
 		if cb != nil {
 			cb(out)
 		}
 		return
 	}
+	if cb != nil {
+		cb(out)
+	}
 	m.post(mediaCmd{kind: cmdSetOutput, outputID: outputID})
+}
+
+// CycleOutput switches the Windows default audio output to the next active output in deterministic order.
+func (m *Manager) CycleOutput() (AudioOutput, bool) {
+	sn := m.Snapshot()
+	if len(sn.Outputs) < 2 {
+		if len(sn.Outputs) == 1 {
+			return sn.Outputs[0], false
+		}
+		return AudioOutput{}, false
+	}
+	ordered := make([]AudioOutput, len(sn.Outputs))
+	copy(ordered, sn.Outputs)
+	sort.Slice(ordered, func(i, j int) bool {
+		li := strings.ToLower(ordered[i].ShortName)
+		lj := strings.ToLower(ordered[j].ShortName)
+		if li != lj {
+			return li < lj
+		}
+		return ordered[i].ID < ordered[j].ID
+	})
+	curIdx := -1
+	for i, o := range ordered {
+		if o.ID == sn.OutputID || o.IsDefault {
+			curIdx = i
+			break
+		}
+	}
+	next := ordered[(curIdx+1)%len(ordered)]
+	m.SetOutput(next.ID)
+	return next, true
+}
+
+func (m *Manager) SetMicVolume(v float32) {
+	if v < 0 {
+		v = 0
+	}
+	if v > 1 {
+		v = 1
+	}
+	m.mu.Lock()
+	m.snap.MicVolume = v
+	if v > 0 && m.snap.MicMuted {
+		m.snap.MicMuted = false
+		m.pendingMicUnmute = true
+	}
+	demo := m.demoMode
+	if !demo {
+		m.pendingMicVol = v
+		m.hasPendingMicVol = true
+		m.lastMicVolSetAt = time.Now()
+	}
+	cb, out := m.onChange, cloneSnapshot(m.snap)
+	m.mu.Unlock()
+	if demo {
+		if cb != nil {
+			cb(out)
+		}
+		return
+	}
+	m.signalVolumeWorker()
+}
+
+// ToggleMicMute toggles the default microphone capture mute state and returns the new state and active input name.
+func (m *Manager) ToggleMicMute() (muted bool, inputName string) {
+	m.mu.Lock()
+	m.snap.MicMuted = !m.snap.MicMuted
+	m.pendingMicUnmute = false
+	muted = m.snap.MicMuted
+	inputName = m.snap.InputName
+	demo := m.demoMode
+	if !demo {
+		m.lastMicVolSetAt = time.Now()
+	}
+	cb, out := m.onChange, cloneSnapshot(m.snap)
+	m.mu.Unlock()
+	if cb != nil {
+		cb(out)
+	}
+	if demo {
+		return muted, inputName
+	}
+	m.post(mediaCmd{kind: cmdToggleMicMute})
+	return muted, inputName
+}
+
+func (m *Manager) SetInput(inputID string) {
+	if inputID == "" {
+		return
+	}
+	m.mu.Lock()
+	if len(m.snap.Inputs) > 0 {
+		nextInputs := make([]AudioInput, len(m.snap.Inputs))
+		copy(nextInputs, m.snap.Inputs)
+		for i := range nextInputs {
+			isDef := nextInputs[i].ID == inputID
+			nextInputs[i].IsDefault = isDef
+			if isDef {
+				m.snap.InputID = nextInputs[i].ID
+				m.snap.InputName = nextInputs[i].Name
+			}
+		}
+		m.snap.Inputs = nextInputs
+	}
+	demo := m.demoMode
+	cb, out := m.onChange, cloneSnapshot(m.snap)
+	m.mu.Unlock()
+	if cb != nil {
+		cb(out)
+	}
+	if demo {
+		return
+	}
+	m.post(mediaCmd{kind: cmdSetInput, inputID: inputID})
+}
+
+// CycleInput switches the Windows default microphone input to the next active input in deterministic order.
+func (m *Manager) CycleInput() (AudioInput, bool) {
+	sn := m.Snapshot()
+	if len(sn.Inputs) < 2 {
+		if len(sn.Inputs) == 1 {
+			return sn.Inputs[0], false
+		}
+		return AudioInput{}, false
+	}
+	ordered := make([]AudioInput, len(sn.Inputs))
+	copy(ordered, sn.Inputs)
+	sort.Slice(ordered, func(i, j int) bool {
+		li := strings.ToLower(ordered[i].ShortName)
+		lj := strings.ToLower(ordered[j].ShortName)
+		if li != lj {
+			return li < lj
+		}
+		return ordered[i].ID < ordered[j].ID
+	})
+	curIdx := -1
+	for i, in := range ordered {
+		if in.ID == sn.InputID || in.IsDefault {
+			curIdx = i
+			break
+		}
+	}
+	next := ordered[(curIdx+1)%len(ordered)]
+	m.SetInput(next.ID)
+	return next, true
 }
 
 func (m *Manager) SetAppVolume(appKey string, v float32) {
@@ -375,7 +577,7 @@ func (m *Manager) SetAppVolume(appKey string, v float32) {
 		m.pendingAppVol[appKey] = v
 		m.lastAppVolSetAt[appKey] = time.Now()
 	}
-	cb, out := m.onChange, m.snap
+	cb, out := m.onChange, cloneSnapshot(m.snap)
 	m.mu.Unlock()
 	if demo {
 		if cb != nil {
@@ -408,7 +610,7 @@ func (m *Manager) ToggleAppMute(appKey string) {
 		}
 		m.lastAppVolSetAt[appKey] = time.Now()
 	}
-	cb, out := m.onChange, m.snap
+	cb, out := m.onChange, cloneSnapshot(m.snap)
 	m.mu.Unlock()
 	if demo {
 		if cb != nil {
@@ -427,7 +629,7 @@ func (m *Manager) SelectSession(sessionID string) {
 	m.fastPollUntil = time.Time{}
 	if m.demoMode {
 		m.snap = buildDemoSnapshot(sessionID)
-		cb, out := m.onChange, m.snap
+		cb, out := m.onChange, cloneSnapshot(m.snap)
 		m.mu.Unlock()
 		if cb != nil {
 			cb(out)
@@ -457,14 +659,17 @@ func (m *Manager) isDemo() bool {
 }
 
 func (m *Manager) syncDemoActiveLocked() {
-	if m.snap.Active == nil {
+	if m.snap.Active == nil || len(m.snap.Sessions) == 0 {
 		return
 	}
-	for i := range m.snap.Sessions {
-		if m.snap.Sessions[i].ID == m.snap.Active.ID {
-			m.snap.Sessions[i] = *m.snap.Active
+	nextSessions := make([]SessionInfo, len(m.snap.Sessions))
+	copy(nextSessions, m.snap.Sessions)
+	for i := range nextSessions {
+		if nextSessions[i].ID == m.snap.Active.ID {
+			nextSessions[i] = *m.snap.Active
 		}
 	}
+	m.snap.Sessions = nextSessions
 }
 
 func (m *Manager) runLoop() {
@@ -482,8 +687,11 @@ func (m *Manager) runLoop() {
 	client := newGSMTCClient()
 	defer client.Close()
 
-	epCache := &audioEndpointCache{}
+	epCache := &audioEndpointCache{dataFlow: eRender}
 	defer epCache.close()
+
+	micCache := &audioEndpointCache{dataFlow: eCapture}
+	defer micCache.close()
 
 	flushPendingVolumes := func() {
 		for {
@@ -494,6 +702,12 @@ func (m *Manager) runLoop() {
 			m.hasPendingVol = false
 			m.pendingUnmute = false
 
+			hasMic := m.hasPendingMicVol
+			micVol := m.pendingMicVol
+			micUnmute := m.pendingMicUnmute
+			m.hasPendingMicVol = false
+			m.pendingMicUnmute = false
+
 			var appUpdates map[string]float32
 			if len(m.pendingAppVol) > 0 {
 				appUpdates = m.pendingAppVol
@@ -501,11 +715,14 @@ func (m *Manager) runLoop() {
 			}
 			m.mu.Unlock()
 
-			if !hasMaster && len(appUpdates) == 0 {
+			if !hasMaster && !hasMic && len(appUpdates) == 0 {
 				return
 			}
 			if hasMaster {
 				epCache.setVolume(masterVol, masterUnmute)
+			}
+			if hasMic {
+				micCache.setVolume(micVol, micUnmute)
 			}
 			for k, v := range appUpdates {
 				setAppSessionVolume(k, v)
@@ -523,7 +740,8 @@ func (m *Manager) runLoop() {
 
 		active, sessions := client.listSessions(selID)
 		aud := queryAudioState()
-		epCache.syncOutputID(aud.outputID)
+		epCache.syncEndpointID(aud.outputID)
+		micCache.syncEndpointID(aud.inputID)
 
 		next := Snapshot{
 			Active:      active,
@@ -534,6 +752,11 @@ func (m *Manager) runLoop() {
 			OutputID:    aud.outputID,
 			OutputName:  aud.outputName,
 			Outputs:     aud.outputs,
+			MicVolume:   aud.micVolume,
+			MicMuted:    aud.micMuted,
+			InputID:     aud.inputID,
+			InputName:   aud.inputName,
+			Inputs:      aud.inputs,
 			AppSessions: aud.appSessions,
 			UpdatedAt:   time.Now(),
 		}
@@ -545,6 +768,10 @@ func (m *Manager) runLoop() {
 		if m.hasPendingVol || (!m.lastVolSetAt.IsZero() && now.Sub(m.lastVolSetAt) < optimisticHoldWindow) {
 			next.Volume = m.snap.Volume
 			next.Muted = m.snap.Muted
+		}
+		if m.hasPendingMicVol || (!m.lastMicVolSetAt.IsZero() && now.Sub(m.lastMicVolSetAt) < optimisticHoldWindow) {
+			next.MicVolume = m.snap.MicVolume
+			next.MicMuted = m.snap.MicMuted
 		}
 		if len(next.AppSessions) > 0 && (len(m.pendingAppVol) > 0 || len(m.lastAppVolSetAt) > 0) {
 			prevByKey := make(map[string]AppAudioSession, len(m.snap.AppSessions))
@@ -567,10 +794,14 @@ func (m *Manager) runLoop() {
 		changed := snapshotChanged(m.snap, next)
 		m.snap = next
 		cb := m.onChange
+		var out Snapshot
+		if changed && cb != nil {
+			out = cloneSnapshot(next)
+		}
 		m.mu.Unlock()
 
 		if changed && cb != nil {
-			cb(next)
+			cb(out)
 		}
 	}
 
@@ -661,8 +892,15 @@ func (m *Manager) runLoop() {
 			case cmdToggleMute:
 				toggleSystemMute()
 			case cmdSetOutput:
-				setDefaultAudioOutput(cmd.outputID)
+				setDefaultAudioEndpoint(cmd.outputID)
 				epCache.invalidateEndpoint()
+			case cmdSetMicVolume:
+				micCache.setVolume(cmd.vol, cmd.vol > 0)
+			case cmdToggleMicMute:
+				toggleMicMute()
+			case cmdSetInput:
+				setDefaultAudioEndpoint(cmd.inputID)
+				micCache.invalidateEndpoint()
 			case cmdSetAppVolume:
 				setAppSessionVolume(cmd.appKey, cmd.vol)
 			case cmdToggleAppMute:
@@ -848,10 +1086,13 @@ func snapshotChanged(a, b Snapshot) bool {
 			return true
 		}
 	}
-	if len(a.Sessions) != len(b.Sessions) || len(a.Outputs) != len(b.Outputs) || len(a.AppSessions) != len(b.AppSessions) {
+	if len(a.Sessions) != len(b.Sessions) || len(a.Outputs) != len(b.Outputs) || len(a.Inputs) != len(b.Inputs) || len(a.AppSessions) != len(b.AppSessions) {
 		return true
 	}
 	if a.Muted != b.Muted || a.OutputID != b.OutputID || math.Abs(float64(a.Volume-b.Volume)) > 0.005 {
+		return true
+	}
+	if a.MicMuted != b.MicMuted || a.InputID != b.InputID || math.Abs(float64(a.MicVolume-b.MicVolume)) > 0.005 {
 		return true
 	}
 	for i := range a.AppSessions {
@@ -971,6 +1212,15 @@ func buildDemoSnapshot(selectedID string) Snapshot {
 			{ID: "demo-mon", Name: "Monitor (LG UltraGear HDMI)", ShortName: "LG UltraGear HDMI", IsDefault: false},
 			{ID: "demo-realtek", Name: "Realtek Digital Output", ShortName: "Realtek Digital Output", IsDefault: false},
 			{ID: "demo-vb", Name: "CABLE Input (VB-Audio Virtual Cable)", ShortName: "VB-Audio Virtual Cable", IsDefault: false},
+		},
+		MicVolume: 0.82,
+		MicMuted:  false,
+		InputID:   "demo-mic-v9",
+		InputName: "Microphone (MCHOSE V9 PRO)",
+		Inputs: []AudioInput{
+			{ID: "demo-mic-v9", Name: "Microphone (MCHOSE V9 PRO)", ShortName: "MCHOSE V9 PRO", IsDefault: true},
+			{ID: "demo-mic-quad", Name: "Microphone (HyperX QuadCast S)", ShortName: "HyperX QuadCast S", IsDefault: false},
+			{ID: "demo-mic-cam", Name: "Microphone (Logitech Brio)", ShortName: "Logitech Brio", IsDefault: false},
 		},
 		AppSessions: []AppAudioSession{
 			{Key: "spotify", Name: "Spotify", Volume: 0.85, Muted: false, Active: true},

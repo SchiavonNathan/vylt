@@ -2,34 +2,67 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
+// WidgetAnchor stores a DPI- and resolution-resilient taskbar position anchored
+// relative to either the start ("left") or end ("right") of the usable taskbar span.
+type WidgetAnchor struct {
+	Side      string `json:"side,omitempty"`       // "left" or "right"
+	OffsetLog int    `json:"offset_log,omitempty"` // logical px (at 96 DPI) from the anchored edge
+}
+
 type Config struct {
-	Language           string            `json:"language"` // "auto", "pt", "en"
-	Theme              string            `json:"theme"`    // "auto", "dark", or "light"
-	PollIntervalSec    int               `json:"poll_interval_sec"`
-	LowBatteryAlert    bool              `json:"low_battery_alert"`
-	LowBatteryPercent  int               `json:"low_battery_percent"`
-	FullChargeAlert    bool              `json:"full_charge_alert"`
-	GameModeSilence    bool              `json:"game_mode_silence"` // silence/defer alerts in fullscreen apps/games
-	AutoCheckUpdates   bool              `json:"auto_check_updates"`
-	ShowSystemBattery  bool              `json:"show_system_battery"`
-	TaskbarWidget      bool              `json:"taskbar_widget"`
-	TaskbarCompact     bool              `json:"taskbar_compact"`
-	TaskbarHideLogo    bool              `json:"taskbar_hide_logo"`   // hide Vylt emblem on taskbar battery widget
-	TaskbarBrandBadge  bool              `json:"taskbar_brand_badge"` // show mini brand logo badge on taskbar peripheral icon
-	TaskbarMonitor     string            `json:"taskbar_monitor"` // "primary", "all", or "monitor:<idx>"
-	TaskbarWidgetX     int               `json:"taskbar_widget_x"` // -1 = auto (left of tray)
-	TaskbarPeerX       map[int]int       `json:"taskbar_peer_x,omitempty"` // monitor index (2+) -> custom X
-	TaskbarLocked      bool              `json:"taskbar_locked"`           // prevent accidental taskbar widget dragging
-	MediaWidget        bool              `json:"media_widget"`
-	MediaCompact       bool              `json:"media_compact"`
-	MediaAutoHide      bool              `json:"media_auto_hide"`
-	MediaWidgetX       int               `json:"media_widget_x"` // -1 = auto (left side of taskbar)
-	MediaPeerX         map[int]int       `json:"media_peer_x,omitempty"` // monitor index (2+) -> custom X
+	Language           string                `json:"language"` // "auto", "pt", "en"
+	Theme              string                `json:"theme"`    // "auto", "dark", or "light"
+	PollIntervalSec    int                   `json:"poll_interval_sec"`
+	LowBatteryAlert    bool                  `json:"low_battery_alert"`
+	LowBatteryPercent  int                   `json:"low_battery_percent"`
+	FullChargeAlert    bool                  `json:"full_charge_alert"`
+	GameModeSilence    bool                  `json:"game_mode_silence"` // silence/defer alerts in fullscreen apps/games
+	AutoCheckUpdates   bool                  `json:"auto_check_updates"`
+	ShowSystemBattery  bool                  `json:"show_system_battery"`
+	TaskbarWidget      bool                  `json:"taskbar_widget"`
+	TaskbarCompact     bool                  `json:"taskbar_compact"`
+	TaskbarHideLogo    bool                  `json:"taskbar_hide_logo"`   // hide Vylt emblem on taskbar battery widget
+	TaskbarBrandBadge  bool                  `json:"taskbar_brand_badge"` // show mini brand logo badge on taskbar peripheral icon
+	TaskbarMonitor     string                `json:"taskbar_monitor"`     // "primary", "all", or "monitor:<idx>"
+	TaskbarWidgetX     int                   `json:"taskbar_widget_x"`    // -1 = auto (left of tray)
+	TaskbarPeerX       map[int]int           `json:"taskbar_peer_x,omitempty"`
+	TaskbarPosPreset   string                `json:"taskbar_pos_preset,omitempty"` // "", "auto", "left", "right"
+	TaskbarAnchors     map[int]WidgetAnchor  `json:"taskbar_anchors,omitempty"`
+	TaskbarLocked      bool                  `json:"taskbar_locked"` // prevent accidental taskbar widget dragging
+	MediaWidget        bool                  `json:"media_widget"`
+	MediaCompact       bool                  `json:"media_compact"`
+	MediaAutoHide      bool                  `json:"media_auto_hide"`
+	MediaVinylMode     bool                  `json:"media_vinyl_mode"`     // spinning vinyl record cover, progress ring & tonearm
+	MediaAudioBattery  bool                  `json:"media_audio_battery"`  // show active wireless headset/audio battery pill on media bar
+	MediaShowMicBadge  bool                  `json:"media_show_mic_badge"` // show muted-microphone badge on taskbar media bar
+	MediaWidgetX       int                   `json:"media_widget_x"`       // -1 = auto (left side of taskbar)
+	MediaPeerX         map[int]int           `json:"media_peer_x,omitempty"`
+	MediaPosPreset     string                `json:"media_pos_preset,omitempty"`
+	MediaAnchors       map[int]WidgetAnchor  `json:"media_anchors,omitempty"`
+	HotkeyMicMute      string                `json:"hotkey_mic_mute,omitempty"`
+	HotkeyCycleOutput  string                `json:"hotkey_cycle_output,omitempty"`
+	HotkeyCycleInput   string                `json:"hotkey_cycle_input,omitempty"`
+	HotkeyOpenMedia    string                `json:"hotkey_open_media,omitempty"`
+	HardwareWidget     bool                  `json:"hardware_widget"`
+	HardwareCompact    bool                  `json:"hardware_compact"`
+	HardwareShowCPU    bool                  `json:"hardware_show_cpu"`
+	HardwareShowRAM    bool                  `json:"hardware_show_ram"`
+	HardwareShowGPU    bool                  `json:"hardware_show_gpu"`
+	HardwareShowVRAM   bool                  `json:"hardware_show_vram"`
+	HardwareShowSSD    bool                  `json:"hardware_show_ssd"`
+	HardwareShowTemps  bool                  `json:"hardware_show_temps"`
+	HardwarePollSec    int                   `json:"hardware_poll_sec"`
+	HardwareWidgetX    int                   `json:"hardware_widget_x"` // -1 = auto
+	HardwarePeerX      map[int]int           `json:"hardware_peer_x,omitempty"`
+	HardwarePosPreset  string                `json:"hardware_pos_preset,omitempty"`
+	HardwareAnchors    map[int]WidgetAnchor  `json:"hardware_anchors,omitempty"`
 	OnboardingDone     bool              `json:"onboarding_done"`        // true once first-run gesture tips are dismissed
 	AutoHideOfflineMin int               `json:"auto_hide_offline_min"` // 0 = disabled, >0 = hide offline/sleeping after N min
 	DeviceOrder        []string          `json:"device_order,omitempty"`
@@ -44,6 +77,7 @@ type Config struct {
 
 type Store struct {
 	mu       sync.RWMutex
+	saveMu   sync.Mutex
 	dir      string
 	path     string
 	cfg      Config
@@ -68,12 +102,29 @@ func Default() Config {
 		TaskbarMonitor:     "primary",
 		TaskbarWidgetX:     -1,
 		TaskbarPeerX:       map[int]int{},
+		TaskbarAnchors:     map[int]WidgetAnchor{},
 		TaskbarLocked:      false,
 		MediaWidget:        true,
 		MediaCompact:       false,
 		MediaAutoHide:      true,
+		MediaVinylMode:     false,
+		MediaAudioBattery:  true,
+		MediaShowMicBadge:  true,
 		MediaWidgetX:       -1,
 		MediaPeerX:         map[int]int{},
+		MediaAnchors:       map[int]WidgetAnchor{},
+		HardwareWidget:     true,
+		HardwareCompact:    false,
+		HardwareShowCPU:    true,
+		HardwareShowRAM:    true,
+		HardwareShowGPU:    true,
+		HardwareShowVRAM:   true,
+		HardwareShowSSD:    true,
+		HardwareShowTemps:  true,
+		HardwarePollSec:    2,
+		HardwareWidgetX:    -1,
+		HardwarePeerX:      map[int]int{},
+		HardwareAnchors:    map[int]WidgetAnchor{},
 		OnboardingDone:     true,
 		AutoHideOfflineMin: 15,
 		CustomNames:        map[string]string{},
@@ -91,7 +142,11 @@ func Load() *Store {
 	if err != nil || appData == "" {
 		appData = "."
 	}
-	dir := filepath.Join(appData, "Vylt")
+	return LoadFromDir(filepath.Join(appData, "Vylt"))
+}
+
+// LoadFromDir initializes a Store backed by config.json inside dir.
+func LoadFromDir(dir string) *Store {
 	_ = os.MkdirAll(dir, 0o755)
 	p := filepath.Join(dir, "config.json")
 
@@ -119,6 +174,21 @@ func Load() *Store {
 			}
 			if loaded.MediaPeerX == nil {
 				loaded.MediaPeerX = map[int]int{}
+			}
+			if loaded.HardwarePeerX == nil {
+				loaded.HardwarePeerX = map[int]int{}
+			}
+			if loaded.TaskbarAnchors == nil {
+				loaded.TaskbarAnchors = map[int]WidgetAnchor{}
+			}
+			if loaded.MediaAnchors == nil {
+				loaded.MediaAnchors = map[int]WidgetAnchor{}
+			}
+			if loaded.HardwareAnchors == nil {
+				loaded.HardwareAnchors = map[int]WidgetAnchor{}
+			}
+			if loaded.HardwarePollSec < 1 || loaded.HardwarePollSec > 10 {
+				loaded.HardwarePollSec = 2
 			}
 			if loaded.CustomNames == nil {
 				loaded.CustomNames = map[string]string{}
@@ -168,10 +238,64 @@ func (s *Store) Path() string {
 	return s.path
 }
 
+func cloneIntMap(m map[int]int) map[int]int {
+	if len(m) == 0 {
+		return map[int]int{}
+	}
+	return maps.Clone(m)
+}
+
+func cloneAnchorMap(m map[int]WidgetAnchor) map[int]WidgetAnchor {
+	if len(m) == 0 {
+		return map[int]WidgetAnchor{}
+	}
+	return maps.Clone(m)
+}
+
+func cloneStringMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return map[string]string{}
+	}
+	return maps.Clone(m)
+}
+
+func cloneBoolMap(m map[string]bool) map[string]bool {
+	if len(m) == 0 {
+		return map[string]bool{}
+	}
+	return maps.Clone(m)
+}
+
+func cloneStringIntMap(m map[string]int) map[string]int {
+	if len(m) == 0 {
+		return map[string]int{}
+	}
+	return maps.Clone(m)
+}
+
+func cloneConfig(c Config) Config {
+	c.TaskbarPeerX = cloneIntMap(c.TaskbarPeerX)
+	c.TaskbarAnchors = cloneAnchorMap(c.TaskbarAnchors)
+	c.MediaPeerX = cloneIntMap(c.MediaPeerX)
+	c.MediaAnchors = cloneAnchorMap(c.MediaAnchors)
+	c.HardwarePeerX = cloneIntMap(c.HardwarePeerX)
+	c.HardwareAnchors = cloneAnchorMap(c.HardwareAnchors)
+	c.DeviceOrder = slices.Clone(c.DeviceOrder)
+	c.CustomNames = cloneStringMap(c.CustomNames)
+	c.CustomIcons = cloneStringMap(c.CustomIcons)
+	c.CustomBrands = cloneStringMap(c.CustomBrands)
+	c.DeviceLinks = cloneStringMap(c.DeviceLinks)
+	c.HiddenIDs = cloneBoolMap(c.HiddenIDs)
+	c.BarExcludedIDs = cloneBoolMap(c.BarExcludedIDs)
+	c.AlertOverrides = cloneStringIntMap(c.AlertOverrides)
+	return c
+}
+
+// Get returns a concurrency-safe deep copy of the current Config.
 func (s *Store) Get() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	return cloneConfig(s.cfg)
 }
 
 func (s *Store) SetLanguage(lang string) error {
@@ -235,45 +359,157 @@ func (s *Store) SetTaskbarWidget(enabled bool) error {
 	return s.Save()
 }
 
-func (s *Store) SetTaskbarWidgetX(x int) error {
+type widgetKind uint8
+
+const (
+	widgetBattery widgetKind = iota
+	widgetMedia
+	widgetHardware
+)
+
+type widgetLayoutRefs struct {
+	x       *int
+	peerX   *map[int]int
+	anchors *map[int]WidgetAnchor
+	preset  *string
+}
+
+func (s *Store) widgetLayoutLocked(k widgetKind) widgetLayoutRefs {
+	switch k {
+	case widgetMedia:
+		return widgetLayoutRefs{
+			x:       &s.cfg.MediaWidgetX,
+			peerX:   &s.cfg.MediaPeerX,
+			anchors: &s.cfg.MediaAnchors,
+			preset:  &s.cfg.MediaPosPreset,
+		}
+	case widgetHardware:
+		return widgetLayoutRefs{
+			x:       &s.cfg.HardwareWidgetX,
+			peerX:   &s.cfg.HardwarePeerX,
+			anchors: &s.cfg.HardwareAnchors,
+			preset:  &s.cfg.HardwarePosPreset,
+		}
+	default:
+		return widgetLayoutRefs{
+			x:       &s.cfg.TaskbarWidgetX,
+			peerX:   &s.cfg.TaskbarPeerX,
+			anchors: &s.cfg.TaskbarAnchors,
+			preset:  &s.cfg.TaskbarPosPreset,
+		}
+	}
+}
+
+func (s *Store) setWidgetX(k widgetKind, x int) error {
 	s.mu.Lock()
-	s.cfg.TaskbarWidgetX = x
+	r := s.widgetLayoutLocked(k)
+	*r.x = x
 	if x < 0 {
-		s.cfg.TaskbarPeerX = map[int]int{}
+		*r.peerX = map[int]int{}
+		*r.anchors = map[int]WidgetAnchor{}
+		*r.preset = ""
 	}
 	s.mu.Unlock()
 	return s.Save()
 }
 
-func (s *Store) TaskbarWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+func (s *Store) widgetAnchorFor(k widgetKind, targetIdx int) (WidgetAnchor, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if isPrimary || targetIdx <= 1 {
-		return s.cfg.TaskbarWidgetX, s.cfg.TaskbarWidgetX >= 0
+	if targetIdx <= 0 {
+		targetIdx = 1
 	}
-	x, ok := s.cfg.TaskbarPeerX[targetIdx]
+	r := s.widgetLayoutLocked(k)
+	a, ok := (*r.anchors)[targetIdx]
+	return a, ok && (a.Side == "left" || a.Side == "right")
+}
+
+func (s *Store) setWidgetAnchorFor(k widgetKind, targetIdx int, a WidgetAnchor) error {
+	if targetIdx <= 0 {
+		targetIdx = 1
+	}
+	s.mu.Lock()
+	r := s.widgetLayoutLocked(k)
+	if *r.anchors == nil {
+		*r.anchors = map[int]WidgetAnchor{}
+	}
+	(*r.anchors)[targetIdx] = a
+	*r.preset = ""
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) setWidgetPosPreset(k widgetKind, preset string) error {
+	preset = normalizePosPreset(preset)
+	s.mu.Lock()
+	r := s.widgetLayoutLocked(k)
+	*r.preset = preset
+	*r.x = -1
+	*r.peerX = map[int]int{}
+	*r.anchors = map[int]WidgetAnchor{}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) widgetXFor(k widgetKind, targetIdx int, isPrimary bool) (int, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r := s.widgetLayoutLocked(k)
+	if isPrimary || targetIdx <= 1 {
+		return *r.x, *r.x >= 0
+	}
+	x, ok := (*r.peerX)[targetIdx]
 	return x, ok
 }
 
-func (s *Store) SetTaskbarWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+func (s *Store) setWidgetXFor(k widgetKind, targetIdx int, isPrimary bool, x int) error {
 	s.mu.Lock()
+	r := s.widgetLayoutLocked(k)
 	if isPrimary || targetIdx <= 1 {
-		s.cfg.TaskbarWidgetX = x
+		*r.x = x
 	} else {
-		if s.cfg.TaskbarPeerX == nil {
-			s.cfg.TaskbarPeerX = map[int]int{}
+		if *r.peerX == nil {
+			*r.peerX = map[int]int{}
 		}
-		s.cfg.TaskbarPeerX[targetIdx] = x
+		(*r.peerX)[targetIdx] = x
 	}
 	s.mu.Unlock()
 	return s.Save()
 }
 
-func (s *Store) HasCustomTaskbarPos() bool {
+func (s *Store) hasCustomWidgetPos(k widgetKind) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg.TaskbarWidgetX >= 0 || len(s.cfg.TaskbarPeerX) > 0
+	r := s.widgetLayoutLocked(k)
+	return *r.x >= 0 || len(*r.peerX) > 0 || len(*r.anchors) > 0 || *r.preset != ""
 }
+
+func normalizePosPreset(p string) string {
+	switch p {
+	case "left", "right":
+		return p
+	default:
+		return ""
+	}
+}
+
+func (s *Store) SetTaskbarWidgetX(x int) error { return s.setWidgetX(widgetBattery, x) }
+func (s *Store) TaskbarAnchorFor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetBattery, targetIdx)
+}
+func (s *Store) SetTaskbarAnchorFor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetBattery, targetIdx, a)
+}
+func (s *Store) SetTaskbarPosPreset(preset string) error {
+	return s.setWidgetPosPreset(widgetBattery, preset)
+}
+func (s *Store) TaskbarWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+	return s.widgetXFor(widgetBattery, targetIdx, isPrimary)
+}
+func (s *Store) SetTaskbarWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	return s.setWidgetXFor(widgetBattery, targetIdx, isPrimary, x)
+}
+func (s *Store) HasCustomTaskbarPos() bool { return s.hasCustomWidgetPos(widgetBattery) }
 
 func (s *Store) SetTaskbarLocked(locked bool) error {
 	s.mu.Lock()
@@ -331,45 +567,191 @@ func (s *Store) SetMediaAutoHide(enabled bool) error {
 	return s.Save()
 }
 
-func (s *Store) SetMediaWidgetX(x int) error {
+func (s *Store) SetMediaVinylMode(enabled bool) error {
 	s.mu.Lock()
-	s.cfg.MediaWidgetX = x
-	if x < 0 {
-		s.cfg.MediaPeerX = map[int]int{}
-	}
+	s.cfg.MediaVinylMode = enabled
 	s.mu.Unlock()
 	return s.Save()
 }
 
+func (s *Store) SetMediaAudioBattery(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.MediaAudioBattery = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetMediaShowMicBadge(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.MediaShowMicBadge = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHotkeyMicMute(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyMicMute = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHotkeyCycleOutput(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyCycleOutput = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHotkeyCycleInput(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyCycleInput = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHotkeyOpenMedia(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyOpenMedia = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) HotkeyFor(slot string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch slot {
+	case "mic_mute":
+		return s.cfg.HotkeyMicMute
+	case "cycle_output":
+		return s.cfg.HotkeyCycleOutput
+	case "cycle_input":
+		return s.cfg.HotkeyCycleInput
+	case "open_media":
+		return s.cfg.HotkeyOpenMedia
+	default:
+		return ""
+	}
+}
+
+func (s *Store) SetHotkeyFor(slot, combo string) error {
+	switch slot {
+	case "mic_mute":
+		return s.SetHotkeyMicMute(combo)
+	case "cycle_output":
+		return s.SetHotkeyCycleOutput(combo)
+	case "cycle_input":
+		return s.SetHotkeyCycleInput(combo)
+	case "open_media":
+		return s.SetHotkeyOpenMedia(combo)
+	default:
+		return nil
+	}
+}
+
+func (s *Store) SetMediaWidgetX(x int) error { return s.setWidgetX(widgetMedia, x) }
+func (s *Store) MediaAnchorFor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetMedia, targetIdx)
+}
+func (s *Store) SetMediaAnchorFor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetMedia, targetIdx, a)
+}
+func (s *Store) SetMediaPosPreset(preset string) error {
+	return s.setWidgetPosPreset(widgetMedia, preset)
+}
 func (s *Store) MediaWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if isPrimary || targetIdx <= 1 {
-		return s.cfg.MediaWidgetX, s.cfg.MediaWidgetX >= 0
-	}
-	x, ok := s.cfg.MediaPeerX[targetIdx]
-	return x, ok
+	return s.widgetXFor(widgetMedia, targetIdx, isPrimary)
 }
-
 func (s *Store) SetMediaWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	return s.setWidgetXFor(widgetMedia, targetIdx, isPrimary, x)
+}
+func (s *Store) HasCustomMediaPos() bool { return s.hasCustomWidgetPos(widgetMedia) }
+
+func (s *Store) SetHardwareWidget(enabled bool) error {
 	s.mu.Lock()
-	if isPrimary || targetIdx <= 1 {
-		s.cfg.MediaWidgetX = x
-	} else {
-		if s.cfg.MediaPeerX == nil {
-			s.cfg.MediaPeerX = map[int]int{}
-		}
-		s.cfg.MediaPeerX[targetIdx] = x
-	}
+	s.cfg.HardwareWidget = enabled
 	s.mu.Unlock()
 	return s.Save()
 }
 
-func (s *Store) HasCustomMediaPos() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.cfg.MediaWidgetX >= 0 || len(s.cfg.MediaPeerX) > 0
+func (s *Store) SetHardwareCompact(compact bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareCompact = compact
+	s.mu.Unlock()
+	return s.Save()
 }
+
+func (s *Store) SetHardwareShowCPU(show bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareShowCPU = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwareShowRAM(show bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareShowRAM = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwareShowGPU(show bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareShowGPU = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwareShowVRAM(show bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareShowVRAM = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwareShowSSD(show bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareShowSSD = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwareShowTemps(show bool) error {
+	s.mu.Lock()
+	s.cfg.HardwareShowTemps = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwarePollSec(sec int) error {
+	if sec < 1 {
+		sec = 1
+	}
+	if sec > 10 {
+		sec = 10
+	}
+	s.mu.Lock()
+	s.cfg.HardwarePollSec = sec
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHardwareWidgetX(x int) error { return s.setWidgetX(widgetHardware, x) }
+func (s *Store) HardwareAnchorFor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetHardware, targetIdx)
+}
+func (s *Store) SetHardwareAnchorFor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetHardware, targetIdx, a)
+}
+func (s *Store) SetHardwarePosPreset(preset string) error {
+	return s.setWidgetPosPreset(widgetHardware, preset)
+}
+func (s *Store) HardwareWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+	return s.widgetXFor(widgetHardware, targetIdx, isPrimary)
+}
+func (s *Store) SetHardwareWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	return s.setWidgetXFor(widgetHardware, targetIdx, isPrimary, x)
+}
+func (s *Store) HasCustomHardwarePos() bool { return s.hasCustomWidgetPos(widgetHardware) }
 
 func (s *Store) SetAutoHideOfflineMin(mins int) error {
 	s.mu.Lock()
@@ -632,11 +1014,51 @@ func (s *Store) LinkedAliases(canonicalID string) []string {
 }
 
 func (s *Store) Save() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
 	s.mu.RLock()
 	data, err := json.MarshalIndent(s.cfg, "", "  ")
 	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0o644)
+	return writeFileAtomic(s.path, data, 0o644)
+}
+
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(dst)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

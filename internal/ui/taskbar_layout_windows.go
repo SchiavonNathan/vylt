@@ -3,8 +3,11 @@
 package ui
 
 import (
+	"math"
 	"syscall"
 	"unsafe"
+
+	"vylt/internal/config"
 )
 
 const (
@@ -83,16 +86,32 @@ func (s horizSpan) valid() bool {
 
 // taskbarSafeBounds describes the usable region [MinX, MaxX] along a taskbar's primary axis
 // (horizontal X for top/bottom taskbars, vertical Y for left/right taskbars) for placing
-// a widget of a given primary-axis extent, excluding the Windows System Tray / clock
-// and respecting monitor bounds.
+// a widget of a given primary-axis extent, excluding the Windows System Tray / clock,
+// real Windows taskbar icon groups (Start, Search, Widgets, app buttons), and monitor bounds.
 type taskbarSafeBounds struct {
-	MinX       int32
-	MaxX       int32
-	TrayLeft   int32 // TrayNotifyWnd / ClockButton start along the primary axis (Left for horiz, Top for vert)
-	CenterSpan horizSpan
-	Centered   bool
-	Vertical   bool
-	Edge       taskbarEdge
+	MinX          int32
+	MaxX          int32
+	TrayLeft      int32 // TrayNotifyWnd / ClockButton start along the primary axis (Left for horiz, Top for vert)
+	CenterSpan    horizSpan
+	OccupiedSpans []horizSpan // Hard exclusion spans (Windows taskbar icons, Start, Search, Widgets)
+	LiveUIA       bool        // True when OccupiedSpans came from live UI Automation probing
+	Centered      bool
+	Vertical      bool
+	Edge          taskbarEdge
+}
+
+// allObstacles combines Windows taskbar occupied spans (higher priority) with sibling Vylt widget spans.
+func (b taskbarSafeBounds) allObstacles(siblings []horizSpan) []horizSpan {
+	if len(b.OccupiedSpans) == 0 {
+		return siblings
+	}
+	if len(siblings) == 0 {
+		return b.OccupiedSpans
+	}
+	out := make([]horizSpan, 0, len(b.OccupiedSpans)+len(siblings))
+	out = append(out, b.OccupiedSpans...)
+	out = append(out, siblings...)
+	return out
 }
 
 // isTaskbarCentered reads HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl.
@@ -102,9 +121,13 @@ func isTaskbarCentered() bool {
 }
 
 // probeTaskbarSafeBounds queries the Windows taskbar child windows (TrayNotifyWnd, ClockButton)
-// to compute safe placement bounds along the taskbar's primary axis (X for horizontal, Y for vertical)
+// and live UI Automation icon bounds to compute safe placement bounds along the taskbar's primary axis
 // for a widget of primary-axis extent `extent` (width when horizontal, height when vertical) at DPI `scale`.
 func probeTaskbarSafeBounds(target taskbarTarget, extent int32, scale float32) taskbarSafeBounds {
+	return probeTaskbarSafeBoundsEx(target, extent, scale, false)
+}
+
+func probeTaskbarSafeBoundsEx(target taskbarTarget, extent int32, scale float32, fastTTL bool) taskbarSafeBounds {
 	if scale <= 0 {
 		scale = 1.0
 	}
@@ -157,12 +180,16 @@ func probeTaskbarSafeBounds(target taskbarTarget, extent int32, scale float32) t
 			maxY = minY
 		}
 
+		occ, live := probeTaskbarOccupiedSpans(target, trayTop, scale, fastTTL)
+
 		return taskbarSafeBounds{
-			MinX:     minY,
-			MaxX:     maxY,
-			TrayLeft: trayTop,
-			Vertical: true,
-			Edge:     edge,
+			MinX:          minY,
+			MaxX:          maxY,
+			TrayLeft:      trayTop,
+			OccupiedSpans: occ,
+			LiveUIA:       live,
+			Vertical:      true,
+			Edge:          edge,
 		}
 	}
 
@@ -215,8 +242,6 @@ func probeTaskbarSafeBounds(target taskbarTarget, extent int32, scale float32) t
 	centered := isTaskbarCentered()
 	var centerSpan horizSpan
 	if centered {
-		// Probe classic MSTaskSwWClass if it has a narrower bounds rect, otherwise use a
-		// conservative center-icon safe zone (~22% of wide taskbars, capped cleanly).
 		barW := target.TrayRc.Right - target.TrayRc.Left
 		if barW > int32(900*scale) {
 			halfCenter := int32(180 * scale)
@@ -228,14 +253,24 @@ func probeTaskbarSafeBounds(target taskbarTarget, extent int32, scale float32) t
 		}
 	}
 
+	occ, live := probeTaskbarOccupiedSpans(target, trayLeft, scale, fastTTL)
+	if !live || len(occ) == 0 {
+		// Fallback when UIA is unavailable or hasn't populated yet: still protect the centered icon zone
+		if centered && centerSpan.valid() {
+			occ = []horizSpan{centerSpan}
+		}
+	}
+
 	return taskbarSafeBounds{
-		MinX:       minX,
-		MaxX:       maxX,
-		TrayLeft:   trayLeft,
-		CenterSpan: centerSpan,
-		Centered:   centered,
-		Vertical:   false,
-		Edge:       edge,
+		MinX:          minX,
+		MaxX:          maxX,
+		TrayLeft:      trayLeft,
+		CenterSpan:    centerSpan,
+		OccupiedSpans: occ,
+		LiveUIA:       live,
+		Centered:      centered,
+		Vertical:      false,
+		Edge:          edge,
 	}
 }
 
@@ -349,6 +384,364 @@ func snapTaskbarDragX(rawX, width int32, bounds taskbarSafeBounds, sibling horiz
 
 	// Hard anti-collision against sibling widget so the two Vylt bars never overlap
 	return resolveNonOverlappingX(snapped, width, bounds.MinX, bounds.MaxX, sibling, gap)
+}
+
+// resolveNonOverlappingMulti adjusts candidate x so it stays in [minX, maxX]
+// without overlapping any obstacle span in `obstacles` (maintaining `gap` pixels).
+// When the taskbar is too crowded for a zero-overlap slot, it evaluates all candidates
+// and picks the placement with the smallest total overlap across all obstacles.
+func resolveNonOverlappingMulti(x, width, minX, maxX int32, obstacles []horizSpan, gap int32) int32 {
+	if maxX < minX {
+		maxX = minX
+	}
+	if x < minX {
+		x = minX
+	}
+	if x > maxX {
+		x = maxX
+	}
+	if len(obstacles) == 0 || width <= 0 {
+		return x
+	}
+	overlapWith := func(pos int32, s horizSpan) int32 {
+		if !s.valid() {
+			return 0
+		}
+		a := pos
+		b := pos + width
+		sL := s.Left - gap
+		sR := s.Right + gap
+		lo := a
+		if sL > lo {
+			lo = sL
+		}
+		hi := b
+		if sR < hi {
+			hi = sR
+		}
+		if hi > lo {
+			return hi - lo
+		}
+		return 0
+	}
+	overlapsAny := func(pos int32) bool {
+		for _, s := range obstacles {
+			if overlapWith(pos, s) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	if !overlapsAny(x) {
+		return x
+	}
+
+	// Generate candidate positions immediately left/right of every obstacle plus bounds
+	cands := make([]int32, 0, len(obstacles)*2+2)
+	for _, s := range obstacles {
+		if !s.valid() {
+			continue
+		}
+		cands = append(cands, s.Left-gap-width, s.Right+gap)
+	}
+	cands = append(cands, minX, maxX)
+
+	bestPos := x
+	bestDist := int32(1 << 30)
+	found := false
+	for _, c := range cands {
+		if c < minX || c > maxX {
+			continue
+		}
+		if overlapsAny(c) {
+			continue
+		}
+		d := c - x
+		if d < 0 {
+			d = -d
+		}
+		if d < bestDist {
+			bestDist = d
+			bestPos = c
+			found = true
+		}
+	}
+	if found {
+		return bestPos
+	}
+
+	// Crowded taskbar fallback: evaluate all clamped candidates and minimize total overlap
+	// (weighting earlier spans—Windows icons—more heavily so Vylt prefers staying off OS icons).
+	bestPenalty := int64(1 << 60)
+	bestFallbackDist := int32(1 << 30)
+	bestFallback := x
+	evalCand := func(c int32) {
+		if c < minX {
+			c = minX
+		}
+		if c > maxX {
+			c = maxX
+		}
+		var pen int64
+		for i, s := range obstacles {
+			ov := int64(overlapWith(c, s))
+			if ov > 0 {
+				weight := int64(1)
+				if i == 0 {
+					weight = 3
+				}
+				pen += ov * weight
+			}
+		}
+		d := c - x
+		if d < 0 {
+			d = -d
+		}
+		if pen < bestPenalty || (pen == bestPenalty && d < bestFallbackDist) {
+			bestPenalty = pen
+			bestFallbackDist = d
+			bestFallback = c
+		}
+	}
+	evalCand(x)
+	for _, c := range cands {
+		evalCand(c)
+	}
+	return bestFallback
+}
+
+// hasCleanTaskbarSlot reports whether a widget of primary-axis extent `width` has at least one
+// collision-free placement inside [bounds.MinX, bounds.MaxX] avoiding Windows icons and sibling widgets.
+func hasCleanTaskbarSlot(width int32, bounds taskbarSafeBounds, siblings []horizSpan, gap int32) bool {
+	if width <= 0 || bounds.MaxX < bounds.MinX {
+		return false
+	}
+	obstacles := bounds.allObstacles(siblings)
+	if len(obstacles) == 0 {
+		return true
+	}
+	overlapsAny := func(pos int32) bool {
+		if pos < bounds.MinX || pos > bounds.MaxX {
+			return true
+		}
+		for _, s := range obstacles {
+			if !s.valid() {
+				continue
+			}
+			if !(pos+width+gap <= s.Left || pos >= s.Right+gap) {
+				return true
+			}
+		}
+		return false
+	}
+	if !overlapsAny(bounds.MinX) || !overlapsAny(bounds.MaxX) {
+		return true
+	}
+	for _, s := range obstacles {
+		if !s.valid() {
+			continue
+		}
+		if !overlapsAny(s.Left - gap - width) {
+			return true
+		}
+		if !overlapsAny(s.Right + gap) {
+			return true
+		}
+	}
+	return false
+}
+
+// snapTaskbarDragMulti applies smooth magnetic snapping and HARD anti-collision against BOTH
+// Windows taskbar icon groups (bounds.OccupiedSpans) AND all sibling Vylt widgets.
+// Widgets can never be dragged or dropped on top of Windows taskbar icons.
+func snapTaskbarDragMulti(rawX, width int32, bounds taskbarSafeBounds, siblings []horizSpan, scale float32) int32 {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	gap := int32(10 * scale)
+	snapThresh := int32(12 * scale)
+
+	x := rawX
+	if x < bounds.MinX {
+		x = bounds.MinX
+	}
+	if x > bounds.MaxX {
+		x = bounds.MaxX
+	}
+
+	obstacles := bounds.allObstacles(siblings)
+	anchors := make([]int32, 0, 4+len(obstacles)*2)
+	anchors = append(anchors, bounds.MinX, bounds.MaxX)
+	for _, obs := range obstacles {
+		if !obs.valid() {
+			continue
+		}
+		if aL := obs.Left - gap - width; aL >= bounds.MinX && aL <= bounds.MaxX {
+			anchors = append(anchors, aL)
+		}
+		if aR := obs.Right + gap; aR >= bounds.MinX && aR <= bounds.MaxX {
+			anchors = append(anchors, aR)
+		}
+	}
+
+	bestDist := snapThresh + 1
+	snapped := x
+	for _, anchor := range anchors {
+		d := x - anchor
+		if d < 0 {
+			d = -d
+		}
+		if d <= snapThresh && d < bestDist {
+			bestDist = d
+			snapped = anchor
+		}
+	}
+	return resolveNonOverlappingMulti(snapped, width, bounds.MinX, bounds.MaxX, obstacles, gap)
+}
+
+// encodeWidgetAnchor converts a settled pixel coordinate into a DPI/resolution-resilient
+// WidgetAnchor relative to the nearer usable taskbar edge ("left" or "right").
+func encodeWidgetAnchor(pos int32, bounds taskbarSafeBounds, scale float32) config.WidgetAnchor {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	distLeft := pos - bounds.MinX
+	if distLeft < 0 {
+		distLeft = 0
+	}
+	distRight := bounds.MaxX - pos
+	if distRight < 0 {
+		distRight = 0
+	}
+	if distRight <= distLeft {
+		return config.WidgetAnchor{
+			Side:      "right",
+			OffsetLog: int(math.Round(float64(distRight) / float64(scale))),
+		}
+	}
+	return config.WidgetAnchor{
+		Side:      "left",
+		OffsetLog: int(math.Round(float64(distLeft) / float64(scale))),
+	}
+}
+
+// resolveAnchoredPos computes the desired widget primary-axis position from preset, relative anchor,
+// legacy saved pixel position, or default auto position, clamped cleanly inside [bounds.MinX, bounds.MaxX].
+func resolveAnchoredPos(preset string, anchor config.WidgetAnchor, hasAnchor bool, savedPos int, hasSaved bool, defaultPos int32, bounds taskbarSafeBounds, scale float32) int32 {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	var pos int32
+	switch preset {
+	case "left":
+		pos = bounds.MinX
+	case "right":
+		pos = bounds.MaxX
+	default:
+		if hasAnchor {
+			off := int32(math.Round(float64(anchor.OffsetLog) * float64(scale)))
+			if anchor.Side == "right" {
+				pos = bounds.MaxX - off
+			} else {
+				pos = bounds.MinX + off
+			}
+		} else if hasSaved && savedPos >= 0 {
+			pos = int32(savedPos)
+		} else {
+			pos = defaultPos
+		}
+	}
+	if pos < bounds.MinX {
+		pos = bounds.MinX
+	}
+	if pos > bounds.MaxX {
+		pos = bounds.MaxX
+	}
+	return pos
+}
+
+// coordinateTaskbarWidgets runs a deterministic layout pass across all active taskbar widgets
+// (Battery -> Hardware -> Media) whenever a widget moves, resizes, toggles, or changes preset.
+func coordinateTaskbarWidgets(exclude string) {
+	if exclude != "battery" && activeWidget != nil && activeWidget.enabled && !activeWidget.anyDragging() {
+		activeWidget.sync(false)
+	}
+	if exclude != "hardware" && activeHwWidget != nil && activeHwWidget.enabled && !activeHwWidget.anyDragging() {
+		activeHwWidget.sync(false)
+	}
+	if exclude != "media" && activeMediaWidget != nil && activeMediaWidget.enabled && !activeMediaWidget.anyDragging() {
+		activeMediaWidget.sync(false)
+	}
+}
+
+// siblingSpansForTaskbar returns the primary-axis spans of all OTHER active Vylt taskbar widgets
+// on the given taskbar HWND. exclude must be "battery", "media", or "hardware".
+func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) []horizSpan {
+	if taskbarHwnd == 0 {
+		return nil
+	}
+	spanOf := func(x, y, w, h int32) horizSpan {
+		if vertical {
+			if h <= 0 {
+				return horizSpan{}
+			}
+			return horizSpan{Left: y, Right: y + h}
+		}
+		if w <= 0 {
+			return horizSpan{}
+		}
+		return horizSpan{Left: x, Right: x + w}
+	}
+	var out []horizSpan
+	if exclude != "battery" {
+		if w := activeWidget; w != nil && w.enabled && !w.hiddenFS {
+			if w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
+				if sp := spanOf(w.curX, w.curY, w.curW, w.curH); sp.valid() {
+					out = append(out, sp)
+				}
+			}
+			for _, p := range w.peers {
+				if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
+						out = append(out, sp)
+					}
+				}
+			}
+		}
+	}
+	if exclude != "media" {
+		if mw := activeMediaWidget; mw != nil && mw.enabled && !mw.hiddenFS {
+			if mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
+				if sp := spanOf(mw.curX, mw.curY, mw.curW, mw.curH); sp.valid() {
+					out = append(out, sp)
+				}
+			}
+			for _, p := range mw.peers {
+				if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
+						out = append(out, sp)
+					}
+				}
+			}
+		}
+	}
+	if exclude != "hardware" {
+		if hw := activeHwWidget; hw != nil && hw.enabled && !hw.hiddenFS {
+			if hw.taskbarHwnd == taskbarHwnd && isWinVisible(hw.hwnd) {
+				if sp := spanOf(hw.curX, hw.curY, hw.curW, hw.curH); sp.valid() {
+					out = append(out, sp)
+				}
+			}
+			for _, p := range hw.peers {
+				if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
+						out = append(out, sp)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // siblingSpanForTaskbar returns the primary-axis span currently occupied by the other Vylt

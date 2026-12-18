@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"sync"
+	"time"
 )
 
 type cachedAlbumAccent struct {
@@ -653,5 +654,420 @@ func (c *canvas) DrawMediaSlidersIcon(x, y, sz float32, col rgba) {
 		ly := y + ys[i]*u
 		c.DrawLine(x+2.2*u, ly, x+13.8*u, ly, sw, col)
 		c.FillCircle(x+ks[i]*u, ly, 1.85*u, col)
+	}
+}
+
+// vinylState tracks smooth turntable angular physics (spin-up & coast-down) and tonearm travel.
+type vinylState struct {
+	angleRad float64
+	velocity float64 // rad/s
+	armPos   float32 // 0.0 = parked, 1.0 = engaged on groove
+	lastTick time.Time
+}
+
+const vinylTargetRadPerSec = 1.15 // ~11 RPM — smooth, hypnotic spin
+
+func (v *vinylState) step(playing bool, now time.Time) bool {
+	if v.lastTick.IsZero() {
+		v.lastTick = now
+		if playing {
+			v.velocity = vinylTargetRadPerSec
+			v.armPos = 1.0
+		}
+		return playing
+	}
+	dt := now.Sub(v.lastTick).Seconds()
+	v.lastTick = now
+	if dt < 0 {
+		dt = 0
+	}
+	if dt > 0.25 {
+		dt = 0.25
+	}
+
+	if playing {
+		alpha := math.Min(1.0, dt*6.5)
+		v.velocity += (vinylTargetRadPerSec - v.velocity) * alpha
+		armAlpha := float32(math.Min(1.0, dt*9.0))
+		v.armPos += (1.0 - v.armPos) * armAlpha
+		if v.armPos > 0.995 {
+			v.armPos = 1.0
+		}
+	} else {
+		v.velocity *= math.Exp(-dt * 4.8)
+		if v.velocity < 0.015 {
+			v.velocity = 0
+		}
+		armAlpha := float32(math.Min(1.0, dt*8.5))
+		v.armPos += (0.0 - v.armPos) * armAlpha
+		if v.armPos < 0.005 {
+			v.armPos = 0
+		}
+	}
+
+	if v.velocity > 0 {
+		v.angleRad = math.Mod(v.angleRad+v.velocity*dt, 2*math.Pi)
+	}
+	return v.needsAnim(playing)
+}
+
+func (v *vinylState) needsAnim(playing bool) bool {
+	if playing {
+		return true
+	}
+	return v.velocity > 0.015 || v.armPos > 0.005
+}
+
+func (v *vinylState) resetClock() {
+	v.lastTick = time.Time{}
+}
+
+// DrawVinylAlbumArt renders a spinning circular vinyl record with subtle concentric micro-grooves,
+// anisotropic specular sheen, rotated album art center label, and crisp center spindle hole.
+func (c *canvas) DrawVinylAlbumArt(thumb *image.NRGBA, cx, cy, outerR float32, angleRad float64, accent rgba, lightSurface bool) {
+	if outerR <= 2 {
+		return
+	}
+	minX := int(math.Floor(float64(cx - outerR - 1.5)))
+	maxX := int(math.Ceil(float64(cx + outerR + 1.5)))
+	minY := int(math.Floor(float64(cy - outerR - 1.5)))
+	maxY := int(math.Ceil(float64(cy + outerR + 1.5)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+
+	// Larger relative label radius for small taskbar icons so album art stays recognizable
+	labelRatio := float32(0.68)
+	if outerR < 16 {
+		labelRatio = 0.74
+	}
+	labelR := outerR * labelRatio
+	holeR := outerR * 0.145
+	if holeR < 1.8 {
+		holeR = 1.8
+	}
+	rimR := holeR + max32(1.0, outerR*0.045)
+
+	cosA := float32(math.Cos(-angleRad))
+	sinA := float32(math.Sin(-angleRad))
+
+	var b image.Rectangle
+	var sw, sh int
+	hasThumb := thumb != nil && thumb.Bounds().Dx() > 0 && thumb.Bounds().Dy() > 0
+	if hasThumb {
+		b = thumb.Bounds()
+		sw, sh = b.Dx(), b.Dy()
+	}
+
+	vinylBase := rgb(18, 20, 25)
+	if lightSurface {
+		vinylBase = rgb(24, 27, 34)
+	}
+	holeCol := rgb(10, 12, 16)
+	if lightSurface {
+		holeCol = rgb(228, 232, 238)
+	}
+	spindleRing := rgbaCol(255, 255, 255, 95)
+
+	for py := minY; py < maxY; py++ {
+		dy := float32(py) + 0.5 - cy
+		dy2 := dy * dy
+		for px := minX; px < maxX; px++ {
+			dx := float32(px) + 0.5 - cx
+			dist := float32(math.Sqrt(float64(dx*dx + dy2)))
+			outerCov := clamp01(outerR - dist + 0.5)
+			if outerCov <= 0.004 {
+				continue
+			}
+
+			var col rgba
+			if dist <= holeR {
+				col = holeCol
+			} else if dist <= rimR {
+				// Crisp inner spindle collar
+				col = blendRGB(vinylBase, rgb(220, 226, 236), 0.35)
+				col.A = 255
+			} else if dist <= labelR {
+				// Center label (rotated album art or stylized accent gradient)
+				if hasThumb {
+					// Rotate (dx, dy) by -angleRad and map [-labelR, +labelR] to [0, sw/sh]
+					rx := dx*cosA - dy*sinA
+					ry := dx*sinA + dy*cosA
+					u := (rx/(labelR*2) + 0.5) * float32(sw-1)
+					v := (ry/(labelR*2) + 0.5) * float32(sh-1)
+					ix := int(math.Floor(float64(u)))
+					iy := int(math.Floor(float64(v)))
+					tx := u - float32(ix)
+					ty := v - float32(iy)
+					if ix < 0 {
+						ix = 0
+						tx = 0
+					} else if ix >= sw-1 {
+						ix = sw - 2
+						if ix < 0 {
+							ix = 0
+						}
+						tx = 1
+					}
+					if iy < 0 {
+						iy = 0
+						ty = 0
+					} else if iy >= sh-1 {
+						iy = sh - 2
+						if iy < 0 {
+							iy = 0
+						}
+						ty = 1
+					}
+					ix2 := ix + 1
+					if ix2 >= sw {
+						ix2 = sw - 1
+					}
+					iy2 := iy + 1
+					if iy2 >= sh {
+						iy2 = sh - 1
+					}
+					p00 := thumb.NRGBAAt(b.Min.X+ix, b.Min.Y+iy)
+					p10 := thumb.NRGBAAt(b.Min.X+ix2, b.Min.Y+iy)
+					p01 := thumb.NRGBAAt(b.Min.X+ix, b.Min.Y+iy2)
+					p11 := thumb.NRGBAAt(b.Min.X+ix2, b.Min.Y+iy2)
+					lerp := func(a0, b0, c0, d0 uint8) uint8 {
+						top := float32(a0)*(1-tx) + float32(b0)*tx
+						bot := float32(c0)*(1-tx) + float32(d0)*tx
+						return uint8(top*(1-ty) + bot*ty + 0.5)
+					}
+					col = rgba{
+						R: lerp(p00.R, p10.R, p01.R, p11.R),
+						G: lerp(p00.G, p10.G, p01.G, p11.G),
+						B: lerp(p00.B, p10.B, p01.B, p11.B),
+						A: 255,
+					}
+				} else {
+					// Stylized rotating vinyl label when no thumbnail is present
+					ang := math.Atan2(float64(dy), float64(dx)) - angleRad
+					t := 0.35 + 0.35*math.Cos(ang)
+					col = blendRGB(rgb(28, 33, 46), accent, t)
+					col.A = 255
+				}
+				// Soft seam blend at the edge of the center label
+				if labelR-dist < 1.0 {
+					t := clamp01(labelR - dist)
+					col = blendRGB(vinylBase, col, float64(t))
+					col.A = 255
+				}
+			} else {
+				// Dark vinyl groove zone with subtle concentric ripples + diagonal sheen
+				grooveFreq := float64(outerR) * 0.42
+				if grooveFreq < 6 {
+					grooveFreq = 6
+				}
+				groove := 0.5 + 0.5*math.Sin(float64(dist-labelR)*1.75)
+				// Anisotropic vinyl sheen along two opposing diagonal bands
+				ang := math.Atan2(float64(dy), float64(dx))
+				sheen := math.Pow(math.Max(0, math.Cos(2.0*(ang+0.68))), 4.0)
+				lift := 0.05*groove + 0.22*sheen
+				if outerR-dist < 1.3 {
+					lift += 0.14 // subtle outer bevel highlight
+				}
+				col = blendRGB(vinylBase, rgb(240, 245, 255), lift)
+				col.A = 255
+			}
+
+			c.blendPixel(px, py, col, outerCov)
+		}
+	}
+
+	// Crisp spindle highlight & outer micro-stroke
+	c.StrokeCircle(cx, cy, holeR+0.3, max32(0.8, outerR*0.03), spindleRing)
+}
+
+// DrawCircularProgressRing renders a clean clockwise circular progress ring starting at 12 o'clock.
+func (c *canvas) DrawCircularProgressRing(cx, cy, r, strokeW, progress float32, trackCol, fillCol rgba) {
+	if r <= 1 || strokeW <= 0.3 {
+		return
+	}
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 1 {
+		progress = 1
+	}
+
+	halfSW := strokeW * 0.5
+	pad := r + halfSW + 1.5
+	minX := int(math.Floor(float64(cx - pad)))
+	maxX := int(math.Ceil(float64(cx + pad)))
+	minY := int(math.Floor(float64(cy - pad)))
+	maxY := int(math.Ceil(float64(cy + pad)))
+	if minX < 0 {
+		minX = 0
+	}
+	if minY < 0 {
+		minY = 0
+	}
+	if maxX > c.w {
+		maxX = c.w
+	}
+	if maxY > c.h {
+		maxY = c.h
+	}
+
+	sweep := float64(progress) * 2.0 * math.Pi
+
+	for py := minY; py < maxY; py++ {
+		dy := float32(py) + 0.5 - cy
+		dy2 := dy * dy
+		for px := minX; px < maxX; px++ {
+			dx := float32(px) + 0.5 - cx
+			dist := float32(math.Sqrt(float64(dx*dx + dy2)))
+			ringCov := clamp01(halfSW - float32(math.Abs(float64(dist-r))) + 0.5)
+			if ringCov <= 0.004 {
+				continue
+			}
+
+			// Base track ring
+			if trackCol.A > 0 {
+				c.blendPixel(px, py, trackCol, ringCov)
+			}
+
+			// Active clockwise progress arc from 12 o'clock (-pi/2)
+			if progress > 0.004 && fillCol.A > 0 {
+				ang := math.Atan2(float64(dy), float64(dx)) + math.Pi/2.0
+				if ang < 0 {
+					ang += 2.0 * math.Pi
+				}
+				if progress >= 0.996 {
+					c.blendPixel(px, py, fillCol, ringCov)
+				} else if ang <= sweep {
+					c.blendPixel(px, py, fillCol, ringCov)
+				}
+			}
+		}
+	}
+
+	// Rounded caps for the progress arc
+	if progress > 0.004 && progress < 0.996 && fillCol.A > 0 {
+		startX := cx
+		startY := cy - r
+		endAng := sweep - math.Pi/2.0
+		endX := cx + r*float32(math.Cos(endAng))
+		endY := cy + r*float32(math.Sin(endAng))
+		c.FillCircle(startX, startY, halfSW, fillCol)
+		c.FillCircle(endX, endY, halfSW, fillCol)
+	}
+}
+
+// DrawVinylTonearm renders a minimalist metallic turntable tonearm that smoothly swings onto
+// the vinyl record (engage=1.0) when playing and parks neatly off the disc (engage=0.0) when paused.
+func (c *canvas) DrawVinylTonearm(cx, cy, discR, engage, s float32, accent rgba, lightSurface bool) {
+	if discR < 16 {
+		return
+	}
+	if engage < 0 {
+		engage = 0
+	}
+	if engage > 1 {
+		engage = 1
+	}
+
+	// Pivot tucked neatly in the top-right corner outside the disc
+	pivotX := cx + discR*0.98
+	pivotY := cy - discR*0.86
+
+	// Swing angle: parked (~14 deg off vertical right) -> engaged (~34 deg inward onto record groove)
+	parkedAng := 1.44  // radians (~82 deg from +X, pointing almost straight down beside disc)
+	engagedAng := 1.88 // radians (~108 deg from +X, angled onto outer vinyl groove)
+	ang := parkedAng + (engagedAng-parkedAng)*float64(engage)
+
+	armLen := discR * 1.18
+	elbowLen := armLen * 0.78
+	elbowX := pivotX + elbowLen*float32(math.Cos(ang))
+	elbowY := pivotY + elbowLen*float32(math.Sin(ang))
+
+	// Slight inward bend for the headshell
+	headAng := ang + 0.34
+	headLen := armLen * 0.28
+	tipX := elbowX + headLen*float32(math.Cos(headAng))
+	tipY := elbowY + headLen*float32(math.Sin(headAng))
+
+	// Soft drop shadow under tonearm
+	shCol := rgbaCol(0, 0, 0, 75)
+	c.DrawLine(pivotX, pivotY+1.2*s, elbowX, elbowY+1.2*s, 2.0*s, shCol)
+	c.DrawLine(elbowX, elbowY+1.2*s, tipX, tipY+1.2*s, 2.2*s, shCol)
+
+	armCol := rgb(208, 214, 224)
+	pivotBg := rgb(34, 38, 46)
+	pivotRing := rgb(148, 158, 174)
+	if lightSurface {
+		armCol = rgb(72, 80, 94)
+		pivotBg = rgb(226, 232, 240)
+		pivotRing = rgb(100, 110, 126)
+	}
+
+	// Arm tube + angled headshell
+	c.DrawLine(pivotX, pivotY, elbowX, elbowY, 1.75*s, armCol)
+	c.DrawLine(elbowX, elbowY, tipX, tipY, 2.6*s, armCol)
+
+	// Tiny accent stylus indicator dot on headshell when engaged
+	if engage > 0.55 {
+		dotAlpha := uint8(clamp01((engage-0.55)/0.45) * 235)
+		c.FillCircle(tipX, tipY, 1.45*s, rgbaCol(accent.R, accent.G, accent.B, dotAlpha))
+	}
+
+	// Pivot gimbal base
+	pR := 4.4 * s
+	c.FillCircle(pivotX, pivotY, pR, pivotBg)
+	c.StrokeCircle(pivotX, pivotY, pR, 1.1*s, pivotRing)
+	c.FillCircle(pivotX, pivotY, 1.6*s, armCol)
+}
+
+// DrawMediaMicIcon renders a crisp vector microphone glyph with an optional diagonal mute slash.
+func (c *canvas) DrawMediaMicIcon(x, y, sz float32, muted bool, col rgba) {
+	if sz <= 2 {
+		return
+	}
+	u := sz / 16.0
+	sw := max32(1.35*u, 1.15)
+	cx := x + sz*0.5
+
+	// Capsule (pill shape)
+	capW := 5.2 * u
+	capH := 8.2 * u
+	capX := cx - capW*0.5
+	capY := y + 1.4*u
+	c.FillRoundedRect(capX, capY, capW, capH, capW*0.5, col)
+
+	// U-shaped cradle around bottom half of capsule
+	cradleR := 4.4 * u
+	cradleCY := y + 6.8*u
+	const segs = 10
+	prevX := cx - cradleR
+	prevY := cradleCY
+	for i := 1; i <= segs; i++ {
+		ang := math.Pi * float64(i) / float64(segs) // 0..pi across bottom semicircle
+		nx := cx - cradleR*float32(math.Cos(ang))
+		ny := cradleCY + cradleR*float32(math.Sin(ang))
+		c.DrawLine(prevX, prevY, nx, ny, sw, col)
+		prevX, prevY = nx, ny
+	}
+
+	// Stem & base
+	stemTop := cradleCY + cradleR
+	stemBot := y + 14.2*u
+	c.DrawLine(cx, stemTop, cx, stemBot, sw, col)
+	c.DrawLine(cx-3.1*u, stemBot, cx+3.1*u, stemBot, sw, col)
+
+	// Diagonal mute slash when muted
+	if muted {
+		c.DrawLine(x+2.0*u, y+2.0*u, x+14.0*u, y+14.0*u, max32(1.85*u, 1.5), col)
 	}
 }

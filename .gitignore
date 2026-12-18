@@ -24,6 +24,11 @@ coverage.html
 preview/
 *.log
 
+# Website dependencies & build
+node_modules/
+site/dist/
+*.tsbuildinfo
+
 # OS & editor files
 .DS_Store
 Thumbs.db

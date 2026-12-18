@@ -8,11 +8,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"vylt/internal/battery"
+	"vylt/internal/brand"
 )
 
 var (
@@ -27,7 +30,8 @@ var (
 )
 
 const (
-	biRGB             = 0
+	biRGB                     = 0
+	spiGetClientAreaAnimation = 0x1042
 	dibRGBColors      = 0
 	transparentBkMode   = 1
 	antialiasedQuality  = 4
@@ -895,6 +899,44 @@ func (c *canvas) DrawUITextWrap(text string, x, y, w, h float32, sizePx float32,
 	)
 }
 
+// DrawUIText2Lines renders up to 2 tightly spaced ClearType lines with clean word-wrapping
+// and end-ellipsis on line 2, preventing GDI DT_WORDBREAK from vertically slicing descenders/lines.
+func (c *canvas) DrawUIText2Lines(text string, x, y, w, lineStep, sizePx float32, weight int32, col rgba) int {
+	text = strings.TrimSpace(text)
+	if text == "" || w <= 0 {
+		return 0
+	}
+	lineH := sizePx*1.38 + 2
+	if c.MeasureUIText(text, sizePx, weight) <= w {
+		c.DrawUIText(text, x, y, w, lineH, sizePx, weight, col, dtLeft)
+		return 1
+	}
+
+	words := strings.Fields(text)
+	if len(words) <= 1 {
+		c.DrawUIText(text, x, y, w, lineH, sizePx, weight, col, dtLeft)
+		return 1
+	}
+
+	line1 := words[0]
+	splitIdx := 1
+	for splitIdx < len(words) {
+		cand := line1 + " " + words[splitIdx]
+		if c.MeasureUIText(cand, sizePx, weight) > w {
+			break
+		}
+		line1 = cand
+		splitIdx++
+	}
+	line2 := strings.Join(words[splitIdx:], " ")
+	c.DrawUIText(line1, x, y, w, lineH, sizePx, weight, col, dtLeft)
+	if line2 != "" {
+		c.DrawUIText(line2, x, y+lineStep, w, lineH, sizePx, weight, col, dtLeft)
+		return 2
+	}
+	return 1
+}
+
 // DrawFluentGlyph renders a native Windows 11 Segoe Fluent Icons glyph (with Segoe MDL2 fallback)
 // using alpha-accurate antialiasing so it composites cleanly over live Windows 11 Acrylic.
 var (
@@ -947,12 +989,132 @@ const (
 	glyphHide     = "\uED1A"
 )
 
+// DrawFluentGlyph renders a native Windows 11 Segoe Fluent Icons glyph (with Segoe MDL2 fallback)
+// optically centered inside (x, y, w, h) by its actual rendered ink bounding box, eliminating
+// Segoe Fluent Icons font-cell vertical drift across device icons and DPI scales.
 func (c *canvas) DrawFluentGlyph(glyph string, x, y, w, h, sizePx float32, col rgba) bool {
 	fontName := detectFluentIconFont()
-	if fontName == "" || glyph == "" {
+	if fontName == "" || glyph == "" || w <= 0 || h <= 0 || sizePx <= 0 {
 		return false
 	}
-	c.drawTextAlphaInternal(fontName, glyph, x, y, w, h, sizePx, fwRegular, col, dtCenter, false)
+	pad := int(math.Ceil(float64(sizePx*0.5))) + 4
+	sw := int(math.Ceil(float64(max32(w, sizePx)))) + pad*2
+	sh := int(math.Ceil(float64(max32(h, sizePx)))) + pad*2
+	if sw <= 0 || sh <= 0 {
+		return false
+	}
+	scratch := newCanvas(c.hdc, sw, sh)
+	if scratch == nil {
+		return false
+	}
+	defer scratch.Close()
+	scratch.Clear(rgb(0, 0, 0))
+
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	height := -int32(math.Round(float64(sizePx)))
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(fwRegular),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return false
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(scratch.hdc, hFont)
+	defer procSelectObject.Call(scratch.hdc, oldFont)
+
+	procSetBkMode.Call(scratch.hdc, transparentBkMode)
+	procSetTextColor.Call(scratch.hdc, 0x00FFFFFF)
+
+	rc := rect{Left: 0, Top: 0, Right: int32(sw), Bottom: int32(sh)}
+	u16, _ := syscall.UTF16FromString(glyph)
+	flags := uint32(dtCenter | dtVCenter | dtSingleLine | dtNoPrefix)
+	procDrawTextW.Call(
+		scratch.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+
+	minX, maxX := sw, -1
+	minY, maxY := sh, -1
+	fMinX, fMaxX := sw, -1
+	fMinY, fMaxY := sh, -1
+	for sy := 0; sy < sh; sy++ {
+		rowOff := sy * sw
+		for sx := 0; sx < sw; sx++ {
+			off := (rowOff + sx) * 4
+			sum := uint32(scratch.pixels[off]) + uint32(scratch.pixels[off+1]) + uint32(scratch.pixels[off+2])
+			if sum > 0 {
+				if sx < fMinX {
+					fMinX = sx
+				}
+				if sx > fMaxX {
+					fMaxX = sx
+				}
+				if sy < fMinY {
+					fMinY = sy
+				}
+				if sy > fMaxY {
+					fMaxY = sy
+				}
+				if sum >= 48 {
+					if sx < minX {
+						minX = sx
+					}
+					if sx > maxX {
+						maxX = sx
+					}
+					if sy < minY {
+						minY = sy
+					}
+					if sy > maxY {
+						maxY = sy
+					}
+				}
+			}
+		}
+	}
+	if maxX < minX || maxY < minY {
+		if fMaxX < fMinX || fMaxY < fMinY {
+			return true
+		}
+		minX, maxX, minY, maxY = fMinX, fMaxX, fMinY, fMaxY
+	}
+
+	inkCX := float64(minX+maxX) / 2.0
+	inkCY := float64(minY+maxY) / 2.0
+	dstCX := float64(x) + float64(w)/2.0 - 0.5
+	dstCY := float64(y) + float64(h)/2.0 - 0.5
+	shiftX := int(math.Round(dstCX - inkCX))
+	shiftY := int(math.Round(dstCY - inkCY))
+
+	for sy := fMinY; sy <= fMaxY; sy++ {
+		dy := sy + shiftY
+		if dy < 0 || dy >= c.h {
+			continue
+		}
+		rowOff := sy * sw
+		for sx := fMinX; sx <= fMaxX; sx++ {
+			dx := sx + shiftX
+			if dx < 0 || dx >= c.w {
+				continue
+			}
+			off := (rowOff + sx) * 4
+			sum := uint32(scratch.pixels[off]) + uint32(scratch.pixels[off+1]) + uint32(scratch.pixels[off+2])
+			if sum > 0 {
+				cov := float32(sum) / float32(3*255)
+				c.blendPixel(dx, dy, col, cov)
+			}
+		}
+	}
 	return true
 }
 
@@ -994,6 +1156,208 @@ func (c *canvas) DrawTextAlpha(fontName, text string, x, y, w, h float32, sizePx
 		fontName, weight = resolveUIFont(weight)
 	}
 	c.drawTextAlphaInternal(fontName, text, x, y, w, h, sizePx, weight, col, align, true)
+}
+
+type opticalCapKey struct {
+	fontName string
+	heightPx int32
+	weight   int32
+}
+
+var (
+	opticalCapMu    sync.Mutex
+	opticalCapCache = map[opticalCapKey]float64{}
+)
+
+// measureFontCapMidY returns the vertical midpoint (in pixels from top=0) of uppercase/digit
+// cap-height ink ("80") for the given GDI font, cached across draws so numeric taskbar readouts
+// share an identical, DPI-exact optical vertical center across all widgets.
+func measureFontCapMidY(refDC uintptr, fontName string, heightPx, weight int32) (float64, bool) {
+	key := opticalCapKey{fontName: fontName, heightPx: heightPx, weight: weight}
+	opticalCapMu.Lock()
+	if v, ok := opticalCapCache[key]; ok {
+		opticalCapMu.Unlock()
+		return v, true
+	}
+	opticalCapMu.Unlock()
+
+	absH := heightPx
+	if absH < 0 {
+		absH = -absH
+	}
+	if absH < 4 {
+		absH = 4
+	}
+	sw := int(absH)*3 + 8
+	sh := int(absH)*3 + 8
+	scratch := newCanvas(refDC, sw, sh)
+	if scratch == nil {
+		return 0, false
+	}
+	defer scratch.Close()
+	scratch.Clear(rgb(0, 0, 0))
+
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(heightPx), 0, 0, 0,
+		uintptr(weight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return 0, false
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(scratch.hdc, hFont)
+	defer procSelectObject.Call(scratch.hdc, oldFont)
+
+	procSetBkMode.Call(scratch.hdc, transparentBkMode)
+	procSetTextColor.Call(scratch.hdc, 0x00FFFFFF)
+
+	rc := rect{Left: 0, Top: 0, Right: int32(sw), Bottom: int32(sh)}
+	u16, _ := syscall.UTF16FromString("80")
+	flags := uint32(dtLeft | dtSingleLine | dtNoPrefix)
+	procDrawTextW.Call(
+		scratch.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+
+	minY, maxY := sh, -1
+	fMinY, fMaxY := sh, -1
+	for sy := 0; sy < sh; sy++ {
+		rowOff := sy * sw
+		for sx := 0; sx < sw; sx++ {
+			off := (rowOff + sx) * 4
+			sum := uint32(scratch.pixels[off]) + uint32(scratch.pixels[off+1]) + uint32(scratch.pixels[off+2])
+			if sum > 0 {
+				if sy < fMinY {
+					fMinY = sy
+				}
+				if sy > fMaxY {
+					fMaxY = sy
+				}
+				if sum >= 48 {
+					if sy < minY {
+						minY = sy
+					}
+					if sy > maxY {
+						maxY = sy
+					}
+				}
+			}
+		}
+	}
+	if maxY < minY {
+		if fMaxY < fMinY {
+			return 0, false
+		}
+		minY, maxY = fMinY, fMaxY
+	}
+	mid := float64(minY+maxY) / 2.0
+
+	opticalCapMu.Lock()
+	opticalCapCache[key] = mid
+	opticalCapMu.Unlock()
+	return mid, true
+}
+
+// DrawTextAlphaOpticalY renders antialiased single-line text onto a transparent layered canvas,
+// aligning the font's cap-height midpoint (digits / uppercase) precisely to the vertical center
+// of (y, y+h). Ideal for inline taskbar telemetry readouts ("60%", "35%", "48°", "VRAM") so
+// Battery and Hardware widgets share a pixel-identical horizontal optical axis at every DPI.
+func (c *canvas) DrawTextAlphaOpticalY(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32) {
+	if text == "" || w <= 0 || h <= 0 || sizePx <= 0 {
+		return
+	}
+	if fontName == "" || fontName == "Segoe UI" || fontName == "Plus Jakarta Sans" {
+		fontName, weight = resolveUIFont(weight)
+	}
+	height := -int32(math.Round(float64(sizePx)))
+	capMid, ok := measureFontCapMidY(c.hdc, fontName, height, weight)
+	if !ok {
+		c.drawTextAlphaInternal(fontName, text, x, y, w, h, sizePx, weight, col, align, true)
+		return
+	}
+
+	iw := int(math.Ceil(float64(w))) + 2
+	ih := int(math.Ceil(float64(max32(h, sizePx*2.4)))) + 4
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	scratch := newCanvas(c.hdc, iw, ih)
+	if scratch == nil {
+		return
+	}
+	defer scratch.Close()
+	scratch.Clear(rgb(0, 0, 0))
+
+	face, _ := syscall.UTF16PtrFromString(fontName)
+	hFont, _, _ := procCreateFontW.Call(
+		uintptr(height), 0, 0, 0,
+		uintptr(weight),
+		0, 0, 0,
+		0, 0, 0,
+		cleartypeQuality,
+		0,
+		uintptr(unsafe.Pointer(face)),
+	)
+	if hFont == 0 {
+		return
+	}
+	defer procDeleteObject.Call(hFont)
+
+	oldFont, _, _ := procSelectObject.Call(scratch.hdc, hFont)
+	defer procSelectObject.Call(scratch.hdc, oldFont)
+
+	procSetBkMode.Call(scratch.hdc, transparentBkMode)
+	procSetTextColor.Call(scratch.hdc, 0x00FFFFFF)
+
+	rc := rect{
+		Left:   0,
+		Top:    0,
+		Right:  int32(math.Round(float64(w))),
+		Bottom: int32(ih),
+	}
+	u16, _ := syscall.UTF16FromString(text)
+	flags := align | dtSingleLine | dtNoPrefix | dtEndEllipsis
+	procDrawTextW.Call(
+		scratch.hdc,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		uintptr(flags),
+	)
+
+	ix := int(math.Round(float64(x)))
+	dstCY := float64(y) + float64(h)/2.0 - 0.5
+	iy := int(math.Round(dstCY - capMid))
+
+	for sy := 0; sy < ih; sy++ {
+		dy := iy + sy
+		if dy < 0 || dy >= c.h {
+			continue
+		}
+		rowOff := sy * iw
+		for sx := 0; sx < iw; sx++ {
+			dx := ix + sx
+			if dx < 0 || dx >= c.w {
+				continue
+			}
+			off := (rowOff + sx) * 4
+			sum := uint32(scratch.pixels[off]) + uint32(scratch.pixels[off+1]) + uint32(scratch.pixels[off+2])
+			if sum > 0 {
+				cov := float32(sum) / float32(3*255)
+				c.blendPixel(dx, dy, col, cov)
+			}
+		}
+	}
 }
 
 func (c *canvas) drawTextAlphaInternal(fontName, text string, x, y, w, h float32, sizePx float32, weight int32, col rgba, align uint32, ellipsis bool) {
@@ -1610,20 +1974,6 @@ func createTrayBatteryIcon(level int, charging bool) uintptr {
 
 type polyPt struct{ x, y float32 }
 
-// Exact Vylt V3 ("V-Spark Pure") polygon normalized to 0..128 viewBox
-var vyltLogoPoly = []polyPt{
-	{24, 20},
-	{46, 20},
-	{62, 67},
-	{88, 20},
-	{109, 20},
-	{68, 78},
-	{82, 78},
-	{51, 110},
-	{57, 82},
-	{43, 82},
-}
-
 func ptInPoly(px, py float32, poly []polyPt) bool {
 	inside := false
 	j := len(poly) - 1
@@ -1638,66 +1988,154 @@ func ptInPoly(px, py float32, poly []polyPt) bool {
 	return inside
 }
 
-// DrawVyltLogo renders the minimalist V3 ("V-Spark Pure") boxless logo with 4x4 supersampled antialiasing and diagonal gradient.
-func (c *canvas) DrawVyltLogo(x, y, size float32, c1, c2 rgba) {
+var (
+	sysAnimMu       sync.Mutex
+	sysAnimCached   = true
+	sysAnimChecked  time.Time
+	sysAnimOverride *bool // optional test hook to deterministically test reduced-motion behavior
+)
+
+// systemAnimationsEnabled reports whether Windows "Animation effects" (SPI_GETCLIENTAREAANIMATION)
+// is enabled. Results are cached briefly to avoid syscall overhead on every frame.
+func systemAnimationsEnabled() bool {
+	sysAnimMu.Lock()
+	defer sysAnimMu.Unlock()
+	if sysAnimOverride != nil {
+		return *sysAnimOverride
+	}
+	now := time.Now()
+	if !sysAnimChecked.IsZero() && now.Sub(sysAnimChecked) < 2*time.Second {
+		return sysAnimCached
+	}
+	var enabled int32 = 1
+	if procSystemParametersInfoW.Find() == nil {
+		ret, _, _ := procSystemParametersInfoW.Call(spiGetClientAreaAnimation, 0, uintptr(unsafe.Pointer(&enabled)), 0)
+		if ret != 0 {
+			sysAnimCached = enabled != 0
+		} else {
+			sysAnimCached = true
+		}
+	}
+	sysAnimChecked = now
+	return sysAnimCached
+}
+
+type bentoCacheKey struct {
+	size  int
+	mood  brand.Mood
+	frame uint8
+}
+
+var (
+	bentoCacheMu sync.Mutex
+	bentoCache   = make(map[bentoCacheKey]*image.NRGBA)
+)
+
+func getCachedBentoBot(size int, mood brand.Mood, frame uint8) *image.NRGBA {
+	if size < 8 {
+		size = 8
+	}
+	key := bentoCacheKey{size: size, mood: mood, frame: frame}
+	bentoCacheMu.Lock()
+	img, ok := bentoCache[key]
+	bentoCacheMu.Unlock()
+	if ok {
+		return img
+	}
+	rendered := brand.RenderBentoBotFrame(size, mood, frame)
+	bentoCacheMu.Lock()
+	if existing, exists := bentoCache[key]; exists {
+		bentoCacheMu.Unlock()
+		return existing
+	}
+	bentoCache[key] = rendered
+	bentoCacheMu.Unlock()
+	return rendered
+}
+
+// bentoMoodForDevices chooses the reactive Bento-Bot expression from live peripheral telemetry.
+func bentoMoodForDevices(devices []battery.DeviceBattery) brand.Mood {
+	if len(devices) == 0 {
+		return brand.MoodSearching
+	}
+	lowest, lowestCharging := battery.LowestEffectiveLevel(devices)
+	if lowest < 0 {
+		return brand.MoodSearching
+	}
+	if lowest <= 20 && !lowestCharging {
+		return brand.MoodLow
+	}
+	if lowestCharging {
+		return brand.MoodCharging
+	}
+	for _, d := range devices {
+		if d.State == battery.StateCharging {
+			return brand.MoodCharging
+		}
+	}
+	return brand.MoodDefault
+}
+
+// DrawBentoBotFrame renders a cached animated frame of the official Bento-Bot mascot.
+func (c *canvas) DrawBentoBotFrame(x, y, size float32, mood brand.Mood, frame uint8) {
 	if size <= 0 {
 		return
 	}
-	const ss = 4
-	minX := int(math.Floor(float64(x)))
-	maxX := int(math.Ceil(float64(x + size)))
-	minY := int(math.Floor(float64(y)))
-	maxY := int(math.Ceil(float64(y + size)))
-	if minX < 0 {
-		minX = 0
+	sz := int(math.Round(float64(size)))
+	if sz < 8 {
+		sz = 8
 	}
-	if minY < 0 {
-		minY = 0
-	}
-	if maxX > c.w {
-		maxX = c.w
-	}
-	if maxY > c.h {
-		maxY = c.h
-	}
-	inv := float32(128.0) / size
-
-	for py := minY; py < maxY; py++ {
-		for px := minX; px < maxX; px++ {
-			hits := 0
-			for sy := 0; sy < ss; sy++ {
-				for sx := 0; sx < ss; sx++ {
-					fx := (float32(px) + (float32(sx)+0.5)/float32(ss) - x) * inv
-					fy := (float32(py) + (float32(sy)+0.5)/float32(ss) - y) * inv
-					if ptInPoly(fx, fy, vyltLogoPoly) {
-						hits++
-					}
-				}
-			}
-			if hits == 0 {
+	sprite := getCachedBentoBot(sz, mood, frame)
+	dstX := int(math.Round(float64(x)))
+	dstY := int(math.Round(float64(y)))
+	for sy := 0; sy < sz; sy++ {
+		py := dstY + sy
+		if py < 0 || py >= c.h {
+			continue
+		}
+		for sx := 0; sx < sz; sx++ {
+			px := dstX + sx
+			if px < 0 || px >= c.w {
 				continue
 			}
-			cov := float32(hits) / float32(ss*ss)
-			gx := (float32(px) + 0.5 - x) / size
-			gy := (float32(py) + 0.5 - y) / size
-			t := clamp01(((gx - 0.1) + (gy - 0.1)) / 1.6)
+			off := sy*sprite.Stride + sx*4
+			a := sprite.Pix[off+3]
+			if a == 0 {
+				continue
+			}
 			col := rgba{
-				R: uint8(float32(c1.R) + (float32(c2.R)-float32(c1.R))*t + 0.5),
-				G: uint8(float32(c1.G) + (float32(c2.G)-float32(c1.G))*t + 0.5),
-				B: uint8(float32(c1.B) + (float32(c2.B)-float32(c1.B))*t + 0.5),
+				R: sprite.Pix[off+0],
+				G: sprite.Pix[off+1],
+				B: sprite.Pix[off+2],
 				A: 255,
 			}
-			c.blendPixel(px, py, col, cov)
+			c.blendPixel(px, py, col, float32(a)/255.0)
 		}
 	}
 }
 
+// DrawBentoBot renders the canonical (frame 0) Bento-Bot mascot for the given mood.
+func (c *canvas) DrawBentoBot(x, y, size float32, mood brand.Mood) {
+	c.DrawBentoBotFrame(x, y, size, mood, 0)
+}
+
+// DrawVyltLogo renders the official Bento-Bot brand mark (classic default mood).
+func (c *canvas) DrawVyltLogo(x, y, size float32, c1, c2 rgba) {
+	_, _ = c1, c2
+	c.DrawBentoBot(x, y, size, brand.MoodDefault)
+}
+
 func renderTrayBatteryCanvas(c *canvas, level int, charging bool) {
 	c.Clear(rgbaCol(0, 0, 0, 0))
-	_ = level
-	_ = charging
 
-	// Pure white, full-size boxless Vylt V mark on the taskbar with zero background
-	white := rgb(255, 255, 255)
-	c.DrawVyltLogo(-1, -1, 34, white, white)
+	mood := brand.MoodDefault
+	switch {
+	case level < 0:
+		mood = brand.MoodSearching
+	case charging:
+		mood = brand.MoodCharging
+	case level <= 20:
+		mood = brand.MoodLow
+	}
+	c.DrawBentoBot(0, 0, 32, mood)
 }

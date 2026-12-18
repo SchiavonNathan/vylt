@@ -156,23 +156,39 @@ func (t *MediaTooltip) renderToCanvas(c *canvas, sn media.Snapshot, lightTheme b
 	h := float32(c.h)
 	pal := flyoutPaletteForTheme(effectiveThemePref(t.cfg), lightTheme, false)
 
-	c.Clear(pal.cardBg)
-	bdrR := min32(8, pal.cardRadius) * s
-	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, pal.borderWidth*s, pal.cardBorder)
+	accent := pal.accent
+	hasAlbum := false
+	if sn.Active != nil && sn.Active.Thumb != nil {
+		if rawCol, ok := ExtractAlbumAccentCached(sn.Active.ThumbKey, sn.Active.Thumb); ok {
+			accent, _ = tuneAlbumAccent(rawCol, pal.light)
+			hasAlbum = true
+		}
+	}
+	if hasAlbum {
+		c.FillAmbientBackdrop(pal, &accent, nil)
+	} else {
+		c.FillAmbientBackdrop(pal, nil, nil)
+	}
+	bdrR := 10 * s
+	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, 1*s, pal.cardBorder)
 
 	if sn.Active == nil {
 		return
 	}
-	accent := pal.accent
-	if sn.Active.Thumb != nil {
-		if rawCol, ok := ExtractAlbumAccentCached(sn.Active.ThumbKey, sn.Active.Thumb); ok {
-			accent, _ = tuneAlbumAccent(rawCol, pal.light)
-		}
-	}
 	padX := 11 * s
 	covSz := 34 * s
 	covY := 9 * s
-	if sn.Active.Thumb != nil {
+	vinylMode := t.cfg != nil && t.cfg.Get().MediaVinylMode
+	if vinylMode {
+		var ang float64
+		if activeMediaWidget != nil {
+			ang = activeMediaWidget.vinyl.angleRad
+		}
+		vcx := padX + covSz/2
+		vcy := covY + covSz/2
+		c.DrawCircularProgressRing(vcx, vcy, covSz/2-0.7*s, 1.8*s, sn.Active.Progress(time.Now()), pal.track, accent)
+		c.DrawVinylAlbumArt(sn.Active.Thumb, vcx, vcy, covSz/2-2.6*s, ang, accent, pal.light)
+	} else if sn.Active.Thumb != nil {
 		c.DrawRoundedNRGBA(sn.Active.Thumb, padX, covY, covSz, covSz, 7*s)
 	} else {
 		c.DrawFallbackAlbumArt(padX, covY, covSz, 7*s, accent)

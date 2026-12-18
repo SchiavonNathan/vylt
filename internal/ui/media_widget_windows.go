@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"vylt/internal/battery"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
 	"vylt/internal/media"
@@ -26,28 +27,53 @@ const (
 	cmdMediaHide      = 2005
 	cmdMediaSettings  = 2006
 	cmdMediaLockPos   = 2007
+	cmdMediaVinyl     = 2008
+	cmdMediaAudioBatt = 2009
+	cmdMediaPosAuto   = 2010
+	cmdMediaPosLeft   = 2011
+	cmdMediaPosRight  = 2012
+	cmdMediaMicMute   = 2013
+	cmdMediaMicBadge  = 2014
 )
 
 type mediaPeer struct {
-	hwnd         uintptr
-	scale        float32
-	hovered      bool
-	hoverBtn     string
-	pressedBtn   string
-	tracking     bool
-	monitorH     uintptr
-	taskbarHwnd  uintptr
-	targetIndex  int
-	isPrimary    bool
-	edge         taskbarEdge
-	dragging     bool
-	dragMoved    bool
-	dragStartPt  point
-	dragStartWin int32
-	curX         int32
-	curY         int32
-	curW         int32
-	curH         int32
+	hwnd        uintptr
+	scale       float32
+	hovered     bool
+	hoverBtn    string
+	pressedBtn  string
+	tracking    bool
+	hiddenFS    bool
+	autoCompact bool
+	monitorH    uintptr
+	taskbarHwnd uintptr
+	targetIndex int
+	isPrimary   bool
+	edge        taskbarEdge
+	taskbarDragState
+	curX      int32
+	curY      int32
+	curW      int32
+	curH      int32
+	micBadgeR rectF
+}
+
+func (p *mediaPeer) windowSlot() taskbarWindowSlot {
+	return taskbarWindowSlot{
+		hwnd:        p.hwnd,
+		monitorH:    &p.monitorH,
+		taskbarHwnd: &p.taskbarHwnd,
+		targetIndex: &p.targetIndex,
+		isPrimary:   &p.isPrimary,
+		edge:        &p.edge,
+		scale:       &p.scale,
+		curX:        &p.curX,
+		curY:        &p.curY,
+		curW:        &p.curW,
+		curH:        &p.curH,
+		autoCompact: &p.autoCompact,
+		hiddenFS:    &p.hiddenFS,
+	}
 }
 
 // MediaWidget renders Vylt's independent Concept A ("Borderless Now Playing") multimedia island
@@ -57,17 +83,21 @@ type MediaWidget struct {
 	hInstance      uintptr
 	className      *uint16
 	mediaMgr       *media.Manager
+	battMgr        *battery.Manager
+	testDevices    []battery.DeviceBattery // optional headless test override
 	cfg            *config.Store
 	onToggleFlyout func(anchorX, anchorY int32, monH uintptr)
 	onOpenSettings func()
 
 	scale       float32
 	hovered     bool
-	hoverBtn    string // "", "prev", "play", "next", "body"
+	hoverBtn    string // "", "prev", "play", "next", "mic_mute", "body"
 	pressedBtn  string // "", "prev", "play", "next"
+	micBadgeR   rectF
 	tracking    bool
 	enabled     bool
 	hiddenFS    bool
+	autoCompact bool
 	monitorH    uintptr
 	taskbarHwnd uintptr
 	targetIndex int
@@ -77,16 +107,13 @@ type MediaWidget struct {
 	peers []*mediaPeer
 
 	// Drag state for sliding freely anywhere along the taskbar
-	dragging     bool
-	dragMoved    bool
-	dragStartPt  point
-	dragStartWin int32
-	curX         int32
-	curY         int32
-	curW         int32
-	curH         int32
+	taskbarDragState
+	curX int32
+	curY int32
+	curW int32
+	curH int32
 
-	// Animated equalizer + smooth marquee tick while playing/overflowing
+	// Animated equalizer + smooth marquee + vinyl spin physics
 	animTick        int
 	animSubTick     int
 	animRunning     bool
@@ -94,6 +121,7 @@ type MediaWidget struct {
 	marqueeTitle    string
 	marqueeStart    time.Time
 	marqueeOverflow bool
+	vinyl           vinylState
 
 	// Hover tooltip callback
 	tooltip        *MediaTooltip
@@ -102,6 +130,24 @@ type MediaWidget struct {
 	hoverAnchorY   int32
 	hoverMonH      uintptr
 	hoverScale     float32
+}
+
+func (w *MediaWidget) windowSlot() taskbarWindowSlot {
+	return taskbarWindowSlot{
+		hwnd:        w.hwnd,
+		monitorH:    &w.monitorH,
+		taskbarHwnd: &w.taskbarHwnd,
+		targetIndex: &w.targetIndex,
+		isPrimary:   &w.isPrimary,
+		edge:        &w.edge,
+		scale:       &w.scale,
+		curX:        &w.curX,
+		curY:        &w.curY,
+		curW:        &w.curW,
+		curH:        &w.curH,
+		autoCompact: &w.autoCompact,
+		hiddenFS:    &w.hiddenFS,
+	}
 }
 
 var activeMediaWidget *MediaWidget
@@ -140,17 +186,9 @@ func newMediaWidget(hInstance uintptr, mediaMgr *media.Manager, cfg *config.Stor
 }
 
 func (w *MediaWidget) createMainWindow() error {
-	title, _ := syscall.UTF16PtrFromString("Vylt Media Bar")
-	hwnd, _, err := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWin|wsExNoActivate|wsExLayered,
-		uintptr(unsafe.Pointer(w.className)),
-		uintptr(unsafe.Pointer(title)),
-		wsPopup,
-		0, 0, 220, 34,
-		0, 0, w.hInstance, 0,
-	)
-	if hwnd == 0 {
-		return fmt.Errorf("CreateWindowExW media widget failed: %w", err)
+	hwnd, err := createTaskbarOverlayWindow(w.className, "Vylt Media Bar", 220, 34, w.hInstance)
+	if err != nil {
+		return err
 	}
 	w.hwnd = hwnd
 	w.taskbarHwnd = 0
@@ -171,19 +209,7 @@ func (w *MediaWidget) ensureWindow() bool {
 }
 
 func (w *MediaWidget) applyStylingTo(hwnd uintptr) {
-	if hwnd == 0 {
-		return
-	}
-	dark := int32(1)
-	if isEffectiveTaskbarLightTheme(w.cfg) {
-		dark = 0
-	}
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
-	round := int32(dwmwcpRoundSm)
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
-	noBorder := uint32(0xFFFFFFFE)
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&noBorder)), 4)
-	applyTaskbarOverlayDWM(hwnd)
+	applyTaskbarWidgetDWMStyling(hwnd, w.cfg)
 }
 
 func (w *MediaWidget) applyStyling() {
@@ -211,9 +237,11 @@ func (w *MediaWidget) SetEnabled(enabled bool) {
 		w.syncAnimTimer(false)
 		procShowWindow.Call(w.hwnd, swHide)
 		w.hidePeersFrom(0)
+		coordinateTaskbarWidgets("media")
 		return
 	}
 	w.SyncAndShow()
+	coordinateTaskbarWidgets("media")
 }
 
 func (w *MediaWidget) ToggleCompact() {
@@ -222,6 +250,7 @@ func (w *MediaWidget) ToggleCompact() {
 	}
 	_ = w.cfg.SetMediaCompact(!w.cfg.Get().MediaCompact)
 	w.SyncAndShow()
+	coordinateTaskbarWidgets("media")
 }
 
 func (w *MediaWidget) ResetPosition() {
@@ -230,10 +259,55 @@ func (w *MediaWidget) ResetPosition() {
 	}
 	_ = w.cfg.SetMediaWidgetX(-1)
 	w.SyncAndShow()
+	coordinateTaskbarWidgets("media")
+}
+
+func (w *MediaWidget) SetPositionPreset(preset string) {
+	if w.cfg == nil {
+		return
+	}
+	_ = w.cfg.SetMediaPosPreset(preset)
+	w.SyncAndShow()
+	coordinateTaskbarWidgets("media")
+}
+
+func (w *MediaWidget) SetBatteryManager(battMgr *battery.Manager) {
+	if w == nil {
+		return
+	}
+	w.battMgr = battMgr
 }
 
 func (w *MediaWidget) isCompact() bool {
 	return w.cfg != nil && w.cfg.Get().MediaCompact
+}
+
+func (w *MediaWidget) isVinylMode() bool {
+	return w.cfg != nil && w.cfg.Get().MediaVinylMode
+}
+
+func (w *MediaWidget) isAudioBatteryEnabled() bool {
+	return w.cfg == nil || w.cfg.Get().MediaAudioBattery
+}
+
+func (w *MediaWidget) isMicBadgeEnabled() bool {
+	return w.cfg == nil || w.cfg.Get().MediaShowMicBadge
+}
+
+func (w *MediaWidget) matchedAudioBattery(sn media.Snapshot) (battery.DeviceBattery, bool) {
+	if !w.isAudioBatteryEnabled() || strings.TrimSpace(sn.OutputName) == "" {
+		return battery.DeviceBattery{}, false
+	}
+	var devs []battery.DeviceBattery
+	if len(w.testDevices) > 0 {
+		devs = w.testDevices
+	} else if w.battMgr != nil {
+		devs, _ = w.battMgr.Snapshot()
+	}
+	if len(devs) == 0 {
+		return battery.DeviceBattery{}, false
+	}
+	return media.MatchBatteryDevice(sn.OutputName, devs)
 }
 
 func (w *MediaWidget) shouldShow(sn media.Snapshot) bool {
@@ -241,6 +315,9 @@ func (w *MediaWidget) shouldShow(sn media.Snapshot) bool {
 		return false
 	}
 	if w.cfg != nil && w.cfg.Get().MediaAutoHide && !sn.HasMedia() {
+		if sn.HasMic() && sn.MicMuted && w.isMicBadgeEnabled() {
+			return true
+		}
 		return false
 	}
 	return true
@@ -266,9 +343,10 @@ func (w *MediaWidget) syncAnimTimer(playing bool) {
 		return
 	}
 	wantMarquee := w.marqueeOverflow && (playing || w.anyHovered())
-	want := w.enabled && !w.hiddenFS && (playing || wantMarquee)
+	wantVinyl := w.isVinylMode() && w.vinyl.needsAnim(playing)
+	want := w.enabled && !w.hiddenFS && (playing || wantMarquee || wantVinyl)
 	desiredMs := uintptr(180)
-	if wantMarquee {
+	if wantMarquee || wantVinyl {
 		desiredMs = 45
 	}
 	if want {
@@ -277,10 +355,13 @@ func (w *MediaWidget) syncAnimTimer(playing bool) {
 			w.animRunning = true
 			w.animIntervalMs = desiredMs
 		}
-	} else if w.animRunning {
-		procKillTimer.Call(w.hwnd, timerMediaAnim)
-		w.animRunning = false
-		w.animIntervalMs = 0
+	} else {
+		if w.animRunning {
+			procKillTimer.Call(w.hwnd, timerMediaAnim)
+			w.animRunning = false
+			w.animIntervalMs = 0
+		}
+		w.vinyl.resetClock()
 	}
 }
 
@@ -305,15 +386,7 @@ func (w *MediaWidget) ensurePeer(idx int) *mediaPeer {
 	}
 	p := w.peers[idx]
 	if !isWinHandleValid(p.hwnd) {
-		title, _ := syscall.UTF16PtrFromString("Vylt Media Bar")
-		hwnd, _, _ := procCreateWindowExW.Call(
-			wsExTopmost|wsExToolWin|wsExNoActivate|wsExLayered,
-			uintptr(unsafe.Pointer(w.className)),
-			uintptr(unsafe.Pointer(title)),
-			wsPopup,
-			0, 0, 220, 34,
-			0, 0, w.hInstance, 0,
-		)
+		hwnd, _ := createTaskbarOverlayWindow(w.className, "Vylt Media Bar", 220, 34, w.hInstance)
 		p.hwnd = hwnd
 		p.taskbarHwnd = 0
 		p.scale = 1.0
@@ -555,26 +628,15 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 		return
 	}
 
-	if isFullscreenActive() {
-		if !w.hiddenFS {
-			w.hiddenFS = true
-			w.HideTooltip()
-			w.syncAnimTimer(false)
-			if isWinVisible(w.hwnd) {
-				procShowWindow.Call(w.hwnd, swHide)
-			}
-			w.hidePeersFrom(0)
-		}
-		return
-	}
-
 	allBars := enumerateTaskbars()
 	pref := "primary"
 	savedX := -1
+	posPreset := ""
 	if w.cfg != nil {
 		c := w.cfg.Get()
 		pref = c.TaskbarMonitor
 		savedX = c.MediaWidgetX
+		posPreset = c.MediaPosPreset
 	}
 	targets := selectTaskbars(allBars, pref)
 	if len(targets) == 0 {
@@ -585,107 +647,68 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 		return
 	}
 
-	wasHiddenFS := w.hiddenFS
-	w.hiddenFS = false
 	idle := !sn.HasMedia()
 	playing := sn.Active != nil && sn.Active.Status == media.StatusPlaying
+	userCompact := w.isCompact()
 
-	t0 := targets[0]
-	t0Edge := t0.edge()
-	w.targetIndex = t0.Index
-	w.isPrimary = t0.IsPrimary
-	if isTaskbarAutoHidden(t0.Hwnd, t0.TrayRc, t0.MonRc) {
-		if isWinVisible(w.hwnd) {
-			procShowWindow.Call(w.hwnd, swHide)
-		}
-		w.taskbarHwnd = t0.Hwnd
-		w.edge = t0Edge
-	} else {
-		newScale := dpiScaleForHwnd(t0.Hwnd)
-		width, height := w.computeSizeForState(w.isCompact(), idle, t0, newScale)
-		t0SavedX, t0HasSaved := savedX, savedX >= 0
+	layoutMediaWindow := func(target taskbarTarget, newScale float32, savedPos int, hasSaved bool) (x, y, width, height int32, autoComp bool) {
+		var anchor config.WidgetAnchor
+		var hasAnchor bool
 		if w.cfg != nil {
-			t0SavedX, t0HasSaved = w.cfg.MediaWidgetXFor(t0.Index, t0.IsPrimary)
+			anchor, hasAnchor = w.cfg.MediaAnchorFor(target.Index)
 		}
-		x, y := computeMediaWidgetXY(t0, width, height, newScale, t0SavedX, t0HasSaved)
-		if t0Edge.isVertical() {
-			bounds := probeTaskbarSafeBounds(t0, height, newScale)
-			sib := siblingAxisSpanForTaskbar(true, t0.Hwnd, true)
-			y = resolveNonOverlappingX(y, height, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
-		} else {
-			bounds := probeTaskbarSafeBounds(t0, width, newScale)
-			sib := siblingAxisSpanForTaskbar(true, t0.Hwnd, false)
-			x = resolveNonOverlappingX(x, width, bounds.MinX, bounds.MaxX, sib, int32(10*newScale))
-		}
-		geomChanged := x != w.curX || y != w.curY || width != w.curW || height != w.curH || newScale != w.scale || t0Edge != w.edge
-		wasVisible := isWinVisible(w.hwnd)
-
-		w.scale = newScale
-		w.curX = x
-		w.curY = y
-		w.curW = width
-		w.curH = height
-		w.monitorH = t0.MonitorH
-		w.taskbarHwnd = t0.Hwnd
-		w.edge = t0Edge
-
-		ownerChanged := ensureTaskbarOwner(w.hwnd, t0.Hwnd)
-		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
-			w.updateLayeredSurface(sn)
-		}
-		syncOverlayWindowPos(w.hwnd, t0.Hwnd, x, y, width, height, geomChanged, ownerChanged, wasVisible)
+		return resolveTaskbarSlotLayout(
+			"media",
+			target,
+			newScale,
+			!userCompact && !idle,
+			func() (int32, int32) { return w.computeSizeForState(userCompact, idle, target, newScale) },
+			func() (int32, int32) { return w.computeSizeForState(true, idle, target, newScale) },
+			func(mw, mh int32) (int32, int32) { return computeMediaWidgetXY(target, mw, mh, newScale, -1, false) },
+			posPreset,
+			savedPos,
+			hasSaved,
+			anchor,
+			hasAnchor,
+		)
 	}
 
+	syncTaskbarWindowSlot(
+		w.windowSlot(),
+		targets[0],
+		forceRedraw,
+		w.HideTooltip,
+		func(t taskbarTarget, newScale float32) (int32, int32, int32, int32, bool) {
+			t0SavedX, t0HasSaved := savedX, savedX >= 0
+			if w.cfg != nil {
+				t0SavedX, t0HasSaved = w.cfg.MediaWidgetXFor(t.Index, t.IsPrimary)
+			}
+			return layoutMediaWindow(t, newScale, t0SavedX, t0HasSaved)
+		},
+		nil,
+		func() { w.updateLayeredSurface(sn) },
+	)
+
 	for i := 1; i < len(targets); i++ {
-		ti := targets[i]
-		tiEdge := ti.edge()
 		p := w.ensurePeer(i - 1)
 		if p.hwnd == 0 {
 			continue
 		}
-		p.targetIndex = ti.Index
-		p.isPrimary = ti.IsPrimary
-		if isTaskbarAutoHidden(ti.Hwnd, ti.TrayRc, ti.MonRc) {
-			if isWinVisible(p.hwnd) {
-				procShowWindow.Call(p.hwnd, swHide)
-			}
-			p.taskbarHwnd = ti.Hwnd
-			p.edge = tiEdge
-			continue
-		}
-		newScale := dpiScaleForHwnd(ti.Hwnd)
-		pw, ph := w.computeSizeForState(w.isCompact(), idle, ti, newScale)
-		pSavedX, pHasSaved := -1, false
-		if w.cfg != nil {
-			pSavedX, pHasSaved = w.cfg.MediaWidgetXFor(ti.Index, ti.IsPrimary)
-		}
-		px, py := computeMediaWidgetXY(ti, pw, ph, newScale, pSavedX, pHasSaved)
-		if tiEdge.isVertical() {
-			pBounds := probeTaskbarSafeBounds(ti, ph, newScale)
-			pSib := siblingAxisSpanForTaskbar(true, ti.Hwnd, true)
-			py = resolveNonOverlappingX(py, ph, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
-		} else {
-			pBounds := probeTaskbarSafeBounds(ti, pw, newScale)
-			pSib := siblingAxisSpanForTaskbar(true, ti.Hwnd, false)
-			px = resolveNonOverlappingX(px, pw, pBounds.MinX, pBounds.MaxX, pSib, int32(10*newScale))
-		}
-		geomChanged := px != p.curX || py != p.curY || pw != p.curW || ph != p.curH || newScale != p.scale || tiEdge != p.edge
-		wasVisible := isWinVisible(p.hwnd)
-
-		p.scale = newScale
-		p.curX = px
-		p.curY = py
-		p.curW = pw
-		p.curH = ph
-		p.monitorH = ti.MonitorH
-		p.taskbarHwnd = ti.Hwnd
-		p.edge = tiEdge
-
-		ownerChanged := ensureTaskbarOwner(p.hwnd, ti.Hwnd)
-		if forceRedraw || wasHiddenFS || geomChanged || !wasVisible {
-			w.updatePeerSurface(p, sn)
-		}
-		syncOverlayWindowPos(p.hwnd, ti.Hwnd, px, py, pw, ph, geomChanged, ownerChanged, wasVisible)
+		syncTaskbarWindowSlot(
+			p.windowSlot(),
+			targets[i],
+			forceRedraw,
+			nil,
+			func(t taskbarTarget, newScale float32) (int32, int32, int32, int32, bool) {
+				pSavedX, pHasSaved := -1, false
+				if w.cfg != nil {
+					pSavedX, pHasSaved = w.cfg.MediaWidgetXFor(t.Index, t.IsPrimary)
+				}
+				return layoutMediaWindow(t, newScale, pSavedX, pHasSaved)
+			},
+			nil,
+			func() { w.updatePeerSurface(p, sn) },
+		)
 	}
 	w.hidePeersFrom(len(targets) - 1)
 	w.syncAnimTimer(playing)
@@ -696,81 +719,27 @@ func (w *MediaWidget) RefreshUI() {
 }
 
 func (w *MediaWidget) updateLayeredSurface(sn media.Snapshot) {
-	if w.hwnd == 0 || w.curW <= 0 || w.curH <= 0 {
-		return
-	}
-	screenDC, _, _ := procGetDC.Call(0)
-	if screenDC == 0 {
-		return
-	}
-	defer procReleaseDC.Call(0, screenDC)
-
-	c := newCanvas(screenDC, int(w.curW), int(w.curH))
-	if c == nil {
-		return
-	}
-	defer c.Close()
-
-	w.renderToCanvasOriented(c, sn, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), w.scale, w.hovered, w.hoverBtn, w.pressedBtn, w.edge.isVertical())
-	c.PremultiplyAlpha()
-
-	ptDst := point{X: w.curX, Y: w.curY}
-	sz := sizeWin{CX: w.curW, CY: w.curH}
-	ptSrc := point{X: 0, Y: 0}
-	bf := blendFunction{
-		BlendOp:             acSrcOver,
-		SourceConstantAlpha: 255,
-		AlphaFormat:         acSrcAlpha,
-	}
-	procUpdateLayeredWindow.Call(
-		w.hwnd, screenDC,
-		uintptr(unsafe.Pointer(&ptDst)),
-		uintptr(unsafe.Pointer(&sz)),
-		c.hdc,
-		uintptr(unsafe.Pointer(&ptSrc)),
-		0,
-		uintptr(unsafe.Pointer(&bf)),
-		ulwAlpha,
-	)
+	light := isEffectiveTaskbarLightTheme(w.cfg)
+	compact := w.isCompact() || w.autoCompact
+	dragVis := w.dragging && w.dragMoved
+	presentLayeredCanvas(w.hwnd, w.curX, w.curY, w.curW, w.curH, func(c *canvas) {
+		w.renderToCanvasOrientedDrag(c, sn, light, compact, w.scale, w.hovered, w.hoverBtn, w.pressedBtn, w.edge.isVertical(), dragVis)
+	})
 }
 
 func (w *MediaWidget) updatePeerSurface(p *mediaPeer, sn media.Snapshot) {
-	if p == nil || p.hwnd == 0 || p.curW <= 0 || p.curH <= 0 {
+	if p == nil {
 		return
 	}
-	screenDC, _, _ := procGetDC.Call(0)
-	if screenDC == 0 {
-		return
-	}
-	defer procReleaseDC.Call(0, screenDC)
-
-	c := newCanvas(screenDC, int(p.curW), int(p.curH))
-	if c == nil {
-		return
-	}
-	defer c.Close()
-
-	w.renderToCanvasOriented(c, sn, isEffectiveTaskbarLightTheme(w.cfg), w.isCompact(), p.scale, p.hovered, p.hoverBtn, p.pressedBtn, p.edge.isVertical())
-	c.PremultiplyAlpha()
-
-	ptDst := point{X: p.curX, Y: p.curY}
-	sz := sizeWin{CX: p.curW, CY: p.curH}
-	ptSrc := point{X: 0, Y: 0}
-	bf := blendFunction{
-		BlendOp:             acSrcOver,
-		SourceConstantAlpha: 255,
-		AlphaFormat:         acSrcAlpha,
-	}
-	procUpdateLayeredWindow.Call(
-		p.hwnd, screenDC,
-		uintptr(unsafe.Pointer(&ptDst)),
-		uintptr(unsafe.Pointer(&sz)),
-		c.hdc,
-		uintptr(unsafe.Pointer(&ptSrc)),
-		0,
-		uintptr(unsafe.Pointer(&bf)),
-		ulwAlpha,
-	)
+	light := isEffectiveTaskbarLightTheme(w.cfg)
+	compact := w.isCompact() || p.autoCompact
+	dragVis := p.dragging && p.dragMoved
+	savedMicR := w.micBadgeR
+	presentLayeredCanvas(p.hwnd, p.curX, p.curY, p.curW, p.curH, func(c *canvas) {
+		w.renderToCanvasOrientedDrag(c, sn, light, compact, p.scale, p.hovered, p.hoverBtn, p.pressedBtn, p.edge.isVertical(), dragVis)
+	})
+	p.micBadgeR = w.micBadgeR
+	w.micBadgeR = savedMicR
 }
 
 func (w *MediaWidget) buttonRects(cw, ch, s float32, compact bool) (prevR, playR, nextR rectF) {
@@ -838,6 +807,10 @@ func (w *MediaWidget) renderToCanvasEx(c *canvas, sn media.Snapshot, lightTaskba
 }
 
 func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, lightTaskbar bool, compact bool, s float32, hovered bool, hoverBtn, pressedBtn string, vertical bool) {
+	w.renderToCanvasOrientedDrag(c, sn, lightTaskbar, compact, s, hovered, hoverBtn, pressedBtn, vertical, false)
+}
+
+func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, lightTaskbar bool, compact bool, s float32, hovered bool, hoverBtn, pressedBtn string, vertical bool, draggingVis bool) {
 	if s <= 0 {
 		s = 1.0
 	}
@@ -866,8 +839,10 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 	c.Clear(rgbaCol(0, 0, 0, 0))
 	c.FillRect(0, 0, cw, ch, hitAlpha)
 
-	// Hover state: subtle translucent glass pill + crisp 1px hairline border + subtle album-art adaptive glow
-	if hovered {
+	// Elevated accent frame while dragging, or subtle translucent hover glass pill
+	if draggingVis {
+		drawTaskbarDragFrame(c, lightTaskbar, s)
+	} else if hovered {
 		bgHover := rgbaCol(255, 255, 255, 20)
 		bdrHover := rgbaCol(255, 255, 255, 34)
 		if lightTaskbar {
@@ -899,7 +874,10 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, bdrHover)
 	}
 
-	// Compact idle pill when no media is active (saves taskbar space when Auto-Hide is off)
+	// Compact idle pill when no media is active (saves taskbar space when Auto-Hide is off,
+	// or wakes automatically when microphone is muted so the user never misses muted state)
+	w.micBadgeR = rectF{}
+	showMicMuted := sn.HasMic() && sn.MicMuted && w.isMicBadgeEnabled()
 	if !hasActive {
 		w.marqueeOverflow = false
 		tbFont := "Segoe UI"
@@ -914,6 +892,12 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 		}
 		if vertical {
 			icSz := 16 * s
+			if showMicMuted {
+				c.DrawMediaMicIcon((cw-icSz)/2, 7*s, icSz, true, pal.critical)
+				w.micBadgeR = rectF{X: 2 * s, Y: 2 * s, W: cw - 4*s, H: 24 * s}
+				c.DrawTextAlpha(tbFont, pctTxt, 2*s, 29*s, cw-4*s, 15*s, 10.2*s, fwSemibold, fg, dtCenter)
+				return
+			}
 			c.DrawMediaVolumeIcon((cw-icSz)/2, 9*s, icSz, sn.Muted, icCol)
 			c.DrawTextAlpha(tbFont, pctTxt, 2*s, 29*s, cw-4*s, 15*s, 10.2*s, fwSemibold, fg, dtCenter)
 			return
@@ -925,14 +909,36 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 		c.DrawMediaVolumeIcon(curX+4*s, icY+4*s, 14*s, sn.Muted, icCol)
 		curX += icBox + 7*s
 
+		rightLim := cw - 8*s
+		if showMicMuted {
+			mbW := 22 * s
+			mbH := 20 * s
+			mbX := cw - 6*s - mbW
+			mbY := (ch - mbH) / 2
+			w.micBadgeR = rectF{X: mbX, Y: mbY, W: mbW, H: mbH}
+			c.FillRoundedRect(mbX, mbY, mbW, mbH, 6*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 42))
+			c.StrokeRoundedRect(mbX, mbY, mbW, mbH, 6*s, 0.9*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 145))
+			c.DrawMediaMicIcon(mbX+4.5*s, mbY+3.5*s, 13*s, true, pal.critical)
+			rightLim = mbX - 5*s
+		}
+
 		outLbl := media.ShortOutputName(sn.OutputName)
 		if outLbl == "" {
 			outLbl = i18n.T().MediaTitle
 		}
-		textW := cw - curX - 8*s
+		if showMicMuted && rightLim-curX < 62*s {
+			outLbl = i18n.T().MediaMicMuted
+		} else if matchedDev, ok := w.matchedAudioBattery(sn); ok {
+			outLbl = fmt.Sprintf("%s · %d%%", outLbl, matchedDev.EffectiveLevel())
+		}
+		textW := rightLim - curX
 		if textW > 18*s {
 			c.DrawTextAlpha(tbFont, pctTxt, curX, 3.5*s, textW, 14*s, 11.2*s, fwSemibold, fg, dtLeft)
-			c.DrawTextAlpha(tbFont, outLbl, curX, 17*s, textW, 12.5*s, 9.2*s, fwRegular, muted, dtLeft)
+			subCol := muted
+			if showMicMuted && outLbl == i18n.T().MediaMicMuted {
+				subCol = pal.critical
+			}
+			c.DrawTextAlpha(tbFont, outLbl, curX, 17*s, textW, 12.5*s, 9.2*s, fwRegular, subCol, dtLeft)
 		}
 		return
 	}
@@ -941,6 +947,16 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 	if hasActive {
 		progress = sn.Active.Progress(time.Now())
 	}
+	vinylMode := w.isVinylMode()
+	ringTrackCol := rgbaCol(255, 255, 255, 38)
+	if lightTaskbar {
+		ringTrackCol = rgbaCol(24, 24, 27, 34)
+	}
+	ringFillAlpha := uint8(220)
+	if hovered {
+		ringFillAlpha = 255
+	}
+	ringFillCol := rgbaCol(accent.R, accent.G, accent.B, ringFillAlpha)
 
 	if vertical {
 		w.marqueeOverflow = false
@@ -954,12 +970,25 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 		}
 		covX := (cw - covSz) / 2
 		covY := 7 * s
-		if hasActive && sn.Active.Thumb != nil {
+		if vinylMode {
+			vcx := covX + covSz/2
+			vcy := covY + covSz/2
+			c.DrawCircularProgressRing(vcx, vcy, covSz/2-0.6*s, 1.8*s, progress, ringTrackCol, ringFillCol)
+			c.DrawVinylAlbumArt(sn.Active.Thumb, vcx, vcy, covSz/2-2.6*s, w.vinyl.angleRad, accent, lightTaskbar)
+		} else if hasActive && sn.Active.Thumb != nil {
 			c.DrawRoundedNRGBA(sn.Active.Thumb, covX, covY, covSz, covSz, 6*s)
 		} else {
 			c.DrawFallbackAlbumArt(covX, covY, covSz, 6*s, accent)
 		}
-		if hasActive && playing {
+		if showMicMuted {
+			// Muted microphone badge tucked cleanly in top-right corner of vertical cover
+			mbD := 15 * s
+			mbX := covX + covSz - mbD + 2*s
+			mbY := covY - 2*s
+			w.micBadgeR = rectF{X: mbX - 2*s, Y: mbY - 2*s, W: mbD + 4*s, H: mbD + 4*s}
+			c.FillCircle(mbX+mbD/2, mbY+mbD/2, mbD/2, pal.critical)
+			c.DrawMediaMicIcon(mbX+2.5*s, mbY+2.5*s, mbD-5*s, true, rgb(255, 255, 255))
+		} else if !vinylMode && hasActive && playing {
 			// Subtle live equalizer badge tucked cleanly in bottom-right corner of album art
 			eqSz := 9 * s
 			eqBgX := covX + covSz - eqSz - 2*s
@@ -1009,23 +1038,25 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 			c.DrawMediaNextIcon(nextR.X+(nextR.W-nextIc)/2, nextR.Y+(nextR.H-nextIc)/2, nextIc, ctrlCol)
 		}
 
-		// Bottom 2px progress hairline
-		barPad := 6 * s
-		barW := cw - barPad*2
-		barH := 2 * s
-		barY := ch - barH - 2.5*s
-		trackCol := rgbaCol(255, 255, 255, 34)
-		if lightTaskbar {
-			trackCol = rgbaCol(24, 24, 27, 30)
-		}
-		if barW > 8*s {
-			c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
-			if hasActive && progress > 0.005 {
-				fillAlpha := uint8(205)
-				if hovered {
-					fillAlpha = 255
+		// Bottom 2px progress hairline (replaced by circular ring in Vinyl Spin mode)
+		if !vinylMode {
+			barPad := 6 * s
+			barW := cw - barPad*2
+			barH := 2 * s
+			barY := ch - barH - 2.5*s
+			trackCol := rgbaCol(255, 255, 255, 34)
+			if lightTaskbar {
+				trackCol = rgbaCol(24, 24, 27, 30)
+			}
+			if barW > 8*s {
+				c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
+				if hasActive && progress > 0.005 {
+					fillAlpha := uint8(205)
+					if hovered {
+						fillAlpha = 255
+					}
+					c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
 				}
-				c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
 			}
 		}
 		return
@@ -1069,21 +1100,51 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 	tbFont := "Segoe UI"
 
 	if compact {
-		// Ultra-Compact mode (State 3): 22x22 cover + equalizer + title + play/pause
-		covSz := 22 * s
-		covY := (ch - 3*s - covSz) / 2
-		if hasActive && sn.Active.Thumb != nil {
-			c.DrawRoundedNRGBA(sn.Active.Thumb, curX, covY, covSz, covSz, 5.5*s)
+		// Ultra-Compact mode (State 3): cover (or spinning vinyl + progress ring) + equalizer + title + play/pause
+		if vinylMode {
+			covSz := 24 * s
+			covY := (ch - covSz) / 2
+			vcx := curX + covSz/2
+			vcy := covY + covSz/2
+			c.DrawCircularProgressRing(vcx, vcy, covSz/2-0.7*s, 1.8*s, progress, ringTrackCol, ringFillCol)
+			c.DrawVinylAlbumArt(sn.Active.Thumb, vcx, vcy, covSz/2-2.6*s, w.vinyl.angleRad, accent, lightTaskbar)
+			curX += covSz + 6*s
 		} else {
-			c.DrawFallbackAlbumArt(curX, covY, covSz, 5.5*s, accent)
+			covSz := 22 * s
+			covY := (ch - 3*s - covSz) / 2
+			if hasActive && sn.Active.Thumb != nil {
+				c.DrawRoundedNRGBA(sn.Active.Thumb, curX, covY, covSz, covSz, 5.5*s)
+			} else {
+				c.DrawFallbackAlbumArt(curX, covY, covSz, 5.5*s, accent)
+			}
+			curX += covSz + 6*s
 		}
-		curX += covSz + 6*s
 
 		eqSz := 10 * s
-		c.DrawMediaEqualizer(curX, (ch-3*s-eqSz)/2, eqSz, w.animTick, playing, accent)
+		eqTopY := (ch - 3*s - eqSz) / 2
+		if vinylMode {
+			eqTopY = (ch - eqSz) / 2
+		}
+		c.DrawMediaEqualizer(curX, eqTopY, eqSz, w.animTick, playing, accent)
 		curX += eqSz + 5*s
 
-		titleW := playR.X - curX - 4*s
+		titleRightLimit := playR.X - 4*s
+		if showMicMuted {
+			mbW := 20 * s
+			mbH := 18 * s
+			mbX := playR.X - 4*s - mbW
+			mbY := (ch - 3*s - mbH) / 2
+			if vinylMode {
+				mbY = (ch - mbH) / 2
+			}
+			w.micBadgeR = rectF{X: mbX, Y: mbY, W: mbW, H: mbH}
+			c.FillRoundedRect(mbX, mbY, mbW, mbH, mbH/2, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 42))
+			c.StrokeRoundedRect(mbX, mbY, mbW, mbH, mbH/2, 0.8*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 145))
+			c.DrawMediaMicIcon(mbX+4*s, mbY+3*s, 12*s, true, pal.critical)
+			titleRightLimit = mbX - 4*s
+		}
+
+		titleW := titleRightLimit - curX
 		if titleW > 20*s {
 			fontFam, gdiW := resolveUIFont(fwSemibold)
 			fullW := c.measureTextFace(fontFam, title, 11.5*s, gdiW)
@@ -1094,7 +1155,11 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 					off = computeMarqueeOffset(marqueeElapsed, fullW-titleW, 24*s)
 				}
 			}
-			c.DrawTextAlphaMarquee(tbFont, title, curX, 0, titleW, ch-3*s, 11.5*s, fwSemibold, fg, off, 10*s)
+			titleH := ch - 3*s
+			if vinylMode {
+				titleH = ch
+			}
+			c.DrawTextAlphaMarquee(tbFont, title, curX, 0, titleW, titleH, 11.5*s, fwSemibold, fg, off, 10*s)
 		}
 
 		// Play/Pause button
@@ -1111,17 +1176,84 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 			c.DrawMediaPlayIcon(playR.X+(playR.W-icSz)/2, playR.Y+(playR.H-icSz)/2, icSz, fg)
 		}
 	} else {
-		// Standard Borderless Now Playing (State 1 & 2): 26x26 cover + Title/EQ + Artist·App + inline ⏮ ⏸ ⏭
-		covSz := 26 * s
-		covY := (ch - 3*s - covSz) / 2
-		if hasActive && sn.Active.Thumb != nil {
-			c.DrawRoundedNRGBA(sn.Active.Thumb, curX, covY, covSz, covSz, 6*s)
+		// Standard Borderless Now Playing (State 1 & 2): cover (or spinning vinyl + ring) + Title/EQ + Artist·App + optional headset battery pill + inline ⏮ ⏸ ⏭
+		if vinylMode {
+			covSz := 28 * s
+			covY := (ch - covSz) / 2
+			vcx := curX + covSz/2
+			vcy := covY + covSz/2
+			c.DrawCircularProgressRing(vcx, vcy, covSz/2-0.8*s, 1.9*s, progress, ringTrackCol, ringFillCol)
+			c.DrawVinylAlbumArt(sn.Active.Thumb, vcx, vcy, covSz/2-2.8*s, w.vinyl.angleRad, accent, lightTaskbar)
+			curX += covSz + 7*s
 		} else {
-			c.DrawFallbackAlbumArt(curX, covY, covSz, 6*s, accent)
+			covSz := 26 * s
+			covY := (ch - 3*s - covSz) / 2
+			if hasActive && sn.Active.Thumb != nil {
+				c.DrawRoundedNRGBA(sn.Active.Thumb, curX, covY, covSz, covSz, 6*s)
+			} else {
+				c.DrawFallbackAlbumArt(curX, covY, covSz, 6*s, accent)
+			}
+			curX += covSz + 8*s
 		}
-		curX += covSz + 8*s
 
-		textW := prevR.X - curX - 4*s
+		// Optional Muted Mic badge + Vylt Audio Headset Battery pill tucked cleanly before transport controls
+		textRightLimit := prevR.X - 4*s
+		if showMicMuted {
+			mbW := 22 * s
+			mbH := 18 * s
+			mbX := textRightLimit - mbW
+			mbY := (ch - 3*s - mbH) / 2
+			if vinylMode {
+				mbY = (ch - mbH) / 2
+			}
+			if mbX-curX >= 48*s {
+				w.micBadgeR = rectF{X: mbX, Y: mbY, W: mbW, H: mbH}
+				c.FillRoundedRect(mbX, mbY, mbW, mbH, mbH/2, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 42))
+				c.StrokeRoundedRect(mbX, mbY, mbW, mbH, mbH/2, 0.85*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 150))
+				c.DrawMediaMicIcon(mbX+5*s, mbY+3*s, 12*s, true, pal.critical)
+				textRightLimit = mbX - 5*s
+			}
+		}
+		if matchedDev, ok := w.matchedAudioBattery(sn); ok {
+			batTxt := fmt.Sprintf("%d%%", matchedDev.EffectiveLevel())
+			bCol := pal.accent
+			if matchedDev.State == battery.StateFull {
+				bCol = pal.success
+			} else if matchedDev.EffectiveLevel() <= 15 && matchedDev.State == battery.StateDischarging {
+				bCol = pal.critical
+			} else if hasAlbumAccent {
+				bCol = accent
+			}
+			fontFam, gdiW := resolveUIFont(fwSemibold)
+			txtW := c.measureTextFace(fontFam, batTxt, 9.5*s, gdiW)
+			icW := 10 * s
+			pillW := 5*s + icW + 3*s + txtW + 5*s
+			if matchedDev.State == battery.StateCharging {
+				pillW += 7 * s
+			}
+			if textRightLimit-pillW-2*s-curX >= 52*s {
+				pillH := 18 * s
+				pillX := textRightLimit - pillW
+				pillY := (ch - 3*s - pillH) / 2
+				if vinylMode {
+					pillY = (ch - pillH) / 2
+				}
+				pillAlpha := uint8(34)
+				if lightTaskbar {
+					pillAlpha = 28
+				}
+				c.FillRoundedRect(pillX, pillY, pillW, pillH, pillH/2, rgbaCol(bCol.R, bCol.G, bCol.B, pillAlpha))
+				c.StrokeRoundedRect(pillX, pillY, pillW, pillH, pillH/2, 0.8*s, rgbaCol(bCol.R, bCol.G, bCol.B, 78))
+				c.DrawDeviceIcon(matchedDev.Type, pillX+5*s, pillY+(pillH-icW)/2, icW, bCol)
+				c.DrawTextAlpha(tbFont, batTxt, pillX+5*s+icW+3*s, pillY+1.5*s, txtW+2*s, pillH-2*s, 9.5*s, fwSemibold, bCol, dtLeft)
+				if matchedDev.State == battery.StateCharging {
+					c.DrawBoltIcon(pillX+pillW-10.5*s, pillY+(pillH-8*s)/2, 8*s, bCol)
+				}
+				textRightLimit = pillX - 5*s
+			}
+		}
+
+		textW := textRightLimit - curX
 		if textW > 24*s {
 			eqSz := 9.5 * s
 			eqGap := 6 * s
@@ -1131,6 +1263,9 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 			}
 			// Title row + smooth edge-faded marquee + inline live equalizer
 			titleTop := 2.5 * s
+			if vinylMode {
+				titleTop = 3.5 * s
+			}
 			fontFam, gdiW := resolveUIFont(fwSemibold)
 			measured := c.measureTextFace(fontFam, title, 11.4*s, gdiW)
 			var off float32
@@ -1142,11 +1277,15 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 			}
 			c.DrawTextAlphaMarquee(tbFont, title, curX, titleTop, titleMaxW, 15*s, 11.4*s, fwSemibold, fg, off, 10*s)
 			eqX := curX + min32(measured, titleMaxW) + eqGap
-			if eqX+eqSz <= prevR.X-3*s && hasActive {
+			if eqX+eqSz <= textRightLimit && hasActive {
 				c.DrawMediaEqualizer(eqX, titleTop+2.5*s, eqSz, w.animTick, playing, accent)
 			}
 			// Subtitle (Artist · App)
-			c.DrawTextAlpha(tbFont, sub, curX, 16.5*s, textW, 13.5*s, 9.8*s, fwRegular, muted, dtLeft)
+			subTop := 16.5 * s
+			if vinylMode {
+				subTop = 17.5 * s
+			}
+			c.DrawTextAlpha(tbFont, sub, curX, subTop, textW, 13.5*s, 9.8*s, fwRegular, muted, dtLeft)
 		}
 
 		// Inline Prev / Play-Pause / Next controls
@@ -1193,26 +1332,28 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 
 	w.marqueeOverflow = titleOverflow
 
-	// Bottom 2px progress hairline
-	barPad := 6 * s
-	barW := cw - barPad*2
-	barH := 2 * s
-	barY := ch - barH - 0.8*s
-	trackCol := rgbaCol(255, 255, 255, 34)
-	if lightTaskbar {
-		trackCol = rgbaCol(24, 24, 27, 30)
-	}
-	c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
-	if hasActive && progress > 0.005 {
-		fillAlpha := uint8(205)
-		if hovered {
-			fillAlpha = 255
+	// Bottom 2px progress hairline (replaced by circular ring around vinyl in Vinyl Spin mode)
+	if !vinylMode {
+		barPad := 6 * s
+		barW := cw - barPad*2
+		barH := 2 * s
+		barY := ch - barH - 0.8*s
+		trackCol := rgbaCol(255, 255, 255, 34)
+		if lightTaskbar {
+			trackCol = rgbaCol(24, 24, 27, 30)
 		}
-		c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
+		c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
+		if hasActive && progress > 0.005 {
+			fillAlpha := uint8(205)
+			if hovered {
+				fillAlpha = 255
+			}
+			c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
+		}
 	}
 }
 
-func (w *MediaWidget) showContextMenu() {
+func (w *MediaWidget) showContextMenu(hwnd uintptr) {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
 		return
@@ -1227,27 +1368,48 @@ func (w *MediaWidget) showContextMenu() {
 		ptr, _ := syscall.UTF16PtrFromString(text)
 		procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(ptr)))
 	}
+	chk := func(on bool) uintptr {
+		if on {
+			return mfString | mfChecked
+		}
+		return mfString | mfUnchecked
+	}
 
 	tr := i18n.T()
 	c := w.cfg.Get()
-	compactFlag := uintptr(mfString | mfUnchecked)
-	if c.MediaCompact {
-		compactFlag = mfString | mfChecked
-	}
-	autoHideFlag := uintptr(mfString | mfUnchecked)
-	if c.MediaAutoHide {
-		autoHideFlag = mfString | mfChecked
-	}
-	lockFlag := uintptr(mfString | mfUnchecked)
-	if c.TaskbarLocked {
-		lockFlag = mfString | mfChecked
-	}
 
 	appendItem(mfString, cmdMediaOpenPanel, tr.MediaTitle)
+	if w.mediaMgr != nil {
+		sn := w.mediaMgr.Snapshot()
+		if sn.HasMic() {
+			micLbl := tr.MediaMicMuteMenu
+			if sn.MicMuted {
+				micLbl = tr.MediaMicUnmuteMenu
+			}
+			appendItem(chk(sn.MicMuted), cmdMediaMicMute, micLbl)
+		}
+	}
 	appendItem(mfSeparator, 0, "")
-	appendItem(compactFlag, cmdMediaCompact, tr.MenuMediaCompact)
-	appendItem(autoHideFlag, cmdMediaAutoHide, tr.MediaAutoHideLabel)
-	appendItem(lockFlag, cmdMediaLockPos, tr.MenuLockBarPos)
+	appendItem(chk(c.MediaCompact), cmdMediaCompact, tr.MenuMediaCompact)
+	appendItem(chk(c.MediaVinylMode), cmdMediaVinyl, tr.MenuMediaVinyl)
+	appendItem(chk(c.MediaAudioBattery), cmdMediaAudioBatt, tr.MenuMediaAudioBatt)
+	appendItem(chk(c.MediaShowMicBadge), cmdMediaMicBadge, tr.MediaMicBadgeLabel)
+	appendItem(chk(c.MediaAutoHide), cmdMediaAutoHide, tr.MediaAutoHideLabel)
+	appendItem(mfSeparator, 0, "")
+	posMenu, _, _ := procCreatePopupMenu.Call()
+	if posMenu != 0 {
+		defer procDestroyMenu.Call(posMenu)
+		appendSub := func(id uintptr, label string, checked bool) {
+			p, _ := syscall.UTF16PtrFromString(label)
+			procAppendMenuW.Call(posMenu, chk(checked), id, uintptr(unsafe.Pointer(p)))
+		}
+		appendSub(cmdMediaPosAuto, tr.MenuPosAuto, c.MediaPosPreset == "" && !w.cfg.HasCustomMediaPos())
+		appendSub(cmdMediaPosLeft, tr.MenuPosLeft, c.MediaPosPreset == "left")
+		appendSub(cmdMediaPosRight, tr.MenuPosRight, c.MediaPosPreset == "right")
+		pLbl, _ := syscall.UTF16PtrFromString(tr.MenuSubPosition)
+		procAppendMenuW.Call(menu, mfPopup|mfString, posMenu, uintptr(unsafe.Pointer(pLbl)))
+	}
+	appendItem(chk(c.TaskbarLocked), cmdMediaLockPos, tr.MenuLockBarPos)
 	appendItem(mfString, cmdMediaResetPos, tr.MenuResetMediaPos)
 	appendItem(mfSeparator, 0, "")
 	appendItem(mfString, cmdMediaSettings, tr.MenuSettings)
@@ -1255,7 +1417,7 @@ func (w *MediaWidget) showContextMenu() {
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	procSetForegroundWindow.Call(w.hwnd)
+	procSetForegroundWindow.Call(hwnd)
 
 	cmd, _, _ := procTrackPopupMenu.Call(
 		menu,
@@ -1263,28 +1425,62 @@ func (w *MediaWidget) showContextMenu() {
 		uintptr(pt.X),
 		uintptr(pt.Y),
 		0,
-		w.hwnd,
+		hwnd,
 		0,
 	)
-	procPostMessageW.Call(w.hwnd, wmNull, 0, 0)
+	procPostMessageW.Call(hwnd, wmNull, 0, 0)
+
+	peer := w.findPeerByHwnd(hwnd)
+	anchorX, anchorY, monH := w.curX, w.curY, w.monitorH
+	anchorW, anchorH, anchorEdge := w.curW, w.curH, w.edge
+	if peer != nil {
+		anchorX, anchorY, monH = peer.curX, peer.curY, peer.monitorH
+		anchorW, anchorH, anchorEdge = peer.curW, peer.curH, peer.edge
+	}
 
 	switch cmd {
 	case cmdMediaOpenPanel:
 		if w.onToggleFlyout != nil {
-			ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
-			w.onToggleFlyout(ax, ay, w.monitorH)
+			ax, ay := widgetAnchorPoint(anchorX, anchorY, anchorW, anchorH, anchorEdge)
+			w.onToggleFlyout(ax, ay, monH)
 		}
+	case cmdMediaMicMute:
+		if w.mediaMgr != nil {
+			w.mediaMgr.ToggleMicMute()
+		}
+	case cmdMediaMicBadge:
+		_ = w.cfg.SetMediaShowMicBadge(!c.MediaShowMicBadge)
+		w.SyncAndShow()
 	case cmdMediaCompact:
 		w.ToggleCompact()
+	case cmdMediaVinyl:
+		_ = w.cfg.SetMediaVinylMode(!c.MediaVinylMode)
+		w.SyncAndShow()
+		if activeMediaFlyout != nil {
+			activeMediaFlyout.RefreshTheme()
+		}
+	case cmdMediaAudioBatt:
+		_ = w.cfg.SetMediaAudioBattery(!c.MediaAudioBattery)
+		w.SyncAndShow()
 	case cmdMediaAutoHide:
 		_ = w.cfg.SetMediaAutoHide(!c.MediaAutoHide)
 		w.SyncAndShow()
+		coordinateTaskbarWidgets("media")
+	case cmdMediaPosAuto:
+		w.SetPositionPreset("")
+	case cmdMediaPosLeft:
+		w.SetPositionPreset("left")
+	case cmdMediaPosRight:
+		w.SetPositionPreset("right")
 	case cmdMediaLockPos:
 		_ = w.cfg.SetTaskbarLocked(!c.TaskbarLocked)
 	case cmdMediaResetPos:
 		w.ResetPosition()
 	case cmdMediaSettings:
-		if w.onOpenSettings != nil {
+		if peer != nil && activeApp != nil && activeApp.flyout != nil {
+			ax, ay := widgetAnchorPoint(anchorX, anchorY, anchorW, anchorH, anchorEdge)
+			activeApp.flyout.ShowSettingsAt(ax, ay, monH)
+		} else if w.onOpenSettings != nil {
 			w.onOpenSettings()
 		}
 	case cmdMediaHide:
@@ -1292,7 +1488,13 @@ func (w *MediaWidget) showContextMenu() {
 	}
 }
 
-func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32, edge taskbarEdge, monH uintptr, s float32) {
+func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32, edge taskbarEdge, monH uintptr, s float32, compact bool, micBadgeR rectF) {
+	if micBadgeR.W > 0 && micBadgeR.H > 0 && (hitArea{R: micBadgeR}).contains(mx, my) {
+		if w.mediaMgr != nil {
+			w.mediaMgr.ToggleMicMute()
+		}
+		return
+	}
 	hasMedia := w.mediaMgr != nil && w.mediaMgr.Snapshot().HasMedia()
 	if !hasMedia {
 		if w.onToggleFlyout != nil {
@@ -1301,7 +1503,7 @@ func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32
 		}
 		return
 	}
-	btn := w.hitTestBtnOriented(mx, my, float32(cw), float32(ch), s, w.isCompact(), edge.isVertical())
+	btn := w.hitTestBtnOriented(mx, my, float32(cw), float32(ch), s, compact, edge.isVertical())
 	switch btn {
 	case "prev":
 		if w.mediaMgr != nil {
@@ -1395,66 +1597,25 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
 			}
 			return 0
+		case wmSetCursor:
+			setTaskbarWidgetCursor(peer.dragging, peer.dragMoved, peer.edge.isVertical())
+			return 1
 		case wmMouseMove:
 			mx := float32(int16(lParam & 0xFFFF))
 			my := float32(int16((lParam >> 16) & 0xFFFF))
 			if !peer.tracking {
-				tme := trackMouseEventStruct{
-					CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
-					DwFlags:   tmeLeave,
-					HwndTrack: hwnd,
-				}
-				procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+				beginTrackMouseLeave(hwnd)
 				peer.tracking = true
 			}
 			if peer.dragging {
-				var pt point
-				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-				if peer.edge.isVertical() {
-					dy := pt.Y - peer.dragStartPt.Y
-					if dy > 5 || dy < -5 {
-						peer.dragMoved = true
-					}
-					if peer.dragMoved {
-						if peer.pressedBtn != "" {
-							peer.pressedBtn = ""
-							if w.mediaMgr != nil {
-								w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
-							}
-						}
-						newY := peer.dragStartWin + dy
-						if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
-							bounds := probeTaskbarSafeBounds(tb, peer.curH, peer.scale)
-							sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, true)
-							newY = snapTaskbarDragX(newY, peer.curH, bounds, sib, peer.scale)
-						}
-						peer.curY = newY
-						procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(peer.curX), uintptr(newY), 0, 0, swpNoSize|swpNoActivate)
-					}
-				} else {
-					dx := pt.X - peer.dragStartPt.X
-					if dx > 5 || dx < -5 {
-						peer.dragMoved = true
-					}
-					if peer.dragMoved {
-						if peer.pressedBtn != "" {
-							peer.pressedBtn = ""
-							if w.mediaMgr != nil {
-								w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
-							}
-						}
-						newX := peer.dragStartWin + dx
-						if tb, ok := findTaskbarForHwnd(peer.taskbarHwnd); ok {
-							bounds := probeTaskbarSafeBounds(tb, peer.curW, peer.scale)
-							sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, false)
-							newX = snapTaskbarDragX(newX, peer.curW, bounds, sib, peer.scale)
-						}
-						peer.curX = newX
-						procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(peer.curY), 0, 0, swpNoSize|swpNoActivate)
+				if moved, justStarted := peer.stepDrag("media", hwnd, peer.taskbarHwnd, &peer.curX, &peer.curY, peer.curW, peer.curH, peer.edge, peer.scale, w.isLocked()); moved && (justStarted || peer.pressedBtn != "") {
+					peer.pressedBtn = ""
+					if w.mediaMgr != nil {
+						w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
 					}
 				}
 			} else {
-				btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact(), peer.edge.isVertical())
+				btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact() || peer.autoCompact, peer.edge.isVertical())
 				needRedraw := !peer.hovered || peer.hoverBtn != btn
 				peer.hovered = true
 				peer.hoverBtn = btn
@@ -1487,30 +1648,18 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			if w.mediaMgr != nil {
 				sn := w.mediaMgr.Snapshot()
 				if sn.HasMedia() {
-					btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact(), peer.edge.isVertical())
+					btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact() || peer.autoCompact, peer.edge.isVertical())
 					if btn == "prev" || btn == "play" || btn == "next" {
 						peer.pressedBtn = btn
 						w.updatePeerSurface(peer, sn)
 					}
 				}
 			}
-			if !w.isLocked() {
-				var pt point
-				procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-				peer.dragging = true
-				peer.dragMoved = false
-				peer.dragStartPt = pt
-				if peer.edge.isVertical() {
-					peer.dragStartWin = peer.curY
-				} else {
-					peer.dragStartWin = peer.curX
-				}
-				procSetCapture.Call(hwnd)
-			}
+			peer.beginDrag(hwnd, peer.curX, peer.curY, peer.edge, w.isLocked())
 			return 0
 		case wmCaptureChanged:
-			peer.dragging = false
-			if peer.pressedBtn != "" {
+			wasMoved := peer.cancelDrag()
+			if peer.pressedBtn != "" || wasMoved {
 				peer.pressedBtn = ""
 				if w.mediaMgr != nil {
 					w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
@@ -1521,33 +1670,32 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			w.HideTooltip()
 			wasPressed := peer.pressedBtn != ""
 			peer.pressedBtn = ""
-			if peer.dragging {
-				procReleaseCapture.Call()
-				peer.dragging = false
-				if peer.dragMoved {
-					if w.cfg != nil {
-						pos := int(peer.curX)
-						if peer.edge.isVertical() {
-							pos = int(peer.curY)
-						}
-						_ = w.cfg.SetMediaWidgetXFor(peer.targetIndex, peer.isPrimary, pos)
-					}
-					return 0
+			var saveX func(int, bool, int) error
+			var saveAnchor func(int, config.WidgetAnchor) error
+			if w.cfg != nil {
+				saveX = w.cfg.SetMediaWidgetXFor
+				saveAnchor = w.cfg.SetMediaAnchorFor
+			}
+			if peer.endDrag("media", peer.targetIndex, peer.isPrimary, peer.taskbarHwnd, peer.curX, peer.curY, peer.curW, peer.curH, peer.edge, peer.scale, saveX, saveAnchor, func() {
+				if w.mediaMgr != nil {
+					w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
 				}
+			}) {
+				return 0
 			}
 			if wasPressed && w.mediaMgr != nil {
 				w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
 			}
 			mx := float32(int16(lParam & 0xFFFF))
 			my := float32(int16((lParam >> 16) & 0xFFFF))
-			w.handleClick(mx, my, peer.curW, peer.curH, peer.curX, peer.curY, peer.edge, peer.monitorH, peer.scale)
+			w.handleClick(mx, my, peer.curW, peer.curH, peer.curX, peer.curY, peer.edge, peer.monitorH, peer.scale, w.isCompact() || peer.autoCompact, peer.micBadgeR)
 			return 0
 		case wmMButtonUp:
 			w.ToggleCompact()
 			return 0
 		case wmRButtonUp:
 			w.HideTooltip()
-			w.showContextMenu()
+			w.showContextMenu(hwnd)
 			return 0
 		case wmMouseWheel:
 			delta := int16((wParam >> 16) & 0xFFFF)
@@ -1593,66 +1741,25 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			w.updateLayeredSurface(w.mediaMgr.Snapshot())
 		}
 		return 0
+	case wmSetCursor:
+		setTaskbarWidgetCursor(w.dragging, w.dragMoved, w.edge.isVertical())
+		return 1
 	case wmMouseMove:
 		mx := float32(int16(lParam & 0xFFFF))
 		my := float32(int16((lParam >> 16) & 0xFFFF))
 		if !w.tracking {
-			tme := trackMouseEventStruct{
-				CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
-				DwFlags:   tmeLeave,
-				HwndTrack: hwnd,
-			}
-			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+			beginTrackMouseLeave(hwnd)
 			w.tracking = true
 		}
 		if w.dragging {
-			var pt point
-			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-			if w.edge.isVertical() {
-				dy := pt.Y - w.dragStartPt.Y
-				if dy > 5 || dy < -5 {
-					w.dragMoved = true
-				}
-				if w.dragMoved {
-					if w.pressedBtn != "" {
-						w.pressedBtn = ""
-						if w.mediaMgr != nil {
-							w.updateLayeredSurface(w.mediaMgr.Snapshot())
-						}
-					}
-					newY := w.dragStartWin + dy
-					if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
-						bounds := probeTaskbarSafeBounds(tb, w.curH, w.scale)
-						sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, true)
-						newY = snapTaskbarDragX(newY, w.curH, bounds, sib, w.scale)
-					}
-					w.curY = newY
-					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(w.curX), uintptr(newY), 0, 0, swpNoSize|swpNoActivate)
-				}
-			} else {
-				dx := pt.X - w.dragStartPt.X
-				if dx > 5 || dx < -5 {
-					w.dragMoved = true
-				}
-				if w.dragMoved {
-					if w.pressedBtn != "" {
-						w.pressedBtn = ""
-						if w.mediaMgr != nil {
-							w.updateLayeredSurface(w.mediaMgr.Snapshot())
-						}
-					}
-					newX := w.dragStartWin + dx
-					if tb, ok := findTaskbarForHwnd(w.taskbarHwnd); ok {
-						bounds := probeTaskbarSafeBounds(tb, w.curW, w.scale)
-						sib := siblingAxisSpanForTaskbar(true, tb.Hwnd, false)
-						newX = snapTaskbarDragX(newX, w.curW, bounds, sib, w.scale)
-					}
-					w.curX = newX
-					procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(newX), uintptr(w.curY), 0, 0, swpNoSize|swpNoActivate)
+			if moved, justStarted := w.stepDrag("media", hwnd, w.taskbarHwnd, &w.curX, &w.curY, w.curW, w.curH, w.edge, w.scale, w.isLocked()); moved && (justStarted || w.pressedBtn != "") {
+				w.pressedBtn = ""
+				if w.mediaMgr != nil {
+					w.updateLayeredSurface(w.mediaMgr.Snapshot())
 				}
 			}
 		} else {
-			btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact(), w.edge.isVertical())
+			btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact() || w.autoCompact, w.edge.isVertical())
 			needRedraw := !w.hovered || w.hoverBtn != btn
 			w.hovered = true
 			w.hoverBtn = btn
@@ -1685,30 +1792,18 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		if w.mediaMgr != nil {
 			sn := w.mediaMgr.Snapshot()
 			if sn.HasMedia() {
-				btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact(), w.edge.isVertical())
+				btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact() || w.autoCompact, w.edge.isVertical())
 				if btn == "prev" || btn == "play" || btn == "next" {
 					w.pressedBtn = btn
 					w.updateLayeredSurface(sn)
 				}
 			}
 		}
-		if !w.isLocked() {
-			var pt point
-			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-			w.dragging = true
-			w.dragMoved = false
-			w.dragStartPt = pt
-			if w.edge.isVertical() {
-				w.dragStartWin = w.curY
-			} else {
-				w.dragStartWin = w.curX
-			}
-			procSetCapture.Call(hwnd)
-		}
+		w.beginDrag(hwnd, w.curX, w.curY, w.edge, w.isLocked())
 		return 0
 	case wmCaptureChanged:
-		w.dragging = false
-		if w.pressedBtn != "" {
+		wasMoved := w.cancelDrag()
+		if w.pressedBtn != "" || wasMoved {
 			w.pressedBtn = ""
 			if w.mediaMgr != nil {
 				w.updateLayeredSurface(w.mediaMgr.Snapshot())
@@ -1719,26 +1814,25 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		w.HideTooltip()
 		wasPressed := w.pressedBtn != ""
 		w.pressedBtn = ""
-		if w.dragging {
-			procReleaseCapture.Call()
-			w.dragging = false
-			if w.dragMoved {
-				if w.cfg != nil {
-					pos := int(w.curX)
-					if w.edge.isVertical() {
-						pos = int(w.curY)
-					}
-					_ = w.cfg.SetMediaWidgetXFor(w.targetIndex, w.isPrimary, pos)
-				}
-				return 0
+		var saveX func(int, bool, int) error
+		var saveAnchor func(int, config.WidgetAnchor) error
+		if w.cfg != nil {
+			saveX = w.cfg.SetMediaWidgetXFor
+			saveAnchor = w.cfg.SetMediaAnchorFor
+		}
+		if w.endDrag("media", w.targetIndex, w.isPrimary, w.taskbarHwnd, w.curX, w.curY, w.curW, w.curH, w.edge, w.scale, saveX, saveAnchor, func() {
+			if w.mediaMgr != nil {
+				w.updateLayeredSurface(w.mediaMgr.Snapshot())
 			}
+		}) {
+			return 0
 		}
 		if wasPressed && w.mediaMgr != nil {
 			w.updateLayeredSurface(w.mediaMgr.Snapshot())
 		}
 		mx := float32(int16(lParam & 0xFFFF))
 		my := float32(int16((lParam >> 16) & 0xFFFF))
-		w.handleClick(mx, my, w.curW, w.curH, w.curX, w.curY, w.edge, w.monitorH, w.scale)
+		w.handleClick(mx, my, w.curW, w.curH, w.curX, w.curY, w.edge, w.monitorH, w.scale, w.isCompact() || w.autoCompact, w.micBadgeR)
 		return 0
 	case wmMButtonUp:
 		w.HideTooltip()
@@ -1746,7 +1840,7 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		return 0
 	case wmRButtonUp:
 		w.HideTooltip()
-		w.showContextMenu()
+		w.showContextMenu(hwnd)
 		return 0
 	case wmMouseWheel:
 		delta := int16((wParam >> 16) & 0xFFFF)
@@ -1776,11 +1870,14 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 					w.animTick++
 				}
 				sn := w.mediaMgr.Snapshot()
+				playing := sn.Active != nil && sn.Active.Status == media.StatusPlaying
+				if w.isVinylMode() {
+					w.vinyl.step(playing, time.Now())
+				}
 				w.updateLayeredSurface(sn)
 				for _, p := range w.peers {
 					w.updatePeerSurface(p, sn)
 				}
-				playing := sn.Active != nil && sn.Active.Status == media.StatusPlaying
 				w.syncAnimTimer(playing)
 			}
 		case timerMediaTooltipDwell:

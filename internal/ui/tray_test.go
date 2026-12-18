@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"vylt/internal/battery"
+	"vylt/internal/brand"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
 	"vylt/internal/updater"
@@ -656,6 +657,30 @@ func TestThemeMultiMonitorAndToastHelpers(t *testing.T) {
 	xml := buildToastXML("Vylt & Test", "Mouse <15%>", "open", []toastButton{{Label: "Adiar 1h", Arguments: "snooze:m1"}})
 	if !strings.Contains(xml, "Vylt &amp; Test") || !strings.Contains(xml, "Mouse &lt;15%&gt;") || !strings.Contains(xml, `arguments="snooze:m1"`) {
 		t.Fatalf("unexpected toast XML: %s", xml)
+	}
+	xmlWithIcon := buildToastXMLWithIcon("Bateria baixa", "Mouse 15%", "open", "file:///C:/Vylt/vylt-toast-low.png", nil)
+	if !strings.Contains(xmlWithIcon, `<image placement="appLogoOverride" src="file:///C:/Vylt/vylt-toast-low.png"/>`) {
+		t.Fatalf("expected appLogoOverride image in toast XML: %s", xmlWithIcon)
+	}
+	if toastMoodFromTag("low_mouse1") == toastMoodFromTag("full_mouse1") {
+		t.Fatalf("expected low and full toast tags to map to distinct Bento-Bot moods")
+	}
+
+	// Verify SPI_GETCLIENTAREAANIMATION reduced-motion behavior freezes animated frames
+	off := false
+	sysAnimOverride = &off
+	defer func() { sysAnimOverride = nil }()
+	f := &Flyout{mascotTick: 17}
+	if fr := f.mascotAnimFrame(brand.MoodDefault); fr != 0 {
+		t.Fatalf("expected reduced-motion MoodDefault frame=0, got %d", fr)
+	}
+	if fr := f.mascotAnimFrame(brand.MoodHover); fr != 5 {
+		t.Fatalf("expected reduced-motion MoodHover settled frame=5, got %d", fr)
+	}
+	on := true
+	sysAnimOverride = &on
+	if fr := f.mascotAnimFrame(brand.MoodDefault); fr != 17 {
+		t.Fatalf("expected normal-motion MoodDefault frame=17, got %d", fr)
 	}
 }
 

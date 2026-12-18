@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"vylt/internal/wincom"
 )
 
 var (
@@ -92,16 +94,7 @@ func deleteHString(hs uintptr) {
 }
 
 func readHString(hs uintptr) string {
-	if hs == 0 {
-		return ""
-	}
-	var length uint32
-	ptr, _, _ := procWindowsGetStringRawBuf.Call(hs, uintptr(unsafe.Pointer(&length)))
-	if ptr == 0 || length == 0 {
-		return ""
-	}
-	slice := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), length)
-	return syscall.UTF16ToString(slice)
+	return wincom.HStringToString(hs)
 }
 
 // awaitAsyncOp waits for a WinRT IAsyncOperation<T> or IAsyncOperationWithProgress<T,P> to complete.
@@ -115,12 +108,10 @@ func awaitAsyncOp(op uintptr, timeout time.Duration) bool {
 	}
 	defer comRelease(info)
 
-	iVtbl := (*comObject)(unsafe.Pointer(info)).vtbl
 	deadline := time.Now().Add(timeout)
 	for {
 		var status uint32
-		hr, _, _ := syscall.SyscallN(iVtbl[7], info, uintptr(unsafe.Pointer(&status))) // get_Status
-		if hr != 0 {
+		if wincom.Call(info, 7, uintptr(unsafe.Pointer(&status))) != 0 { // get_Status
 			return false
 		}
 		if status == asyncStatusComplete {
@@ -130,7 +121,7 @@ func awaitAsyncOp(op uintptr, timeout time.Duration) bool {
 			return false
 		}
 		if time.Now().After(deadline) {
-			syscall.SyscallN(iVtbl[9], info) // Cancel
+			wincom.Call(info, 9) // Cancel
 			return false
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -150,9 +141,7 @@ func awaitAsyncPtr(op uintptr, withProgress bool, timeout time.Duration) uintptr
 		slot = 10
 	}
 	var result uintptr
-	vtbl := (*comObject)(unsafe.Pointer(op)).vtbl
-	hr, _, _ := syscall.SyscallN(vtbl[slot], op, uintptr(unsafe.Pointer(&result)))
-	if hr != 0 {
+	if wincom.Call(op, slot, uintptr(unsafe.Pointer(&result))) != 0 {
 		return 0
 	}
 	return result
@@ -167,9 +156,7 @@ func awaitAsyncBool(op uintptr, timeout time.Duration) bool {
 		return false
 	}
 	var res byte
-	vtbl := (*comObject)(unsafe.Pointer(op)).vtbl
-	hr, _, _ := syscall.SyscallN(vtbl[8], op, uintptr(unsafe.Pointer(&res)))
-	return hr == 0 && res != 0
+	return wincom.Call(op, 8, uintptr(unsafe.Pointer(&res))) == 0 && res != 0
 }
 
 type gsmtcClient struct {
@@ -214,10 +201,8 @@ func (c *gsmtcClient) ensureManager() bool {
 	}
 	defer comRelease(statics)
 
-	sVtbl := (*comObject)(unsafe.Pointer(statics)).vtbl
 	var asyncOp uintptr
-	hr, _, _ = syscall.SyscallN(sVtbl[6], statics, uintptr(unsafe.Pointer(&asyncOp))) // RequestAsync
-	if hr != 0 || asyncOp == 0 {
+	if wincom.Call(statics, 6, uintptr(unsafe.Pointer(&asyncOp))) != 0 || asyncOp == 0 { // RequestAsync
 		return false
 	}
 	c.mgr = awaitAsyncPtr(asyncOp, false, 1500*time.Millisecond)
@@ -246,10 +231,8 @@ func (c *gsmtcClient) readThumbnail(thumbRef uintptr) *image.NRGBA {
 	if thumbRef == 0 {
 		return nil
 	}
-	refVtbl := (*comObject)(unsafe.Pointer(thumbRef)).vtbl
 	var openOp uintptr
-	hr, _, _ := syscall.SyscallN(refVtbl[6], thumbRef, uintptr(unsafe.Pointer(&openOp))) // OpenReadAsync
-	if hr != 0 || openOp == 0 {
+	if wincom.Call(thumbRef, 6, uintptr(unsafe.Pointer(&openOp))) != 0 || openOp == 0 { // OpenReadAsync
 		return nil
 	}
 	stream := awaitAsyncPtr(openOp, false, 800*time.Millisecond)
@@ -268,13 +251,12 @@ func (c *gsmtcClient) readThumbnail(thumbRef uintptr) *image.NRGBA {
 	}
 	defer comRelease(ras)
 
-	rasVtbl := (*comObject)(unsafe.Pointer(ras)).vtbl
 	var size uint64
-	if hr, _, _ := syscall.SyscallN(rasVtbl[6], ras, uintptr(unsafe.Pointer(&size))); hr != 0 || size == 0 || size > 4*1024*1024 {
+	if wincom.Call(ras, 6, uintptr(unsafe.Pointer(&size))) != 0 || size == 0 || size > 4*1024*1024 {
 		return nil
 	}
 	// Reset to 0
-	syscall.SyscallN(rasVtbl[11], ras, 0) // Seek(0)
+	wincom.Call(ras, 11, 0) // Seek(0)
 
 	inStream := comQueryInterface(stream, &iidIInputStream)
 	if inStream == 0 {
@@ -286,18 +268,15 @@ func (c *gsmtcClient) readThumbnail(thumbRef uintptr) *image.NRGBA {
 	if bf == 0 {
 		return nil
 	}
-	bfVtbl := (*comObject)(unsafe.Pointer(bf)).vtbl
 	var ibuf uintptr
-	if hr, _, _ := syscall.SyscallN(bfVtbl[6], bf, uintptr(size), uintptr(unsafe.Pointer(&ibuf))); hr != 0 || ibuf == 0 { // Create(capacity)
+	if wincom.Call(bf, 6, uintptr(size), uintptr(unsafe.Pointer(&ibuf))) != 0 || ibuf == 0 { // Create(capacity)
 		return nil
 	}
 	defer comRelease(ibuf)
 
-	inVtbl := (*comObject)(unsafe.Pointer(inStream)).vtbl
 	var readOp uintptr
 	// ReadAsync(buffer, count, InputStreamOptions::None=0, &op)
-	hr, _, _ = syscall.SyscallN(inVtbl[6], inStream, ibuf, uintptr(size), 0, uintptr(unsafe.Pointer(&readOp)))
-	if hr != 0 || readOp == 0 {
+	if wincom.Call(inStream, 6, ibuf, uintptr(size), 0, uintptr(unsafe.Pointer(&readOp))) != 0 || readOp == 0 {
 		return nil
 	}
 	outBuf := awaitAsyncPtr(readOp, true, 800*time.Millisecond)
@@ -306,9 +285,8 @@ func (c *gsmtcClient) readThumbnail(thumbRef uintptr) *image.NRGBA {
 	}
 	defer comRelease(outBuf)
 
-	bufVtbl := (*comObject)(unsafe.Pointer(outBuf)).vtbl
 	var length uint32
-	if hr, _, _ := syscall.SyscallN(bufVtbl[7], outBuf, uintptr(unsafe.Pointer(&length))); hr != 0 || length == 0 || length > 4*1024*1024 {
+	if wincom.Call(outBuf, 7, uintptr(unsafe.Pointer(&length))) != 0 || length == 0 || length > 4*1024*1024 {
 		return nil
 	}
 	ba := comQueryInterface(outBuf, &iidIBufferByteAccess)
@@ -317,13 +295,12 @@ func (c *gsmtcClient) readThumbnail(thumbRef uintptr) *image.NRGBA {
 	}
 	defer comRelease(ba)
 
-	baVtbl := (*comObject)(unsafe.Pointer(ba)).vtbl
 	var rawPtr uintptr
-	if hr, _, _ := syscall.SyscallN(baVtbl[3], ba, uintptr(unsafe.Pointer(&rawPtr))); hr != 0 || rawPtr == 0 {
+	if wincom.Call(ba, 3, uintptr(unsafe.Pointer(&rawPtr))) != 0 || rawPtr == 0 {
 		return nil
 	}
 	rawBytes := make([]byte, length)
-	copy(rawBytes, unsafe.Slice((*byte)(unsafe.Pointer(rawPtr)), length))
+	copy(rawBytes, wincom.SliceBytes(rawPtr, int(length)))
 
 	return decodeThumbBytes(rawBytes)
 }
@@ -424,11 +401,10 @@ func (c *gsmtcClient) readSessionInfo(sess uintptr) SessionInfo {
 	if sess == 0 {
 		return info
 	}
-	sVtbl := (*comObject)(unsafe.Pointer(sess)).vtbl
 
 	// [6] get_SourceAppUserModelId
 	var hsID uintptr
-	if hr, _, _ := syscall.SyscallN(sVtbl[6], sess, uintptr(unsafe.Pointer(&hsID))); hr == 0 {
+	if wincom.Call(sess, 6, uintptr(unsafe.Pointer(&hsID))) == 0 {
 		info.ID = readHString(hsID)
 		deleteHString(hsID)
 	}
@@ -436,36 +412,32 @@ func (c *gsmtcClient) readSessionInfo(sess uintptr) SessionInfo {
 
 	// [9] GetPlaybackInfo
 	var pbInfo uintptr
-	if hr, _, _ := syscall.SyscallN(sVtbl[9], sess, uintptr(unsafe.Pointer(&pbInfo))); hr == 0 && pbInfo != 0 {
-		pbVtbl := (*comObject)(unsafe.Pointer(pbInfo)).vtbl
+	if wincom.Call(sess, 9, uintptr(unsafe.Pointer(&pbInfo))) == 0 && pbInfo != 0 {
 		var st int32
-		if hr2, _, _ := syscall.SyscallN(pbVtbl[7], pbInfo, uintptr(unsafe.Pointer(&st))); hr2 == 0 { // get_PlaybackStatus
+		if wincom.Call(pbInfo, 7, uintptr(unsafe.Pointer(&st))) == 0 { // get_PlaybackStatus
 			info.Status = PlaybackStatus(st)
 		}
 		var repRef uintptr
-		if hr2, _, _ := syscall.SyscallN(pbVtbl[9], pbInfo, uintptr(unsafe.Pointer(&repRef))); hr2 == 0 && repRef != 0 { // get_AutoRepeatMode (IReference<MediaPlaybackAutoRepeatMode>)
-			rv := (*comObject)(unsafe.Pointer(repRef)).vtbl
+		if wincom.Call(pbInfo, 9, uintptr(unsafe.Pointer(&repRef))) == 0 && repRef != 0 { // get_AutoRepeatMode (IReference<MediaPlaybackAutoRepeatMode>)
 			var mode int32
-			if hr3, _, _ := syscall.SyscallN(rv[6], repRef, uintptr(unsafe.Pointer(&mode))); hr3 == 0 {
+			if wincom.Call(repRef, 6, uintptr(unsafe.Pointer(&mode))) == 0 {
 				info.Repeat = RepeatMode(mode)
 			}
 			comRelease(repRef)
 		}
 		var shufRef uintptr
-		if hr2, _, _ := syscall.SyscallN(pbVtbl[11], pbInfo, uintptr(unsafe.Pointer(&shufRef))); hr2 == 0 && shufRef != 0 { // get_IsShuffleActive (IReference<bool>)
-			sv := (*comObject)(unsafe.Pointer(shufRef)).vtbl
+		if wincom.Call(pbInfo, 11, uintptr(unsafe.Pointer(&shufRef))) == 0 && shufRef != 0 { // get_IsShuffleActive (IReference<bool>)
 			var shuf byte
-			if hr3, _, _ := syscall.SyscallN(sv[6], shufRef, uintptr(unsafe.Pointer(&shuf))); hr3 == 0 {
+			if wincom.Call(shufRef, 6, uintptr(unsafe.Pointer(&shuf))) == 0 {
 				info.Shuffle = shuf != 0
 			}
 			comRelease(shufRef)
 		}
 		var ctrls uintptr
-		if hr2, _, _ := syscall.SyscallN(pbVtbl[6], pbInfo, uintptr(unsafe.Pointer(&ctrls))); hr2 == 0 && ctrls != 0 { // get_Controls
-			cv := (*comObject)(unsafe.Pointer(ctrls)).vtbl
+		if wincom.Call(pbInfo, 6, uintptr(unsafe.Pointer(&ctrls))) == 0 && ctrls != 0 { // get_Controls
 			readB := func(slot int) bool {
 				var b byte
-				if hr3, _, _ := syscall.SyscallN(cv[slot], ctrls, uintptr(unsafe.Pointer(&b))); hr3 == 0 {
+				if wincom.Call(ctrls, slot, uintptr(unsafe.Pointer(&b))) == 0 {
 					return b != 0
 				}
 				return false
@@ -484,13 +456,12 @@ func (c *gsmtcClient) readSessionInfo(sess uintptr) SessionInfo {
 
 	// [8] GetTimelineProperties
 	var tl uintptr
-	if hr, _, _ := syscall.SyscallN(sVtbl[8], sess, uintptr(unsafe.Pointer(&tl))); hr == 0 && tl != 0 {
-		tv := (*comObject)(unsafe.Pointer(tl)).vtbl
+	if wincom.Call(sess, 8, uintptr(unsafe.Pointer(&tl))) == 0 && tl != 0 {
 		var start100, end100, pos100, lastUpd100 int64
-		syscall.SyscallN(tv[6], tl, uintptr(unsafe.Pointer(&start100)))   // get_StartTime (TimeSpan = 100ns ticks)
-		syscall.SyscallN(tv[7], tl, uintptr(unsafe.Pointer(&end100)))     // get_EndTime
-		syscall.SyscallN(tv[10], tl, uintptr(unsafe.Pointer(&pos100)))    // get_Position
-		syscall.SyscallN(tv[11], tl, uintptr(unsafe.Pointer(&lastUpd100))) // get_LastUpdatedTime (DateTime = 100ns since 1601-01-01)
+		wincom.Call(tl, 6, uintptr(unsafe.Pointer(&start100)))   // get_StartTime (TimeSpan = 100ns ticks)
+		wincom.Call(tl, 7, uintptr(unsafe.Pointer(&end100)))     // get_EndTime
+		wincom.Call(tl, 10, uintptr(unsafe.Pointer(&pos100)))    // get_Position
+		wincom.Call(tl, 11, uintptr(unsafe.Pointer(&lastUpd100))) // get_LastUpdatedTime (DateTime = 100ns since 1601-01-01)
 		comRelease(tl)
 
 		if end100 > start100 {
@@ -509,13 +480,12 @@ func (c *gsmtcClient) readSessionInfo(sess uintptr) SessionInfo {
 
 	// [7] TryGetMediaPropertiesAsync
 	var mpOp uintptr
-	if hr, _, _ := syscall.SyscallN(sVtbl[7], sess, uintptr(unsafe.Pointer(&mpOp))); hr == 0 && mpOp != 0 {
+	if wincom.Call(sess, 7, uintptr(unsafe.Pointer(&mpOp))) == 0 && mpOp != 0 {
 		mp := awaitAsyncPtr(mpOp, false, 600*time.Millisecond)
 		if mp != 0 {
-			mv := (*comObject)(unsafe.Pointer(mp)).vtbl
 			readStr := func(slot int) string {
 				var hs uintptr
-				if hr2, _, _ := syscall.SyscallN(mv[slot], mp, uintptr(unsafe.Pointer(&hs))); hr2 == 0 {
+				if wincom.Call(mp, slot, uintptr(unsafe.Pointer(&hs))) == 0 {
 					s := readHString(hs)
 					deleteHString(hs)
 					return strings.TrimSpace(s)
@@ -537,7 +507,7 @@ func (c *gsmtcClient) readSessionInfo(sess uintptr) SessionInfo {
 				info.Thumb = cached
 			} else if info.Title != "" {
 				var thumbRef uintptr
-				if hr2, _, _ := syscall.SyscallN(mv[15], mp, uintptr(unsafe.Pointer(&thumbRef))); hr2 == 0 && thumbRef != 0 {
+				if wincom.Call(mp, 15, uintptr(unsafe.Pointer(&thumbRef))) == 0 && thumbRef != 0 {
 					thumb := c.readThumbnail(thumbRef)
 					comRelease(thumbRef)
 					if thumb != nil {
@@ -560,14 +530,12 @@ func (c *gsmtcClient) listSessions(selectedID string) (*SessionInfo, []SessionIn
 	if !c.ensureManager() {
 		return nil, nil
 	}
-	mVtbl := (*comObject)(unsafe.Pointer(c.mgr)).vtbl
 
 	var curID string
 	var curSess uintptr
-	if hr, _, _ := syscall.SyscallN(mVtbl[6], c.mgr, uintptr(unsafe.Pointer(&curSess))); hr == 0 && curSess != 0 { // GetCurrentSession
-		sv := (*comObject)(unsafe.Pointer(curSess)).vtbl
+	if wincom.Call(c.mgr, 6, uintptr(unsafe.Pointer(&curSess))) == 0 && curSess != 0 { // GetCurrentSession
 		var hs uintptr
-		if hr2, _, _ := syscall.SyscallN(sv[6], curSess, uintptr(unsafe.Pointer(&hs))); hr2 == 0 {
+		if wincom.Call(curSess, 6, uintptr(unsafe.Pointer(&hs))) == 0 {
 			curID = readHString(hs)
 			deleteHString(hs)
 		}
@@ -575,14 +543,13 @@ func (c *gsmtcClient) listSessions(selectedID string) (*SessionInfo, []SessionIn
 	}
 
 	var vec uintptr
-	if hr, _, _ := syscall.SyscallN(mVtbl[7], c.mgr, uintptr(unsafe.Pointer(&vec))); hr != 0 || vec == 0 { // GetSessions
+	if wincom.Call(c.mgr, 7, uintptr(unsafe.Pointer(&vec))) != 0 || vec == 0 { // GetSessions
 		return nil, nil
 	}
 	defer comRelease(vec)
 
-	vVtbl := (*comObject)(unsafe.Pointer(vec)).vtbl
 	var count uint32
-	if hr, _, _ := syscall.SyscallN(vVtbl[7], vec, uintptr(unsafe.Pointer(&count))); hr != 0 || count == 0 { // get_Size
+	if wincom.Call(vec, 7, uintptr(unsafe.Pointer(&count))) != 0 || count == 0 { // get_Size
 		return nil, nil
 	}
 	if count > 8 {
@@ -592,7 +559,7 @@ func (c *gsmtcClient) listSessions(selectedID string) (*SessionInfo, []SessionIn
 	var sessions []SessionInfo
 	for i := uint32(0); i < count; i++ {
 		var sess uintptr
-		if hr, _, _ := syscall.SyscallN(vVtbl[6], vec, uintptr(i), uintptr(unsafe.Pointer(&sess))); hr == 0 && sess != 0 { // GetAt
+		if wincom.Call(vec, 6, uintptr(i), uintptr(unsafe.Pointer(&sess))) == 0 && sess != 0 { // GetAt
 			info := c.readSessionInfo(sess)
 			comRelease(sess)
 			if info.ID != "" && (info.Title != "" || info.Status == StatusPlaying || info.Status == StatusPaused) {
@@ -641,22 +608,19 @@ func (c *gsmtcClient) findRawSession(targetID string) uintptr {
 	if !c.ensureManager() {
 		return 0
 	}
-	mVtbl := (*comObject)(unsafe.Pointer(c.mgr)).vtbl
 
 	if targetID != "" {
 		var vec uintptr
-		if hr, _, _ := syscall.SyscallN(mVtbl[7], c.mgr, uintptr(unsafe.Pointer(&vec))); hr == 0 && vec != 0 {
+		if wincom.Call(c.mgr, 7, uintptr(unsafe.Pointer(&vec))) == 0 && vec != 0 {
 			defer comRelease(vec)
-			vVtbl := (*comObject)(unsafe.Pointer(vec)).vtbl
 			var count uint32
-			syscall.SyscallN(vVtbl[7], vec, uintptr(unsafe.Pointer(&count)))
+			wincom.Call(vec, 7, uintptr(unsafe.Pointer(&count)))
 			for i := uint32(0); i < count && i < 8; i++ {
 				var sess uintptr
-				if hr2, _, _ := syscall.SyscallN(vVtbl[6], vec, uintptr(i), uintptr(unsafe.Pointer(&sess))); hr2 == 0 && sess != 0 {
-					sv := (*comObject)(unsafe.Pointer(sess)).vtbl
+				if wincom.Call(vec, 6, uintptr(i), uintptr(unsafe.Pointer(&sess))) == 0 && sess != 0 {
 					var hs uintptr
 					var id string
-					if hr3, _, _ := syscall.SyscallN(sv[6], sess, uintptr(unsafe.Pointer(&hs))); hr3 == 0 {
+					if wincom.Call(sess, 6, uintptr(unsafe.Pointer(&hs))) == 0 {
 						id = readHString(hs)
 						deleteHString(hs)
 					}
@@ -670,7 +634,7 @@ func (c *gsmtcClient) findRawSession(targetID string) uintptr {
 	}
 
 	var cur uintptr
-	if hr, _, _ := syscall.SyscallN(mVtbl[6], c.mgr, uintptr(unsafe.Pointer(&cur))); hr == 0 && cur != 0 {
+	if wincom.Call(c.mgr, 6, uintptr(unsafe.Pointer(&cur))) == 0 && cur != 0 {
 		return cur
 	}
 	return 0
@@ -683,14 +647,11 @@ func (c *gsmtcClient) execSessionMethod(targetID string, vtblSlot int, args ...u
 	}
 	defer comRelease(sess)
 
-	sVtbl := (*comObject)(unsafe.Pointer(sess)).vtbl
 	var op uintptr
-	callArgs := make([]uintptr, 0, len(args)+2)
-	callArgs = append(callArgs, sess)
+	callArgs := make([]uintptr, 0, len(args)+1)
 	callArgs = append(callArgs, args...)
 	callArgs = append(callArgs, uintptr(unsafe.Pointer(&op)))
-	hr, _, _ := syscall.SyscallN(sVtbl[vtblSlot], callArgs...)
-	if hr != 0 || op == 0 {
+	if wincom.Call(sess, vtblSlot, callArgs...) != 0 || op == 0 {
 		return false
 	}
 	return awaitAsyncBool(op, 800*time.Millisecond)

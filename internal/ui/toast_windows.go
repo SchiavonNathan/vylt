@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"unsafe"
 
 	"vylt/internal/appenv"
+	"vylt/internal/brand"
+	"vylt/internal/wincom"
 )
 
 var (
@@ -84,64 +85,24 @@ var (
 	}
 )
 
-type uiComObject struct {
-	vtbl *[32]uintptr
-}
-
 func uiComQI(obj uintptr, iid *uiWinGUID) uintptr {
-	if obj == 0 {
-		return 0
-	}
-	var out uintptr
-	vtbl := (*uiComObject)(unsafe.Pointer(obj)).vtbl
-	hr, _, _ := syscall.SyscallN(vtbl[0], obj, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
-	if hr != 0 {
-		return 0
-	}
-	return out
+	return wincom.QueryInterface(obj, unsafe.Pointer(iid))
 }
 
 func uiComRelease(obj uintptr) {
-	if obj == 0 {
-		return
-	}
-	vtbl := (*uiComObject)(unsafe.Pointer(obj)).vtbl
-	syscall.SyscallN(vtbl[2], obj)
+	wincom.Release(obj)
 }
 
 func uiCreateHString(s string) (uintptr, error) {
-	u16, err := syscall.UTF16FromString(s)
-	if err != nil {
-		return 0, err
-	}
-	var hs uintptr
-	n := uint32(0)
-	if len(u16) > 0 {
-		n = uint32(len(u16) - 1)
-	}
-	hr, _, _ := procUIWindowsCreateString.Call(uintptr(unsafe.Pointer(&u16[0])), uintptr(n), uintptr(unsafe.Pointer(&hs)))
-	if hr != 0 {
-		return 0, fmt.Errorf("WindowsCreateString hr=0x%X", hr)
-	}
-	return hs, nil
+	return wincom.CreateHString(s)
 }
 
 func uiDeleteHString(hs uintptr) {
-	if hs != 0 {
-		procUIWindowsDeleteString.Call(hs)
-	}
+	wincom.DeleteHString(hs)
 }
 
 func uiReadHString(hs uintptr) string {
-	if hs == 0 {
-		return ""
-	}
-	var length uint32
-	ptr, _, _ := procUIWindowsGetStringRaw.Call(hs, uintptr(unsafe.Pointer(&length)))
-	if ptr == 0 || length == 0 {
-		return ""
-	}
-	return syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), length))
+	return wincom.HStringToString(hs)
 }
 
 type toastHandlerVtbl struct {
@@ -188,23 +149,23 @@ func toastHandlerQI(this, riid, ppv uintptr) uintptr {
 	if ppv == 0 || riid == 0 {
 		return uiHrENoInterface
 	}
-	g := (*uiWinGUID)(unsafe.Pointer(riid))
+	g := (*uiWinGUID)(wincom.Ptr(riid))
 	if uiGuidEq(g, &uiIIDIUnknown) || uiGuidEq(g, &uiIIDIAgileObject) || uiGuidEq(g, &uiIIDToastActivatedHandler) {
-		*(*uintptr)(unsafe.Pointer(ppv)) = this
+		*(*uintptr)(wincom.Ptr(ppv)) = this
 		toastHandlerAddRef(this)
 		return uiHrSOk
 	}
-	*(*uintptr)(unsafe.Pointer(ppv)) = 0
+	*(*uintptr)(wincom.Ptr(ppv)) = 0
 	return uiHrENoInterface
 }
 
 func toastHandlerAddRef(this uintptr) uintptr {
-	obj := (*toastHandlerCOM)(unsafe.Pointer(this))
+	obj := (*toastHandlerCOM)(wincom.Ptr(this))
 	return uintptr(atomic.AddInt32(&obj.refs, 1))
 }
 
 func toastHandlerRelease(this uintptr) uintptr {
-	obj := (*toastHandlerCOM)(unsafe.Pointer(this))
+	obj := (*toastHandlerCOM)(wincom.Ptr(this))
 	return uintptr(atomic.AddInt32(&obj.refs, -1))
 }
 
@@ -219,9 +180,8 @@ func toastHandlerInvoke(this, sender, argsObj uintptr) uintptr {
 	}
 	defer uiComRelease(args)
 
-	vtbl := (*uiComObject)(unsafe.Pointer(args)).vtbl
 	var hsArgs uintptr
-	if hr, _, _ := syscall.SyscallN(vtbl[6], args, uintptr(unsafe.Pointer(&hsArgs))); hr == 0 && hsArgs != 0 {
+	if hr := wincom.Call(args, 6, uintptr(unsafe.Pointer(&hsArgs))); hr == 0 && hsArgs != 0 {
 		raw := uiReadHString(hsArgs)
 		uiDeleteHString(hsArgs)
 		action, devID := parseToastArguments(raw)
@@ -285,10 +245,21 @@ func xmlEscape(s string) string {
 
 // buildToastXML builds a Windows 11 ToastGeneric XML payload with optional interactive action buttons.
 func buildToastXML(title, body, launchArgs string, buttons []toastButton) string {
+	return buildToastXMLWithIcon(title, body, launchArgs, "", buttons)
+}
+
+// buildToastXMLWithIcon builds a Windows 11 ToastGeneric XML payload with an optional per-toast appLogoOverride icon.
+func buildToastXMLWithIcon(title, body, launchArgs, appLogoURI string, buttons []toastButton) string {
 	var b strings.Builder
 	b.WriteString(`<toast activationType="foreground" launch="`)
 	b.WriteString(xmlEscape(launchArgs))
-	b.WriteString(`"><visual><binding template="ToastGeneric"><text>`)
+	b.WriteString(`"><visual><binding template="ToastGeneric">`)
+	if appLogoURI != "" {
+		b.WriteString(`<image placement="appLogoOverride" src="`)
+		b.WriteString(xmlEscape(appLogoURI))
+		b.WriteString(`"/>`)
+	}
+	b.WriteString(`<text>`)
 	b.WriteString(xmlEscape(title))
 	b.WriteString(`</text><text>`)
 	b.WriteString(xmlEscape(body))
@@ -306,6 +277,54 @@ func buildToastXML(title, body, launchArgs string, buttons []toastButton) string
 	}
 	b.WriteString(`</toast>`)
 	return b.String()
+}
+
+var (
+	toastMoodIconMu    sync.Mutex
+	toastMoodIconCache = make(map[brand.Mood]string)
+)
+
+// toastMoodFromTag selects the Bento-Bot expression that matches the notification event.
+func toastMoodFromTag(tag string) brand.Mood {
+	if strings.HasPrefix(tag, "low_") {
+		return brand.MoodLow
+	}
+	return brand.MoodDefault
+}
+
+// ensureToastMoodIcon writes a crisp 96x96 mood-specific Bento-Bot PNG under %LocalAppData%\Vylt
+// and returns its file:/// URI for ToastGeneric appLogoOverride.
+func ensureToastMoodIcon(mood brand.Mood) string {
+	toastMoodIconMu.Lock()
+	if cached, ok := toastMoodIconCache[mood]; ok {
+		toastMoodIconMu.Unlock()
+		return cached
+	}
+	toastMoodIconMu.Unlock()
+
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		return ""
+	}
+	dir := filepath.Join(base, "Vylt")
+	_ = os.MkdirAll(dir, 0o755)
+	filename := "vylt-toast-happy.png"
+	if mood == brand.MoodLow {
+		filename = "vylt-toast-low.png"
+	} else if mood == brand.MoodCharging {
+		filename = "vylt-toast-charging.png"
+	}
+	p := filepath.Join(dir, filename)
+	if f, err := os.Create(p); err == nil {
+		_ = png.Encode(f, brand.RenderBentoBot(96, mood))
+		_ = f.Close()
+		uri := "file:///" + filepath.ToSlash(p)
+		toastMoodIconMu.Lock()
+		toastMoodIconCache[mood] = uri
+		toastMoodIconMu.Unlock()
+		return uri
+	}
+	return ""
 }
 
 func ensureToastAUMIDRegistered() {
@@ -415,15 +434,15 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 	}
 	defer uiComRelease(xmlIO)
 
-	xmlPayload := buildToastXML(title, body, "open", buttons)
+	appLogoURI := ensureToastMoodIcon(toastMoodFromTag(tag))
+	xmlPayload := buildToastXMLWithIcon(title, body, "open", appLogoURI, buttons)
 	xmlHS, err := uiCreateHString(xmlPayload)
 	if err != nil {
 		return false
 	}
 	defer uiDeleteHString(xmlHS)
 
-	xmlIOVtbl := (*uiComObject)(unsafe.Pointer(xmlIO)).vtbl
-	if hr, _, _ := syscall.SyscallN(xmlIOVtbl[6], xmlIO, xmlHS); hr != 0 {
+	if hr := wincom.Call(xmlIO, 6, xmlHS); hr != 0 {
 		return false
 	}
 
@@ -444,9 +463,8 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 	}
 	defer uiComRelease(toastFactory)
 
-	tfVtbl := (*uiComObject)(unsafe.Pointer(toastFactory)).vtbl
 	var toast uintptr
-	if hr, _, _ := syscall.SyscallN(tfVtbl[6], toastFactory, xmlDoc, uintptr(unsafe.Pointer(&toast))); hr != 0 || toast == 0 {
+	if hr := wincom.Call(toastFactory, 6, xmlDoc, uintptr(unsafe.Pointer(&toast))); hr != 0 || toast == 0 {
 		return false
 	}
 
@@ -455,13 +473,11 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 		if t2 := uiComQI(toast, &uiIIDIToastNotification2); t2 != 0 {
 			safeTag := sanitizeToastTag(tag)
 			if tagHS, err := uiCreateHString(safeTag); err == nil {
-				t2Vtbl := (*uiComObject)(unsafe.Pointer(t2)).vtbl
-				syscall.SyscallN(t2Vtbl[6], t2, tagHS) // put_Tag
+				wincom.Call(t2, 6, tagHS) // put_Tag
 				uiDeleteHString(tagHS)
 			}
 			if grpHS, err := uiCreateHString("vylt"); err == nil {
-				t2Vtbl := (*uiComObject)(unsafe.Pointer(t2)).vtbl
-				syscall.SyscallN(t2Vtbl[8], t2, grpHS) // put_Group
+				wincom.Call(t2, 8, grpHS) // put_Group
 				uiDeleteHString(grpHS)
 			}
 			uiComRelease(t2)
@@ -471,8 +487,7 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 	// Attach Activated handler for interactive buttons ("Adiar 1h", "Silenciar")
 	handlerPtr := initToastHandler()
 	var token int64
-	toastVtbl := (*uiComObject)(unsafe.Pointer(toast)).vtbl
-	syscall.SyscallN(toastVtbl[11], toast, handlerPtr, uintptr(unsafe.Pointer(&token))) // add_Activated
+	wincom.Call(toast, 11, handlerPtr, uintptr(unsafe.Pointer(&token))) // add_Activated
 
 	// 3) Obtain ToastNotifier via IToastNotificationManagerStatics::CreateToastNotifierWithId
 	mgrCls, err := uiCreateHString("Windows.UI.Notifications.ToastNotificationManager")
@@ -493,11 +508,10 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 	}
 	defer uiComRelease(mgrStatics)
 
-	mgrVtbl := (*uiComObject)(unsafe.Pointer(mgrStatics)).vtbl
 	var notifier uintptr
 	if storeManaged {
 		// MSIX / Store package: use CreateToastNotifier() (slot 6) to bind to the official package AUMID.
-		if hr, _, _ := syscall.SyscallN(mgrVtbl[6], mgrStatics, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
+		if hr := wincom.Call(mgrStatics, 6, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
 			uiComRelease(toast)
 			return false
 		}
@@ -510,7 +524,7 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 		defer uiDeleteHString(appIDHS)
 
 		// Unpackaged Win32: use CreateToastNotifierWithId(appID) (slot 7).
-		if hr, _, _ := syscall.SyscallN(mgrVtbl[7], mgrStatics, appIDHS, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
+		if hr := wincom.Call(mgrStatics, 7, appIDHS, uintptr(unsafe.Pointer(&notifier))); hr != 0 || notifier == 0 {
 			uiComRelease(toast)
 			return false
 		}
@@ -518,8 +532,7 @@ func showNativeWin11Toast(tag, title, body string, buttons []toastButton) bool {
 	defer uiComRelease(notifier)
 
 	// 4) Show the toast!
-	notVtbl := (*uiComObject)(unsafe.Pointer(notifier)).vtbl
-	if hr, _, _ := syscall.SyscallN(notVtbl[6], notifier, toast); hr != 0 {
+	if hr := wincom.Call(notifier, 6, toast); hr != 0 {
 		uiComRelease(toast)
 		return false
 	}

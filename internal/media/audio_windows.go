@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"vylt/internal/wincom"
 )
 
 var (
@@ -40,14 +42,15 @@ type propVariant struct {
 }
 
 const (
-	clsctxAll        = 0x17
-	eRender          = 0
-	eConsole         = 0
-	eMultimedia      = 1
-	eCommunications  = 2
+	clsctxAll         = 0x17
+	eRender           = 0
+	eCapture          = 1
+	eConsole          = 0
+	eMultimedia       = 1
+	eCommunications   = 2
 	deviceStateActive = 0x00000001
-	stgmRead         = 0
-	vtLPWSTR         = 31
+	stgmRead          = 0
+	vtLPWSTR          = 31
 )
 
 var (
@@ -86,29 +89,12 @@ var (
 	}
 )
 
-type comObject struct {
-	vtbl *[32]uintptr
-}
-
 func comRelease(obj uintptr) {
-	if obj == 0 {
-		return
-	}
-	vtbl := (*comObject)(unsafe.Pointer(obj)).vtbl
-	syscall.SyscallN(vtbl[2], obj)
+	wincom.Release(obj)
 }
 
 func comQueryInterface(obj uintptr, iid *winGUID) uintptr {
-	if obj == 0 {
-		return 0
-	}
-	var out uintptr
-	vtbl := (*comObject)(unsafe.Pointer(obj)).vtbl
-	hr, _, _ := syscall.SyscallN(vtbl[0], obj, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
-	if hr != 0 {
-		return 0
-	}
-	return out
+	return wincom.QueryInterface(obj, unsafe.Pointer(iid))
 }
 
 func readCoTaskString(ptr uintptr) string {
@@ -117,39 +103,35 @@ func readCoTaskString(ptr uintptr) string {
 	}
 	defer procCoTaskMemFree.Call(ptr)
 	// Cap scan to 1024 UTF-16 code units
-	slice := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), 1024)
-	return syscall.UTF16ToString(slice)
+	return wincom.ReadUTF16(ptr, 1024)
 }
 
 func readDeviceIDAndName(dev uintptr) (string, string) {
 	if dev == 0 {
 		return "", ""
 	}
-	vtbl := (*comObject)(unsafe.Pointer(dev)).vtbl
 	var idPtr uintptr
-	hr, _, _ := syscall.SyscallN(vtbl[5], dev, uintptr(unsafe.Pointer(&idPtr))) // GetId
+	hr := wincom.Call(dev, 5, uintptr(unsafe.Pointer(&idPtr))) // GetId
 	var id string
 	if hr == 0 && idPtr != 0 {
 		id = readCoTaskString(idPtr)
 	}
 
 	var store uintptr
-	hr, _, _ = syscall.SyscallN(vtbl[4], dev, stgmRead, uintptr(unsafe.Pointer(&store))) // OpenPropertyStore
+	hr = wincom.Call(dev, 4, stgmRead, uintptr(unsafe.Pointer(&store))) // OpenPropertyStore
 	if hr != 0 || store == 0 {
 		return id, ""
 	}
 	defer comRelease(store)
 
 	var pv propVariant
-	sVtbl := (*comObject)(unsafe.Pointer(store)).vtbl
-	hr, _, _ = syscall.SyscallN(sVtbl[5], store, uintptr(unsafe.Pointer(&pkeyDeviceFriendlyName)), uintptr(unsafe.Pointer(&pv))) // GetValue
+	hr = wincom.Call(store, 5, uintptr(unsafe.Pointer(&pkeyDeviceFriendlyName)), uintptr(unsafe.Pointer(&pv))) // GetValue
 	if hr != 0 {
 		return id, ""
 	}
 	defer procPropVariantClear.Call(uintptr(unsafe.Pointer(&pv)))
 	if pv.VT == vtLPWSTR && pv.Val != 0 {
-		slice := unsafe.Slice((*uint16)(unsafe.Pointer(pv.Val)), 1024)
-		return id, syscall.UTF16ToString(slice)
+		return id, wincom.ReadUTF16(pv.Val, 1024)
 	}
 	return id, ""
 }
@@ -160,6 +142,11 @@ type audioState struct {
 	outputID    string
 	outputName  string
 	outputs     []AudioOutput
+	micVolume   float32
+	micMuted    bool
+	inputID     string
+	inputName   string
+	inputs      []AudioInput
 	appSessions []AppAudioSession
 }
 
@@ -186,26 +173,22 @@ func queryAudioState() audioState {
 	}
 	defer comRelease(enum)
 
-	eVtbl := (*comObject)(unsafe.Pointer(enum)).vtbl
-
 	// Default audio output endpoint
 	var defDev uintptr
-	hr, _, _ := syscall.SyscallN(eVtbl[4], enum, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev))) // GetDefaultAudioEndpoint
+	hr := wincom.Call(enum, 4, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev))) // GetDefaultAudioEndpoint
 	if hr == 0 && defDev != 0 {
 		st.outputID, st.outputName = readDeviceIDAndName(defDev)
 
 		var epVol uintptr
-		dVtbl := (*comObject)(unsafe.Pointer(defDev)).vtbl
-		hr, _, _ = syscall.SyscallN(
-			dVtbl[3], defDev, // Activate
+		hr = wincom.Call(
+			defDev, 3, // Activate
 			uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)),
 			clsctxAll, 0,
 			uintptr(unsafe.Pointer(&epVol)),
 		)
 		if hr == 0 && epVol != 0 {
-			vVtbl := (*comObject)(unsafe.Pointer(epVol)).vtbl
 			var vol float32
-			if hr2, _, _ := syscall.SyscallN(vVtbl[9], epVol, uintptr(unsafe.Pointer(&vol))); hr2 == 0 { // GetMasterVolumeLevelScalar
+			if hr2 := wincom.Call(epVol, 9, uintptr(unsafe.Pointer(&vol))); hr2 == 0 { // GetMasterVolumeLevelScalar
 				if vol < 0 {
 					vol = 0
 				}
@@ -215,7 +198,7 @@ func queryAudioState() audioState {
 				st.volume = vol
 			}
 			var muted int32
-			if hr2, _, _ := syscall.SyscallN(vVtbl[15], epVol, uintptr(unsafe.Pointer(&muted))); hr2 == 0 { // GetMute
+			if hr2 := wincom.Call(epVol, 15, uintptr(unsafe.Pointer(&muted))); hr2 == 0 { // GetMute
 				st.muted = muted != 0
 			}
 			comRelease(epVol)
@@ -226,17 +209,16 @@ func queryAudioState() audioState {
 
 	// Enumerate all active render endpoints for the output switcher dropdown
 	var coll uintptr
-	hr, _, _ = syscall.SyscallN(eVtbl[3], enum, eRender, deviceStateActive, uintptr(unsafe.Pointer(&coll))) // EnumAudioEndpoints
+	hr = wincom.Call(enum, 3, eRender, deviceStateActive, uintptr(unsafe.Pointer(&coll))) // EnumAudioEndpoints
 	if hr == 0 && coll != 0 {
-		cVtbl := (*comObject)(unsafe.Pointer(coll)).vtbl
 		var count uint32
-		if hr2, _, _ := syscall.SyscallN(cVtbl[3], coll, uintptr(unsafe.Pointer(&count))); hr2 == 0 { // GetCount
+		if hr2 := wincom.Call(coll, 3, uintptr(unsafe.Pointer(&count))); hr2 == 0 { // GetCount
 			if count > 24 {
 				count = 24
 			}
 			for i := uint32(0); i < count; i++ {
 				var dev uintptr
-				if hr3, _, _ := syscall.SyscallN(cVtbl[4], coll, uintptr(i), uintptr(unsafe.Pointer(&dev))); hr3 == 0 && dev != 0 { // Item
+				if hr3 := wincom.Call(coll, 4, uintptr(i), uintptr(unsafe.Pointer(&dev))); hr3 == 0 && dev != 0 { // Item
 					id, name := readDeviceIDAndName(dev)
 					comRelease(dev)
 					if id != "" && name != "" {
@@ -259,6 +241,77 @@ func queryAudioState() audioState {
 			return st.outputs[i].IsDefault
 		}
 		return strings.ToLower(st.outputs[i].ShortName) < strings.ToLower(st.outputs[j].ShortName)
+	})
+
+	// Default audio input (microphone / eCapture) endpoint
+	var defIn uintptr
+	hr = wincom.Call(enum, 4, eCapture, eConsole, uintptr(unsafe.Pointer(&defIn))) // GetDefaultAudioEndpoint
+	if hr != 0 || defIn == 0 {
+		hr = wincom.Call(enum, 4, eCapture, eCommunications, uintptr(unsafe.Pointer(&defIn)))
+	}
+	if hr == 0 && defIn != 0 {
+		st.inputID, st.inputName = readDeviceIDAndName(defIn)
+
+		var epVol uintptr
+		hr = wincom.Call(
+			defIn, 3, // Activate
+			uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)),
+			clsctxAll, 0,
+			uintptr(unsafe.Pointer(&epVol)),
+		)
+		if hr == 0 && epVol != 0 {
+			var vol float32
+			if hr2 := wincom.Call(epVol, 9, uintptr(unsafe.Pointer(&vol))); hr2 == 0 { // GetMasterVolumeLevelScalar
+				if vol < 0 {
+					vol = 0
+				}
+				if vol > 1 {
+					vol = 1
+				}
+				st.micVolume = vol
+			}
+			var muted int32
+			if hr2 := wincom.Call(epVol, 15, uintptr(unsafe.Pointer(&muted))); hr2 == 0 { // GetMute
+				st.micMuted = muted != 0
+			}
+			comRelease(epVol)
+		}
+		comRelease(defIn)
+	}
+
+	// Enumerate all active capture (microphone) endpoints
+	var inColl uintptr
+	hr = wincom.Call(enum, 3, eCapture, deviceStateActive, uintptr(unsafe.Pointer(&inColl))) // EnumAudioEndpoints
+	if hr == 0 && inColl != 0 {
+		var count uint32
+		if hr2 := wincom.Call(inColl, 3, uintptr(unsafe.Pointer(&count))); hr2 == 0 {
+			if count > 24 {
+				count = 24
+			}
+			for i := uint32(0); i < count; i++ {
+				var dev uintptr
+				if hr3 := wincom.Call(inColl, 4, uintptr(i), uintptr(unsafe.Pointer(&dev))); hr3 == 0 && dev != 0 {
+					id, name := readDeviceIDAndName(dev)
+					comRelease(dev)
+					if id != "" && name != "" {
+						st.inputs = append(st.inputs, AudioInput{
+							ID:        id,
+							Name:      name,
+							ShortName: ShortOutputName(name),
+							IsDefault: id == st.inputID,
+						})
+					}
+				}
+			}
+		}
+		comRelease(inColl)
+	}
+
+	sort.Slice(st.inputs, func(i, j int) bool {
+		if st.inputs[i].IsDefault != st.inputs[j].IsDefault {
+			return st.inputs[i].IsDefault
+		}
+		return strings.ToLower(st.inputs[i].ShortName) < strings.ToLower(st.inputs[j].ShortName)
 	})
 
 	return st
@@ -315,10 +368,8 @@ func setEndpointVolumeSteps(epVol uintptr, level float32) bool {
 	if epVol == 0 {
 		return false
 	}
-	vVtbl := (*comObject)(unsafe.Pointer(epVol)).vtbl
 	var curStep, stepCount uint32
-	hr, _, _ := syscall.SyscallN(vVtbl[16], epVol, uintptr(unsafe.Pointer(&curStep)), uintptr(unsafe.Pointer(&stepCount)))
-	if hr != 0 || stepCount <= 1 {
+	if hr := wincom.Call(epVol, 16, uintptr(unsafe.Pointer(&curStep)), uintptr(unsafe.Pointer(&stepCount))); hr != 0 || stepCount <= 1 {
 		return false
 	}
 	targetStep := uint32(math.Round(float64(level) * float64(stepCount-1)))
@@ -326,15 +377,13 @@ func setEndpointVolumeSteps(epVol uintptr, level float32) bool {
 		targetStep = stepCount - 1
 	}
 	for curStep < targetStep {
-		hr, _, _ = syscall.SyscallN(vVtbl[17], epVol, 0) // VolumeStepUp
-		if hr != 0 {
+		if hr := wincom.Call(epVol, 17, 0); hr != 0 { // VolumeStepUp
 			break
 		}
 		curStep++
 	}
 	for curStep > targetStep {
-		hr, _, _ = syscall.SyscallN(vVtbl[18], epVol, 0) // VolumeStepDown
-		if hr != 0 {
+		if hr := wincom.Call(epVol, 18, 0); hr != 0 { // VolumeStepDown
 			break
 		}
 		curStep--
@@ -353,8 +402,7 @@ func applyEndpointVolume(epVol uintptr, level float32, unmute bool) bool {
 		level = 1
 	}
 	if unmute && level > 0 {
-		vVtbl := (*comObject)(unsafe.Pointer(epVol)).vtbl
-		syscall.SyscallN(vVtbl[14], epVol, 0, 0) // SetMute(FALSE, NULL)
+		wincom.Call(epVol, 14, 0, 0) // SetMute(FALSE, NULL)
 	}
 	if callEndpointSetMasterVolumeScalar(epVol, level) {
 		return true
@@ -362,13 +410,14 @@ func applyEndpointVolume(epVol uintptr, level float32, unmute bool) bool {
 	return setEndpointVolumeSteps(epVol, level)
 }
 
-// audioEndpointCache caches the default audio endpoint's IAudioEndpointVolume on the
+// audioEndpointCache caches a default audio endpoint's IAudioEndpointVolume on the
 // Manager's dedicated MTA COM thread so slider drags apply in a single ~0.1ms COM call
 // instead of recreating COM enumerators and stepping volume up to 50 times per drag tick.
 type audioEndpointCache struct {
-	enum     uintptr
-	epVol    uintptr
-	outputID string
+	dataFlow   uintptr // eRender (0) or eCapture (1)
+	enum       uintptr
+	epVol      uintptr
+	endpointID string
 }
 
 func (c *audioEndpointCache) invalidateEndpoint() {
@@ -376,7 +425,7 @@ func (c *audioEndpointCache) invalidateEndpoint() {
 		comRelease(c.epVol)
 		c.epVol = 0
 	}
-	c.outputID = ""
+	c.endpointID = ""
 }
 
 func (c *audioEndpointCache) close() {
@@ -387,8 +436,8 @@ func (c *audioEndpointCache) close() {
 	}
 }
 
-func (c *audioEndpointCache) syncOutputID(outputID string) {
-	if c.outputID != "" && outputID != "" && c.outputID != outputID {
+func (c *audioEndpointCache) syncEndpointID(endpointID string) {
+	if c.endpointID != "" && endpointID != "" && c.endpointID != endpointID {
 		c.invalidateEndpoint()
 	}
 }
@@ -403,23 +452,29 @@ func (c *audioEndpointCache) ensureEndpoint() uintptr {
 			return 0
 		}
 	}
-	eVtbl := (*comObject)(unsafe.Pointer(c.enum)).vtbl
+	role := uintptr(eMultimedia)
+	if c.dataFlow == eCapture {
+		role = eConsole
+	}
 	var defDev uintptr
-	hr, _, _ := syscall.SyscallN(eVtbl[4], c.enum, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev)))
-	if hr != 0 || defDev == 0 {
-		return 0
+	if hr := wincom.Call(c.enum, 4, c.dataFlow, role, uintptr(unsafe.Pointer(&defDev))); hr != 0 || defDev == 0 {
+		if c.dataFlow == eCapture {
+			if hr2 := wincom.Call(c.enum, 4, eCapture, eCommunications, uintptr(unsafe.Pointer(&defDev))); hr2 != 0 || defDev == 0 {
+				return 0
+			}
+		} else {
+			return 0
+		}
 	}
 	defer comRelease(defDev)
 
 	id, _ := readDeviceIDAndName(defDev)
 	var epVol uintptr
-	dVtbl := (*comObject)(unsafe.Pointer(defDev)).vtbl
-	hr, _, _ = syscall.SyscallN(dVtbl[3], defDev, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol)))
-	if hr != 0 || epVol == 0 {
+	if hr := wincom.Call(defDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol))); hr != 0 || epVol == 0 {
 		return 0
 	}
 	c.epVol = epVol
-	c.outputID = id
+	c.endpointID = id
 	return c.epVol
 }
 
@@ -450,18 +505,14 @@ func setSystemVolume(level float32) bool {
 	}
 	defer comRelease(enum)
 
-	eVtbl := (*comObject)(unsafe.Pointer(enum)).vtbl
 	var defDev uintptr
-	hr, _, _ := syscall.SyscallN(eVtbl[4], enum, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev)))
-	if hr != 0 || defDev == 0 {
+	if hr := wincom.Call(enum, 4, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev))); hr != 0 || defDev == 0 {
 		return false
 	}
 	defer comRelease(defDev)
 
 	var epVol uintptr
-	dVtbl := (*comObject)(unsafe.Pointer(defDev)).vtbl
-	hr, _, _ = syscall.SyscallN(dVtbl[3], defDev, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol)))
-	if hr != 0 || epVol == 0 {
+	if hr := wincom.Call(defDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol))); hr != 0 || epVol == 0 {
 		return false
 	}
 	defer comRelease(epVol)
@@ -476,36 +527,83 @@ func toggleSystemMute() bool {
 	}
 	defer comRelease(enum)
 
-	eVtbl := (*comObject)(unsafe.Pointer(enum)).vtbl
 	var defDev uintptr
-	hr, _, _ := syscall.SyscallN(eVtbl[4], enum, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev)))
-	if hr != 0 || defDev == 0 {
+	if hr := wincom.Call(enum, 4, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev))); hr != 0 || defDev == 0 {
 		return false
 	}
 	defer comRelease(defDev)
 
 	var epVol uintptr
-	dVtbl := (*comObject)(unsafe.Pointer(defDev)).vtbl
-	hr, _, _ = syscall.SyscallN(dVtbl[3], defDev, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol)))
-	if hr != 0 || epVol == 0 {
+	if hr := wincom.Call(defDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol))); hr != 0 || epVol == 0 {
 		return false
 	}
 	defer comRelease(epVol)
 
-	vVtbl := (*comObject)(unsafe.Pointer(epVol)).vtbl
 	var muted int32
-	if hr, _, _ = syscall.SyscallN(vVtbl[15], epVol, uintptr(unsafe.Pointer(&muted))); hr != 0 {
+	if hr := wincom.Call(epVol, 15, uintptr(unsafe.Pointer(&muted))); hr != 0 {
 		return false
 	}
 	next := uintptr(1)
 	if muted != 0 {
 		next = 0
 	}
-	hr, _, _ = syscall.SyscallN(vVtbl[14], epVol, next, 0) // SetMute
-	return hr == 0
+	return wincom.Call(epVol, 14, next, 0) == 0 // SetMute
 }
 
-func setDefaultAudioOutput(deviceID string) bool {
+func toggleMicMute() bool {
+	enum := createMMDeviceEnumerator()
+	if enum == 0 {
+		return false
+	}
+	defer comRelease(enum)
+
+	var defDev uintptr
+	if hr := wincom.Call(enum, 4, eCapture, eConsole, uintptr(unsafe.Pointer(&defDev))); hr != 0 || defDev == 0 {
+		if hr2 := wincom.Call(enum, 4, eCapture, eCommunications, uintptr(unsafe.Pointer(&defDev))); hr2 != 0 || defDev == 0 {
+			return false
+		}
+	}
+	defID, _ := readDeviceIDAndName(defDev)
+
+	var epVol uintptr
+	if hr := wincom.Call(defDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol))); hr != 0 || epVol == 0 {
+		comRelease(defDev)
+		return false
+	}
+	comRelease(defDev)
+
+	var muted int32
+	if hr := wincom.Call(epVol, 15, uintptr(unsafe.Pointer(&muted))); hr != 0 {
+		comRelease(epVol)
+		return false
+	}
+	next := uintptr(1)
+	if muted != 0 {
+		next = 0
+	}
+	ok := wincom.Call(epVol, 14, next, 0) == 0 // SetMute
+	comRelease(epVol)
+
+	// Keep the default Communications capture endpoint in sync if it differs from Console
+	// so Discord/Teams/games honor the global microphone mute seamlessly.
+	if ok {
+		var commDev uintptr
+		if hr := wincom.Call(enum, 4, eCapture, eCommunications, uintptr(unsafe.Pointer(&commDev))); hr == 0 && commDev != 0 {
+			commID, _ := readDeviceIDAndName(commDev)
+			if commID != "" && commID != defID {
+				var commVol uintptr
+				if hr2 := wincom.Call(commDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&commVol))); hr2 == 0 && commVol != 0 {
+					wincom.Call(commVol, 14, next, 0)
+					comRelease(commVol)
+				}
+			}
+			comRelease(commDev)
+		}
+	}
+	return ok
+}
+
+func setDefaultAudioEndpoint(deviceID string) bool {
 	if deviceID == "" {
 		return false
 	}
@@ -526,11 +624,9 @@ func setDefaultAudioOutput(deviceID string) bool {
 	if err != nil {
 		return false
 	}
-	pVtbl := (*comObject)(unsafe.Pointer(policy)).vtbl
 	ok := false
 	for _, role := range []uintptr{eConsole, eMultimedia, eCommunications} {
-		hr, _, _ = syscall.SyscallN(pVtbl[13], policy, uintptr(unsafe.Pointer(u16)), role) // SetDefaultEndpoint
-		if hr == 0 {
+		if wincom.Call(policy, 13, uintptr(unsafe.Pointer(u16)), role) == 0 { // SetDefaultEndpoint
 			ok = true
 		}
 	}

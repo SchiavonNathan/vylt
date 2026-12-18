@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -15,10 +16,31 @@ import (
 	"vylt/internal/autostart"
 	"vylt/internal/battery"
 	"vylt/internal/config"
+	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/media"
 	"vylt/internal/updater"
+	"vylt/internal/wincom"
 )
+
+var (
+	procRegisterPowerSettingNotification   = modUser32.NewProc("RegisterPowerSettingNotification")
+	procUnregisterPowerSettingNotification = modUser32.NewProc("UnregisterPowerSettingNotification")
+
+	// GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}
+	guidConsoleDisplayState = [16]byte{
+		0x56, 0x95, 0xE6, 0x6F,
+		0x4A, 0x70,
+		0xA0, 0x47,
+		0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47,
+	}
+)
+
+type powerBroadcastSetting struct {
+	PowerSetting [16]byte
+	DataLength   uint32
+	Data         [4]byte
+}
 
 const (
 	wmTrayCallback      = wmApp + 1
@@ -30,12 +52,15 @@ const (
 	wmAppToastAction    = wmApp + 7
 	wmAppRefreshMedia   = wmApp + 8
 	wmAppShowFlyout     = wmApp + 9
+	wmAppRefreshHw      = wmApp + 10
+	wmAppPawnIOStatus   = wmApp + 11
 	wmSettingChange     = 0x001A
 	wmPowerBroadcast    = 0x0218
 	wmDwmColorChanged   = 0x0320
 
-	pbtApmResumeSuspend   = 0x0007
-	pbtApmResumeAutomatic = 0x0012
+	pbtApmResumeSuspend    = 0x0007
+	pbtApmResumeAutomatic  = 0x0012
+	pbtPowerSettingChange  = 0x8013
 
 	nimAdd    = 0x00000000
 	nimModify = 0x00000001
@@ -70,6 +95,21 @@ const (
 	cmdMediaWidget    = 1014
 	cmdMediaCompactT  = 1015
 	cmdResetMediaPosT = 1016
+	cmdHwWidgetT      = 1020
+	cmdHwCompactT     = 1021
+	cmdResetHwPosT    = 1022
+	cmdBattPosAuto    = 1023
+	cmdBattPosLeft    = 1024
+	cmdBattPosRight   = 1025
+	cmdMediaPosAutoT  = 1026
+	cmdMediaPosLeftT  = 1027
+	cmdMediaPosRightT = 1028
+	cmdMediaVinylT    = 1029
+	cmdMediaAudioBatT = 1030
+	cmdHwPosAutoT     = 1031
+	cmdHwPosLeftT     = 1032
+	cmdHwPosRightT    = 1033
+	cmdHwTempsT       = 1034
 	cmdLockBarPos     = 1017
 	cmdWinTaskbarCfg  = 1006
 	cmdAutostart      = 1007
@@ -135,12 +175,20 @@ type App struct {
 	mediaMgr         *media.Manager
 	mediaWidget      *MediaWidget
 	mediaFlyout      *MediaFlyout
+	hwMgr            *hwmon.Manager
+	hwWidget         *HardwareWidget
+	hwFlyout         *HardwareFlyout
+	hotkeys          *HotkeyManager
+	osd              *HotkeyOSD
 	mgr              *battery.Manager
 	cfg              *config.Store
 	currentIcon      uintptr
 	trayAdded        bool
 	taskbarCreatedId uint32
 	fgEventHook      uintptr
+	powerNotifyReg   uintptr
+	displayOff       bool
+	pawnDoneNotice   string
 
 	alertMu         sync.Mutex
 	lowAlertQueue   []battery.LowAlertEvent
@@ -211,6 +259,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.mediaWidget != nil {
 			app.mediaWidget.RefreshUI()
 		}
+		if app.hwWidget != nil {
+			app.hwWidget.SyncAndShow()
+		}
 	})
 	if err != nil {
 		return err
@@ -228,6 +279,12 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.mediaFlyout != nil {
 			app.mediaFlyout.RefreshTheme()
 		}
+		if app.hwWidget != nil {
+			app.hwWidget.RefreshTheme()
+		}
+		if app.hwFlyout != nil {
+			app.hwFlyout.RefreshTheme()
+		}
 	}
 	flyout.onMediaRefresh = func() {
 		if app.mediaWidget != nil {
@@ -236,6 +293,32 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.mediaFlyout != nil {
 			app.mediaFlyout.RefreshUI()
 		}
+	}
+	flyout.onHwRefresh = func() {
+		c := cfg.Get()
+		if app.hwMgr != nil {
+			app.hwMgr.SetInterval(time.Duration(c.HardwarePollSec) * time.Second)
+		}
+		if app.hwWidget != nil {
+			app.hwWidget.SetEnabled(c.HardwareWidget)
+			app.hwWidget.lastSig = ""
+			app.hwWidget.SyncAndShow()
+		}
+		if app.hwFlyout != nil {
+			app.hwFlyout.RefreshUI()
+		}
+		app.syncHardwarePause()
+	}
+	flyout.onInstallPawnIO = app.triggerPawnIOInstall
+	app.hotkeys = newHotkeyManager()
+	flyout.hotkeys = app.hotkeys
+	flyout.onHotkeysChanged = func() {
+		if app.hotkeys != nil && app.hwnd != 0 {
+			app.hotkeys.Sync(app.hwnd, cfg.Get())
+		}
+	}
+	if osd, err := newHotkeyOSD(hInstance, cfg); err == nil {
+		app.osd = osd
 	}
 	app.flyout = flyout
 
@@ -247,11 +330,17 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			if app.mediaFlyout != nil {
 				app.mediaFlyout.Hide()
 			}
+			if app.hwFlyout != nil {
+				app.hwFlyout.Hide()
+			}
 			app.flyout.ToggleAt(anchorX, anchorY, monH)
 		}
 		widget.onOpenDeviceAt = func(anchorX, anchorY int32, monH uintptr, devID string) {
 			if app.mediaFlyout != nil {
 				app.mediaFlyout.Hide()
+			}
+			if app.hwFlyout != nil {
+				app.hwFlyout.Hide()
 			}
 			app.flyout.ShowDeviceAt(anchorX, anchorY, monH, devID)
 		}
@@ -293,12 +382,16 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	}
 
 	if mw, err := newMediaWidget(hInstance, mediaMgr, cfg); err == nil {
+		mw.SetBatteryManager(mgr)
 		if tip, err := newMediaTooltip(hInstance, cfg, mediaMgr, mgr); err == nil {
 			mw.tooltip = tip
 		}
 		mw.onToggleFlyout = func(anchorX, anchorY int32, monH uintptr) {
 			if app.flyout != nil {
 				app.flyout.Hide()
+			}
+			if app.hwFlyout != nil {
+				app.hwFlyout.Hide()
 			}
 			if app.mediaFlyout != nil {
 				app.mediaFlyout.ToggleAt(anchorX, anchorY, monH)
@@ -322,6 +415,96 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	mediaMgr.Start()
 	defer mediaMgr.Stop()
 
+	// Hardware telemetry manager, independent taskbar widget, hover sparkline tooltip & flyout
+	hwMgr := hwmon.NewManager()
+	if mgr != nil && mgr.IsDemoMode() {
+		hwMgr.SetDemoMode(true)
+	}
+	if sec := cfg.Get().HardwarePollSec; sec > 0 {
+		hwMgr.SetInterval(time.Duration(sec) * time.Second)
+	}
+	app.hwMgr = hwMgr
+	app.flyout.hwMgr = hwMgr
+
+	if hf, err := newHardwareFlyout(hInstance, hwMgr, cfg); err == nil {
+		hf.onHide = func() {
+			app.syncHardwarePause()
+			app.scheduleMemoryTrim()
+		}
+		hf.onOpenSettings = func() {
+			if hf.anchorMonH != 0 || hf.anchorX != 0 || hf.anchorY != 0 {
+				app.flyout.ShowSettingsAt(hf.anchorX, hf.anchorY, hf.anchorMonH)
+				return
+			}
+			app.flyout.ShowSettings()
+		}
+		hf.onOpenBattery = func(monH uintptr) {
+			if app.widget != nil {
+				if ax, ay, mon, ok := app.widget.AnchorForMonitor(monH); ok {
+					app.flyout.ToggleAt(ax, ay, mon)
+					return
+				}
+			}
+			if monH != 0 {
+				app.flyout.ToggleOnMonitor(monH)
+			} else {
+				app.flyout.Show()
+			}
+		}
+		app.hwFlyout = hf
+	}
+
+	if hw, err := newHardwareWidget(hInstance, hwMgr, cfg); err == nil {
+		if tip, err := newHardwareTooltip(hInstance, cfg, hwMgr); err == nil {
+			hw.tooltip = tip
+		}
+		hw.onToggleFlyout = func(anchorX, anchorY int32, monH uintptr) {
+			if app.flyout != nil {
+				app.flyout.Hide()
+			}
+			if app.mediaFlyout != nil {
+				app.mediaFlyout.Hide()
+			}
+			if app.hwFlyout != nil {
+				app.hwFlyout.ToggleAt(anchorX, anchorY, monH)
+				app.syncHardwarePause()
+			}
+		}
+		hw.onOpenSettings = func() {
+			if hw.curW > 0 {
+				app.flyout.ShowSettingsAt(hw.curX+hw.curW/2, hw.curY, hw.monitorH)
+				return
+			}
+			app.flyout.ShowSettings()
+		}
+		app.hwWidget = hw
+	}
+
+	hwMgr.SetOnChange(func(_ hwmon.Snapshot) {
+		if app.hwnd != 0 {
+			procPostMessageW.Call(app.hwnd, wmAppRefreshHw, 0, 0)
+		}
+	})
+	app.syncHardwarePause()
+	hwMgr.Start()
+	defer hwMgr.Stop()
+
+	// Register display power notifications so hardware polling pauses automatically when screen turns off
+	if procRegisterPowerSettingNotification.Find() == nil {
+		reg, _, _ := procRegisterPowerSettingNotification.Call(
+			app.hwnd,
+			uintptr(unsafe.Pointer(&guidConsoleDisplayState[0])),
+			0, // DEVICE_NOTIFY_WINDOW_HANDLE
+		)
+		app.powerNotifyReg = reg
+	}
+	defer func() {
+		if app.powerNotifyReg != 0 && procUnregisterPowerSettingNotification.Find() == nil {
+			procUnregisterPowerSettingNotification.Call(app.powerNotifyReg)
+			app.powerNotifyReg = 0
+		}
+	}()
+
 	SetToastActionHandler(func(action, deviceID string) {
 		app.alertMu.Lock()
 		app.toastActionQ = append(app.toastActionQ, toastActionMsg{action: action, deviceID: deviceID})
@@ -333,6 +516,11 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 
 	app.addTrayIcon()
 	defer app.removeTrayIcon()
+
+	if app.hotkeys != nil {
+		app.hotkeys.Sync(app.hwnd, cfg.Get())
+		defer app.hotkeys.UnregisterAll(app.hwnd)
+	}
 
 	mgr.SetCallbacks(
 		func(_ []battery.DeviceBattery) {
@@ -402,20 +590,18 @@ func (a *App) handleForegroundChanged(fgHwnd uintptr) {
 	if a == nil {
 		return
 	}
-	fs := isFullscreenActive()
-	if a.widget != nil {
-		if fs != a.widget.hiddenFS {
-			a.widget.sync(false)
-		} else {
-			a.widget.EnsureAboveTaskbar()
-		}
+	// Per-monitor fullscreen check & live taskbar icon check on foreground switches
+	if a.widget != nil && a.widget.enabled && !a.widget.anyDragging() {
+		a.widget.sync(false)
+		a.widget.EnsureAboveTaskbar()
 	}
-	if a.mediaWidget != nil {
-		if fs != a.mediaWidget.hiddenFS {
-			a.mediaWidget.sync(false)
-		} else {
-			a.mediaWidget.EnsureAboveTaskbar()
-		}
+	if a.mediaWidget != nil && a.mediaWidget.enabled && !a.mediaWidget.anyDragging() {
+		a.mediaWidget.sync(false)
+		a.mediaWidget.EnsureAboveTaskbar()
+	}
+	if a.hwWidget != nil && a.hwWidget.enabled && !a.hwWidget.anyDragging() {
+		a.hwWidget.sync(false)
+		a.hwWidget.EnsureAboveTaskbar()
 	}
 	if isTaskbarWindow(fgHwnd) && a.hwnd != 0 {
 		procSetTimer.Call(a.hwnd, timerZOrderSettle, 60, 0)
@@ -430,10 +616,127 @@ func winEventForegroundProc(_, event, hwnd, _, _, _, _ uintptr) uintptr {
 }
 
 func (a *App) Quit() {
+	if a.hotkeys != nil {
+		a.hotkeys.UnregisterAll(a.hwnd)
+	}
+	if a.osd != nil {
+		a.osd.Hide()
+	}
 	a.unhookForegroundEvents()
 	releaseAllRetainedToasts()
 	a.removeTrayIcon()
 	procPostQuitMessage.Call(0)
+}
+
+func (a *App) handleGlobalHotkey(id uintptr) {
+	if a == nil {
+		return
+	}
+	slot := hotkeySlotForID(id)
+	tr := i18n.T()
+	switch slot {
+	case hotkeySlotMicMute:
+		if a.mediaMgr == nil {
+			return
+		}
+		muted, inName := a.mediaMgr.ToggleMicMute()
+		if a.mediaWidget != nil {
+			a.mediaWidget.RefreshUI()
+		}
+		if a.mediaFlyout != nil {
+			a.mediaFlyout.RefreshUI()
+		}
+		if a.osd != nil {
+			sub := media.ShortOutputName(inName)
+			if muted {
+				a.osd.Show(osdIconMicMuted, "", tr.MediaMicMuted, sub, "")
+			} else {
+				a.osd.Show(osdIconMicActive, "", tr.MediaMicActive, sub, "")
+			}
+		}
+	case hotkeySlotCycleOutput:
+		if a.mediaMgr == nil {
+			return
+		}
+		next, ok := a.mediaMgr.CycleOutput()
+		if !ok {
+			return
+		}
+		if a.mediaWidget != nil {
+			a.mediaWidget.RefreshUI()
+		}
+		if a.mediaFlyout != nil {
+			a.mediaFlyout.RefreshUI()
+		}
+		if a.osd != nil {
+			devType := battery.TypeSpeaker
+			badge := ""
+			if a.mgr != nil {
+				devs, _ := a.mgr.Snapshot()
+				if matched, ok := media.MatchBatteryDevice(next.Name, devs); ok {
+					devType = matched.Type
+					if lvl := matched.EffectiveLevel(); lvl >= 0 {
+						badge = fmt.Sprintf("%d%%", lvl)
+					}
+				} else if strings.Contains(strings.ToLower(next.Name), "head") || strings.Contains(strings.ToLower(next.Name), "fone") {
+					devType = battery.TypeHeadset
+				}
+			}
+			title := next.ShortName
+			if title == "" {
+				title = next.Name
+			}
+			a.osd.Show(osdIconOutput, devType, title, tr.OSDOutputSwitched, badge)
+		}
+	case hotkeySlotCycleInput:
+		if a.mediaMgr == nil {
+			return
+		}
+		next, ok := a.mediaMgr.CycleInput()
+		if !ok {
+			return
+		}
+		if a.mediaWidget != nil {
+			a.mediaWidget.RefreshUI()
+		}
+		if a.mediaFlyout != nil {
+			a.mediaFlyout.RefreshUI()
+		}
+		if a.osd != nil {
+			badge := ""
+			if a.mgr != nil {
+				devs, _ := a.mgr.Snapshot()
+				if matched, ok := media.MatchBatteryDevice(next.Name, devs); ok {
+					if lvl := matched.EffectiveLevel(); lvl >= 0 {
+						badge = fmt.Sprintf("%d%%", lvl)
+					}
+				}
+			}
+			title := next.ShortName
+			if title == "" {
+				title = next.Name
+			}
+			a.osd.Show(osdIconInput, "", title, tr.OSDInputSwitched, badge)
+		}
+	case hotkeySlotOpenMedia:
+		if a.mediaFlyout == nil {
+			return
+		}
+		if a.flyout != nil {
+			a.flyout.Hide()
+		}
+		if a.hwFlyout != nil {
+			a.hwFlyout.Hide()
+		}
+		if a.mediaWidget != nil && a.mediaWidget.curW > 0 {
+			ax, ay := widgetAnchorPoint(a.mediaWidget.curX, a.mediaWidget.curY, a.mediaWidget.curW, a.mediaWidget.curH, a.mediaWidget.edge)
+			a.mediaFlyout.ToggleAt(ax, ay, a.mediaWidget.monitorH)
+			return
+		}
+		var wa rect
+		procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
+		a.mediaFlyout.ToggleAt(wa.Left+200, wa.Bottom, 0)
+	}
 }
 
 func (a *App) toggleTaskbarWidget() {
@@ -535,12 +838,57 @@ func (a *App) updateTrayFromSnapshot() {
 	if a.mediaFlyout != nil {
 		a.mediaFlyout.RefreshUI()
 	}
+	if a.mediaWidget != nil {
+		a.mediaWidget.RefreshUI()
+	}
 }
 
 func (a *App) scheduleMemoryTrim() {
 	if a.hwnd != 0 {
 		procSetTimer.Call(a.hwnd, timerMemoryTrim, 2500, 0)
 	}
+}
+
+func (a *App) syncHardwarePause() {
+	if a == nil || a.hwMgr == nil {
+		return
+	}
+	widgetOn := a.cfg != nil && a.cfg.Get().HardwareWidget
+	flyoutOn := a.hwFlyout != nil && a.hwFlyout.IsVisible()
+	shouldPause := a.displayOff || (!widgetOn && !flyoutOn)
+	a.hwMgr.SetPaused(shouldPause)
+}
+
+func (a *App) triggerPawnIOInstall() {
+	if a == nil || appenv.IsStoreManaged() || a.flyout == nil || a.flyout.pawnInstalling {
+		return
+	}
+	a.flyout.pawnInstalling = true
+	a.flyout.pawnNotice = ""
+	a.flyout.RefreshUI()
+
+	vendor := ""
+	if a.hwMgr != nil {
+		vendor = a.hwMgr.Snapshot().CPUVendor
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		err := hwmon.SetupPawnIO(ctx, vendor)
+		tr := i18n.T()
+		notice := tr.HwPawnInstalledOk
+		if err != nil {
+			notice = tr.HwPawnInstallErr
+		} else if a.hwMgr != nil {
+			a.hwMgr.ReinitPawnIO()
+		}
+		a.alertMu.Lock()
+		a.pawnDoneNotice = notice
+		a.alertMu.Unlock()
+		if a.hwnd != 0 {
+			procPostMessageW.Call(a.hwnd, wmAppPawnIOStatus, 0, 0)
+		}
+	}()
 }
 
 func (a *App) triggerUpdateCheck(manual bool) {
@@ -851,89 +1199,109 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 	}
 	defer procDestroyMenu.Call(menu)
 
-	appendItem := func(flags uintptr, id uintptr, text string) {
+	appendTo := func(target uintptr, flags uintptr, id uintptr, text string) {
 		if text == "" {
-			procAppendMenuW.Call(menu, flags, id, 0)
+			procAppendMenuW.Call(target, flags, id, 0)
 			return
 		}
 		ptr, _ := syscall.UTF16PtrFromString(text)
-		procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(ptr)))
+		procAppendMenuW.Call(target, flags, id, uintptr(unsafe.Pointer(ptr)))
+	}
+	chk := func(on bool) uintptr {
+		if on {
+			return mfString | mfChecked
+		}
+		return mfString | mfUnchecked
 	}
 
 	c := a.cfg.Get()
-	widgetFlag := uintptr(mfString | mfUnchecked)
-	if c.TaskbarWidget {
-		widgetFlag = mfString | mfChecked
-	}
-	compactFlag := uintptr(mfString | mfUnchecked)
-	if c.TaskbarCompact {
-		compactFlag = mfString | mfChecked
-	}
-	autoFlag := uintptr(mfString | mfUnchecked)
-	if autostart.IsEnabled() {
-		autoFlag = mfString | mfChecked
-	}
-	alertFlag := uintptr(mfString | mfUnchecked)
-	if c.LowBatteryAlert {
-		alertFlag = mfString | mfChecked
-	}
-	fullFlag := uintptr(mfString | mfUnchecked)
-	if c.FullChargeAlert {
-		fullFlag = mfString | mfChecked
-	}
 	tr := i18n.T()
-	autoHideOffFlag := uintptr(mfString | mfUnchecked)
 	autoHideLabel := tr.MenuAutoHideDef
 	if c.AutoHideOfflineMin > 0 {
-		autoHideOffFlag = mfString | mfChecked
 		autoHideLabel = fmt.Sprintf(tr.MenuAutoHideFmt, c.AutoHideOfflineMin)
 	}
 
-	appendItem(mfString, cmdOpen, tr.MenuOpenPanel)
-	appendItem(mfString, cmdRefresh, tr.MenuRefreshNow)
-	appendItem(mfSeparator, 0, "")
-	appendItem(widgetFlag, cmdTaskbarWidget, tr.MenuShowBar)
-	appendItem(compactFlag, cmdTaskbarCompact, tr.MenuCompactBar)
-	vyltLogoFlag := uintptr(mfString | mfUnchecked)
-	if !c.TaskbarHideLogo {
-		vyltLogoFlag = mfString | mfChecked
+	appendTo(menu, mfString, cmdOpen, tr.MenuOpenPanel)
+	appendTo(menu, mfString, cmdRefresh, tr.MenuRefreshNow)
+	appendTo(menu, mfSeparator, 0, "")
+
+	// Submenu: Battery Bar
+	if battSub, _, _ := procCreatePopupMenu.Call(); battSub != 0 {
+		defer procDestroyMenu.Call(battSub)
+		appendTo(battSub, chk(c.TaskbarWidget), cmdTaskbarWidget, tr.MenuShowBar)
+		appendTo(battSub, chk(c.TaskbarCompact), cmdTaskbarCompact, tr.MenuCompactBar)
+		appendTo(battSub, chk(!c.TaskbarHideLogo), cmdTaskbarVyltLogo, tr.MenuVyltLogo)
+		appendTo(battSub, chk(c.TaskbarBrandBadge), cmdTaskbarBrandBadge, tr.MenuBrandBadge)
+		appendTo(battSub, mfSeparator, 0, "")
+		if posSub, _, _ := procCreatePopupMenu.Call(); posSub != 0 {
+			defer procDestroyMenu.Call(posSub)
+			appendTo(posSub, chk(c.TaskbarPosPreset == "" && !a.cfg.HasCustomTaskbarPos()), cmdBattPosAuto, tr.MenuPosAuto)
+			appendTo(posSub, chk(c.TaskbarPosPreset == "left"), cmdBattPosLeft, tr.MenuPosLeft)
+			appendTo(posSub, chk(c.TaskbarPosPreset == "right"), cmdBattPosRight, tr.MenuPosRight)
+			appendTo(battSub, mfPopup|mfString, posSub, tr.MenuSubPosition)
+		}
+		appendTo(battSub, mfString, cmdResetWidgetPos, tr.MenuResetBarPos)
+		appendTo(menu, mfPopup|mfString, battSub, tr.MenuSubBattery)
 	}
-	appendItem(vyltLogoFlag, cmdTaskbarVyltLogo, tr.MenuVyltLogo)
-	brandBadgeFlag := uintptr(mfString | mfUnchecked)
-	if c.TaskbarBrandBadge {
-		brandBadgeFlag = mfString | mfChecked
+
+	// Submenu: Media Bar
+	if mediaSub, _, _ := procCreatePopupMenu.Call(); mediaSub != 0 {
+		defer procDestroyMenu.Call(mediaSub)
+		appendTo(mediaSub, chk(c.MediaWidget), cmdMediaWidget, tr.MenuShowMediaBar)
+		appendTo(mediaSub, chk(c.MediaCompact), cmdMediaCompactT, tr.MenuMediaCompact)
+		appendTo(mediaSub, chk(c.MediaVinylMode), cmdMediaVinylT, tr.MenuMediaVinyl)
+		appendTo(mediaSub, chk(c.MediaAudioBattery), cmdMediaAudioBatT, tr.MenuMediaAudioBatt)
+		appendTo(mediaSub, mfSeparator, 0, "")
+		if posSub, _, _ := procCreatePopupMenu.Call(); posSub != 0 {
+			defer procDestroyMenu.Call(posSub)
+			appendTo(posSub, chk(c.MediaPosPreset == "" && !a.cfg.HasCustomMediaPos()), cmdMediaPosAutoT, tr.MenuPosAuto)
+			appendTo(posSub, chk(c.MediaPosPreset == "left"), cmdMediaPosLeftT, tr.MenuPosLeft)
+			appendTo(posSub, chk(c.MediaPosPreset == "right"), cmdMediaPosRightT, tr.MenuPosRight)
+			appendTo(mediaSub, mfPopup|mfString, posSub, tr.MenuSubPosition)
+		}
+		appendTo(mediaSub, mfString, cmdResetMediaPosT, tr.MenuResetMediaPos)
+		appendTo(menu, mfPopup|mfString, mediaSub, tr.MenuSubMedia)
 	}
-	appendItem(brandBadgeFlag, cmdTaskbarBrandBadge, tr.MenuBrandBadge)
-	appendItem(mfString, cmdResetWidgetPos, tr.MenuResetBarPos)
-	mediaFlag := uintptr(mfString | mfUnchecked)
-	if c.MediaWidget {
-		mediaFlag = mfString | mfChecked
+
+	// Submenu: Hardware Bar
+	if hwSub, _, _ := procCreatePopupMenu.Call(); hwSub != 0 {
+		defer procDestroyMenu.Call(hwSub)
+		appendTo(hwSub, chk(c.HardwareWidget), cmdHwWidgetT, tr.MenuShowHwBar)
+		appendTo(hwSub, chk(c.HardwareCompact), cmdHwCompactT, tr.MenuHwCompact)
+		appendTo(hwSub, chk(c.HardwareShowTemps), cmdHwTempsT, tr.MenuHwShowTemps)
+		appendTo(hwSub, mfSeparator, 0, "")
+		if posSub, _, _ := procCreatePopupMenu.Call(); posSub != 0 {
+			defer procDestroyMenu.Call(posSub)
+			appendTo(posSub, chk(c.HardwarePosPreset == "" && !a.cfg.HasCustomHardwarePos()), cmdHwPosAutoT, tr.MenuPosAuto)
+			appendTo(posSub, chk(c.HardwarePosPreset == "left"), cmdHwPosLeftT, tr.MenuPosLeft)
+			appendTo(posSub, chk(c.HardwarePosPreset == "right"), cmdHwPosRightT, tr.MenuPosRight)
+			appendTo(hwSub, mfPopup|mfString, posSub, tr.MenuSubPosition)
+		}
+		appendTo(hwSub, mfString, cmdResetHwPosT, tr.MenuResetHwPos)
+		appendTo(menu, mfPopup|mfString, hwSub, tr.MenuSubHardware)
 	}
-	mediaCompactFlag := uintptr(mfString | mfUnchecked)
-	if c.MediaCompact {
-		mediaCompactFlag = mfString | mfChecked
+
+	appendTo(menu, chk(c.TaskbarLocked), cmdLockBarPos, tr.MenuLockBarPos)
+	appendTo(menu, mfString, cmdWinTaskbarCfg, tr.MenuWinTrayCfg)
+	appendTo(menu, mfSeparator, 0, "")
+	appendTo(menu, chk(autostart.IsEnabled()), cmdAutostart, tr.StartWithWindows)
+
+	// Submenu: Alerts & Offline
+	if alertSub, _, _ := procCreatePopupMenu.Call(); alertSub != 0 {
+		defer procDestroyMenu.Call(alertSub)
+		appendTo(alertSub, chk(c.LowBatteryAlert), cmdAlerts, fmt.Sprintf(tr.MenuLowAlertFmt, c.LowBatteryPercent))
+		appendTo(alertSub, chk(c.FullChargeAlert), cmdFullAlert, tr.MenuFullAlert)
+		appendTo(alertSub, mfSeparator, 0, "")
+		appendTo(alertSub, chk(c.AutoHideOfflineMin > 0), cmdAutoHideOff, autoHideLabel)
+		appendTo(menu, mfPopup|mfString, alertSub, tr.MenuSubAlerts)
 	}
-	appendItem(mfSeparator, 0, "")
-	appendItem(mediaFlag, cmdMediaWidget, tr.MenuShowMediaBar)
-	appendItem(mediaCompactFlag, cmdMediaCompactT, tr.MenuMediaCompact)
-	appendItem(mfString, cmdResetMediaPosT, tr.MenuResetMediaPos)
-	lockFlag := uintptr(mfString | mfUnchecked)
-	if c.TaskbarLocked {
-		lockFlag = mfString | mfChecked
-	}
-	appendItem(lockFlag, cmdLockBarPos, tr.MenuLockBarPos)
-	appendItem(mfString, cmdWinTaskbarCfg, tr.MenuWinTrayCfg)
-	appendItem(mfSeparator, 0, "")
-	appendItem(autoFlag, cmdAutostart, tr.StartWithWindows)
-	appendItem(alertFlag, cmdAlerts, fmt.Sprintf(tr.MenuLowAlertFmt, c.LowBatteryPercent))
-	appendItem(fullFlag, cmdFullAlert, tr.MenuFullAlert)
-	appendItem(autoHideOffFlag, cmdAutoHideOff, autoHideLabel)
+
 	if hidden := a.cfg.HiddenCount(); hidden > 0 {
-		appendItem(mfString, cmdUnhideAll, fmt.Sprintf(tr.RestoreCount, hidden))
+		appendTo(menu, mfString, cmdUnhideAll, fmt.Sprintf(tr.RestoreCount, hidden))
 	}
-	appendItem(mfString, cmdConfig, tr.MenuSettings)
-	appendItem(mfSeparator, 0, "")
-	appendItem(mfString, cmdExit, tr.Quit)
+	appendTo(menu, mfString, cmdConfig, tr.MenuSettings)
+	appendTo(menu, mfSeparator, 0, "")
+	appendTo(menu, mfString, cmdExit, tr.Quit)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -964,23 +1332,42 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 	case cmdTaskbarCompact:
 		if a.widget != nil {
 			a.widget.ToggleCompact()
+			coordinateTaskbarWidgets("battery")
 		}
 	case cmdTaskbarVyltLogo:
 		_ = a.cfg.SetTaskbarHideLogo(!a.cfg.Get().TaskbarHideLogo)
 		if a.widget != nil {
 			a.widget.RefreshUI()
+			coordinateTaskbarWidgets("battery")
 		}
 		a.flyout.RefreshUI()
 	case cmdTaskbarBrandBadge:
 		_ = a.cfg.SetTaskbarBrandBadge(!a.cfg.Get().TaskbarBrandBadge)
 		if a.widget != nil {
 			a.widget.RefreshUI()
+			coordinateTaskbarWidgets("battery")
+		}
+		a.flyout.RefreshUI()
+	case cmdBattPosAuto:
+		if a.widget != nil {
+			a.widget.SetPositionPreset("")
+		}
+		a.flyout.RefreshUI()
+	case cmdBattPosLeft:
+		if a.widget != nil {
+			a.widget.SetPositionPreset("left")
+		}
+		a.flyout.RefreshUI()
+	case cmdBattPosRight:
+		if a.widget != nil {
+			a.widget.SetPositionPreset("right")
 		}
 		a.flyout.RefreshUI()
 	case cmdResetWidgetPos:
 		if a.widget != nil {
 			a.widget.ResetPosition()
 		}
+		a.flyout.RefreshUI()
 	case cmdMediaWidget:
 		if a.mediaWidget != nil {
 			a.mediaWidget.SetEnabled(!a.cfg.Get().MediaWidget)
@@ -991,9 +1378,78 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 			a.mediaWidget.ToggleCompact()
 		}
 		a.flyout.RefreshUI()
+	case cmdMediaVinylT:
+		_ = a.cfg.SetMediaVinylMode(!a.cfg.Get().MediaVinylMode)
+		if a.mediaWidget != nil {
+			a.mediaWidget.SyncAndShow()
+		}
+		if a.mediaFlyout != nil {
+			a.mediaFlyout.RefreshTheme()
+		}
+		a.flyout.RefreshUI()
+	case cmdMediaAudioBatT:
+		_ = a.cfg.SetMediaAudioBattery(!a.cfg.Get().MediaAudioBattery)
+		if a.mediaWidget != nil {
+			a.mediaWidget.SyncAndShow()
+		}
+		a.flyout.RefreshUI()
+	case cmdMediaPosAutoT:
+		if a.mediaWidget != nil {
+			a.mediaWidget.SetPositionPreset("")
+		}
+		a.flyout.RefreshUI()
+	case cmdMediaPosLeftT:
+		if a.mediaWidget != nil {
+			a.mediaWidget.SetPositionPreset("left")
+		}
+		a.flyout.RefreshUI()
+	case cmdMediaPosRightT:
+		if a.mediaWidget != nil {
+			a.mediaWidget.SetPositionPreset("right")
+		}
+		a.flyout.RefreshUI()
 	case cmdResetMediaPosT:
 		if a.mediaWidget != nil {
 			a.mediaWidget.ResetPosition()
+		}
+		a.flyout.RefreshUI()
+	case cmdHwWidgetT:
+		if a.hwWidget != nil {
+			a.hwWidget.SetEnabled(!a.cfg.Get().HardwareWidget)
+		}
+		a.syncHardwarePause()
+		a.flyout.RefreshUI()
+	case cmdHwCompactT:
+		if a.hwWidget != nil {
+			a.hwWidget.ToggleCompact()
+		}
+		a.flyout.RefreshUI()
+	case cmdHwTempsT:
+		_ = a.cfg.SetHardwareShowTemps(!a.cfg.Get().HardwareShowTemps)
+		if a.hwWidget != nil {
+			a.hwWidget.lastSig = ""
+			a.hwWidget.SyncAndShow()
+			coordinateTaskbarWidgets("hardware")
+		}
+		a.flyout.RefreshUI()
+	case cmdHwPosAutoT:
+		if a.hwWidget != nil {
+			a.hwWidget.SetPositionPreset("")
+		}
+		a.flyout.RefreshUI()
+	case cmdHwPosLeftT:
+		if a.hwWidget != nil {
+			a.hwWidget.SetPositionPreset("left")
+		}
+		a.flyout.RefreshUI()
+	case cmdHwPosRightT:
+		if a.hwWidget != nil {
+			a.hwWidget.SetPositionPreset("right")
+		}
+		a.flyout.RefreshUI()
+	case cmdResetHwPosT:
+		if a.hwWidget != nil {
+			a.hwWidget.ResetPosition()
 		}
 		a.flyout.RefreshUI()
 	case cmdLockBarPos:
@@ -1050,6 +1506,7 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 
 	if a.taskbarCreatedId != 0 && msg == a.taskbarCreatedId {
+		invalidateTaskbarProbeCache()
 		a.trayAdded = false
 		a.addTrayIcon()
 		a.updateTrayFromSnapshot()
@@ -1058,6 +1515,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.mediaWidget != nil {
 			a.mediaWidget.HandleTaskbarCreated()
+		}
+		if a.hwWidget != nil {
+			a.hwWidget.HandleTaskbarCreated()
 		}
 		return 0
 	}
@@ -1068,6 +1528,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		case wmLButtonUp:
 			if a.mediaFlyout != nil {
 				a.mediaFlyout.Hide()
+			}
+			if a.hwFlyout != nil {
+				a.hwFlyout.Hide()
 			}
 			a.flyout.Toggle()
 		case wmRButtonUp:
@@ -1084,6 +1547,24 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.mediaFlyout != nil {
 			a.mediaFlyout.RefreshUI()
+		}
+		return 0
+	case wmAppRefreshHw:
+		if a.hwWidget != nil {
+			a.hwWidget.RefreshUI()
+		}
+		if a.hwFlyout != nil {
+			a.hwFlyout.RefreshUI()
+		}
+		return 0
+	case wmAppPawnIOStatus:
+		a.alertMu.Lock()
+		notice := a.pawnDoneNotice
+		a.alertMu.Unlock()
+		if a.flyout != nil {
+			a.flyout.pawnInstalling = false
+			a.flyout.pawnNotice = notice
+			a.flyout.RefreshUI()
 		}
 		return 0
 	case wmAppLowAlert:
@@ -1136,19 +1617,29 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			a.flyout.Show()
 		}
 		return 0
+	case wmHotkey:
+		a.handleGlobalHotkey(wParam)
+		return 0
 	case wmDisplayChange, wmDpiChanged:
-		// Resolution, DPI scale, or monitor topology changed: dismiss popups and resync taskbar widgets cleanly
+		// Resolution, DPI scale, or monitor topology changed: clear cached icon rects, dismiss popups, and resync taskbar widgets cleanly
+		invalidateTaskbarProbeCache()
 		if a.flyout != nil {
 			a.flyout.Hide()
 		}
 		if a.mediaFlyout != nil {
 			a.mediaFlyout.Hide()
 		}
+		if a.hwFlyout != nil {
+			a.hwFlyout.Hide()
+		}
 		if a.widget != nil {
 			a.widget.SyncAndShow()
 		}
 		if a.mediaWidget != nil {
 			a.mediaWidget.SyncAndShow()
+		}
+		if a.hwWidget != nil {
+			a.hwWidget.SyncAndShow()
 		}
 		return 0
 	case wmSettingChange, wmDwmColorChanged:
@@ -1165,10 +1656,26 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if a.mediaFlyout != nil {
 			a.mediaFlyout.RefreshTheme()
 		}
+		if a.hwWidget != nil {
+			a.hwWidget.RefreshTheme()
+		}
+		if a.hwFlyout != nil {
+			a.hwFlyout.RefreshTheme()
+		}
 		return 0
 	case wmPowerBroadcast:
+		// Pause hardware polling when display turns off, resume immediately on wake
+		if wParam == pbtPowerSettingChange && lParam != 0 {
+			pbs := (*powerBroadcastSetting)(wincom.Ptr(lParam))
+			if pbs.PowerSetting == guidConsoleDisplayState && pbs.DataLength >= 1 {
+				a.displayOff = pbs.Data[0] == 0
+				a.syncHardwarePause()
+			}
+		}
 		// Trigger burst re-poll after Windows wakes from sleep / hibernation
 		if wParam == pbtApmResumeAutomatic || wParam == pbtApmResumeSuspend {
+			a.displayOff = false
+			a.syncHardwarePause()
 			a.mgr.TriggerBurst(battery.RefreshResume)
 		}
 		return 1
@@ -1210,6 +1717,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if a.mediaWidget != nil {
 				a.mediaWidget.EnsureAboveTaskbar()
 			}
+			if a.hwWidget != nil {
+				a.hwWidget.EnsureAboveTaskbar()
+			}
 		case timerFirstRunShow:
 			procKillTimer.Call(hwnd, timerFirstRunShow)
 			if a.flyout != nil {
@@ -1221,6 +1731,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		a.Quit()
 		return 0
 	case wmDestroy:
+		if a.hotkeys != nil {
+			a.hotkeys.UnregisterAll(hwnd)
+		}
+		if a.osd != nil {
+			a.osd.Hide()
+		}
 		a.unhookForegroundEvents()
 		releaseAllRetainedToasts()
 		a.removeTrayIcon()

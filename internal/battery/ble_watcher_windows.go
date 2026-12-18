@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"vylt/internal/wincom"
 )
 
 var (
@@ -59,80 +61,32 @@ var (
 	}
 )
 
-type comObject struct {
-	vtbl *[32]uintptr
-}
-
 func comQueryInterface(obj uintptr, iid *winGUID) uintptr {
-	if obj == 0 {
-		return 0
-	}
-	var out uintptr
-	vtbl := (*comObject)(unsafe.Pointer(obj)).vtbl
-	hr, _, _ := syscall.SyscallN(vtbl[0], obj, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
-	if hr != 0 {
-		return 0
-	}
-	return out
+	return wincom.QueryInterface(obj, unsafe.Pointer(iid))
 }
 
 func comRelease(obj uintptr) {
-	if obj == 0 {
-		return
-	}
-	vtbl := (*comObject)(unsafe.Pointer(obj)).vtbl
-	syscall.SyscallN(vtbl[2], obj)
+	wincom.Release(obj)
 }
 
 func createHString(s string) (uintptr, error) {
-	u16, err := syscall.UTF16FromString(s)
-	if err != nil {
-		return 0, err
-	}
-	var hs uintptr
-	// Length excludes terminating NUL
-	n := uint32(0)
-	if len(u16) > 0 {
-		n = uint32(len(u16) - 1)
-	}
-	hr, _, _ := procWindowsCreateString.Call(
-		uintptr(unsafe.Pointer(&u16[0])),
-		uintptr(n),
-		uintptr(unsafe.Pointer(&hs)),
-	)
-	if hr != 0 {
-		return 0, fmt.Errorf("WindowsCreateString hr=0x%X", hr)
-	}
-	return hs, nil
+	return wincom.CreateHString(s)
 }
 
 func deleteHString(hs uintptr) {
-	if hs != 0 {
-		procWindowsDeleteString.Call(hs)
-	}
+	wincom.DeleteHString(hs)
 }
 
 func readHString(hs uintptr) string {
-	if hs == 0 {
-		return ""
-	}
-	var length uint32
-	ptr, _, _ := procWindowsGetStringRawBuf.Call(hs, uintptr(unsafe.Pointer(&length)))
-	if ptr == 0 || length == 0 {
-		return ""
-	}
-	slice := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), length)
-	return syscall.UTF16ToString(slice)
+	return wincom.HStringToString(hs)
 }
 
 func readIBufferBytes(ibuf uintptr) []byte {
 	if ibuf == 0 {
 		return nil
 	}
-	vtbl := (*comObject)(unsafe.Pointer(ibuf)).vtbl
 	var length uint32
-	hr, _, _ := syscall.SyscallN(vtbl[7], ibuf, uintptr(unsafe.Pointer(&length))) // IBuffer::get_Length
-	if hr != 0 || length == 0 || length > 4096 {
+	if hr := wincom.Call(ibuf, 7, uintptr(unsafe.Pointer(&length))); hr != 0 || length == 0 || length > 4096 { // IBuffer::get_Length
 		return nil
 	}
 	byteAccess := comQueryInterface(ibuf, &iidIBufferByteAccess)
@@ -141,13 +95,11 @@ func readIBufferBytes(ibuf uintptr) []byte {
 	}
 	defer comRelease(byteAccess)
 
-	baVtbl := (*comObject)(unsafe.Pointer(byteAccess)).vtbl
 	var rawPtr uintptr
-	hr, _, _ = syscall.SyscallN(baVtbl[3], byteAccess, uintptr(unsafe.Pointer(&rawPtr))) // IBufferByteAccess::Buffer
-	if hr != 0 || rawPtr == 0 {
+	if hr := wincom.Call(byteAccess, 3, uintptr(unsafe.Pointer(&rawPtr))); hr != 0 || rawPtr == 0 { // IBufferByteAccess::Buffer
 		return nil
 	}
-	src := unsafe.Slice((*byte)(unsafe.Pointer(rawPtr)), length)
+	src := wincom.SliceBytes(rawPtr, int(length))
 	cp := make([]byte, length)
 	copy(cp, src)
 	return cp
@@ -200,23 +152,23 @@ func bleHandlerQI(this, riid, ppv uintptr) uintptr {
 	if ppv == 0 || riid == 0 {
 		return hrENoInterface
 	}
-	g := (*winGUID)(unsafe.Pointer(riid))
+	g := (*winGUID)(wincom.Ptr(riid))
 	if guidEqual(g, &iidIUnknown) || guidEqual(g, &iidIAgileObject) || guidEqual(g, &iidBLEReceivedHandler) {
-		*(*uintptr)(unsafe.Pointer(ppv)) = this
+		*(*uintptr)(wincom.Ptr(ppv)) = this
 		bleHandlerAddRef(this)
 		return hrSOk
 	}
-	*(*uintptr)(unsafe.Pointer(ppv)) = 0
+	*(*uintptr)(wincom.Ptr(ppv)) = 0
 	return hrENoInterface
 }
 
 func bleHandlerAddRef(this uintptr) uintptr {
-	obj := (*bleHandlerCOM)(unsafe.Pointer(this))
+	obj := (*bleHandlerCOM)(wincom.Ptr(this))
 	return uintptr(atomic.AddInt32(&obj.refs, 1))
 }
 
 func bleHandlerRelease(this uintptr) uintptr {
-	obj := (*bleHandlerCOM)(unsafe.Pointer(this))
+	obj := (*bleHandlerCOM)(wincom.Ptr(this))
 	return uintptr(atomic.AddInt32(&obj.refs, -1))
 }
 
@@ -228,23 +180,18 @@ func bleHandlerInvoke(this, sender, args uintptr) uintptr {
 		_ = recover()
 	}()
 
-	argsVtbl := (*comObject)(unsafe.Pointer(args)).vtbl
 	var addr uint64
-	hr, _, _ := syscall.SyscallN(argsVtbl[7], args, uintptr(unsafe.Pointer(&addr))) // get_BluetoothAddress
-	if hr != 0 {
+	if hr := wincom.Call(args, 7, uintptr(unsafe.Pointer(&addr))); hr != 0 { // get_BluetoothAddress
 		return hrSOk
 	}
 	var adv uintptr
-	hr, _, _ = syscall.SyscallN(argsVtbl[10], args, uintptr(unsafe.Pointer(&adv))) // get_Advertisement
-	if hr != 0 || adv == 0 {
+	if hr := wincom.Call(args, 10, uintptr(unsafe.Pointer(&adv))); hr != 0 || adv == 0 { // get_Advertisement
 		return hrSOk
 	}
 	defer comRelease(adv)
 
-	advVtbl := (*comObject)(unsafe.Pointer(adv)).vtbl
-
 	var hsName uintptr
-	syscall.SyscallN(advVtbl[8], adv, uintptr(unsafe.Pointer(&hsName))) // get_LocalName
+	wincom.Call(adv, 8, uintptr(unsafe.Pointer(&hsName))) // get_LocalName
 	localName := readHString(hsName)
 	deleteHString(hsName)
 
@@ -254,20 +201,18 @@ func bleHandlerInvoke(this, sender, args uintptr) uintptr {
 
 	// 1) Inspect ManufacturerData (Apple Continuity 0x004C for AirPods / Beats)
 	var mfgList uintptr
-	if hr, _, _ := syscall.SyscallN(advVtbl[11], adv, uintptr(unsafe.Pointer(&mfgList))); hr == 0 && mfgList != 0 {
-		mfgVtbl := (*comObject)(unsafe.Pointer(mfgList)).vtbl
+	if hr := wincom.Call(adv, 11, uintptr(unsafe.Pointer(&mfgList))); hr == 0 && mfgList != 0 {
 		var count uint32
-		if hr2, _, _ := syscall.SyscallN(mfgVtbl[7], mfgList, uintptr(unsafe.Pointer(&count))); hr2 == 0 {
+		if hr2 := wincom.Call(mfgList, 7, uintptr(unsafe.Pointer(&count))); hr2 == 0 {
 			for i := uint32(0); i < count && i < 16; i++ {
 				var item uintptr
-				if hr3, _, _ := syscall.SyscallN(mfgVtbl[6], mfgList, uintptr(i), uintptr(unsafe.Pointer(&item))); hr3 != 0 || item == 0 {
+				if hr3 := wincom.Call(mfgList, 6, uintptr(i), uintptr(unsafe.Pointer(&item))); hr3 != 0 || item == 0 {
 					continue
 				}
-				itemVtbl := (*comObject)(unsafe.Pointer(item)).vtbl
 				var companyID uint16
-				if hr4, _, _ := syscall.SyscallN(itemVtbl[6], item, uintptr(unsafe.Pointer(&companyID))); hr4 == 0 && companyID == bleCompanyApple {
+				if hr4 := wincom.Call(item, 6, uintptr(unsafe.Pointer(&companyID))); hr4 == 0 && companyID == bleCompanyApple {
 					var ibuf uintptr
-					if hr5, _, _ := syscall.SyscallN(itemVtbl[8], item, uintptr(unsafe.Pointer(&ibuf))); hr5 == 0 && ibuf != 0 {
+					if hr5 := wincom.Call(item, 8, uintptr(unsafe.Pointer(&ibuf))); hr5 == 0 && ibuf != 0 {
 						raw := readIBufferBytes(ibuf)
 						comRelease(ibuf)
 						if model, l, r, c, lc, rc, cc, ok := ParseAppleContinuityBattery(raw); ok {
@@ -300,20 +245,18 @@ func bleHandlerInvoke(this, sender, args uintptr) uintptr {
 
 	// 2) Inspect DataSections (Google Fast Pair Service Data 0x16 / UUID 0xFE2C)
 	var secList uintptr
-	if hr, _, _ := syscall.SyscallN(advVtbl[12], adv, uintptr(unsafe.Pointer(&secList))); hr == 0 && secList != 0 {
-		secVtbl := (*comObject)(unsafe.Pointer(secList)).vtbl
+	if hr := wincom.Call(adv, 12, uintptr(unsafe.Pointer(&secList))); hr == 0 && secList != 0 {
 		var count uint32
-		if hr2, _, _ := syscall.SyscallN(secVtbl[7], secList, uintptr(unsafe.Pointer(&count))); hr2 == 0 {
+		if hr2 := wincom.Call(secList, 7, uintptr(unsafe.Pointer(&count))); hr2 == 0 {
 			for i := uint32(0); i < count && i < 16; i++ {
 				var item uintptr
-				if hr3, _, _ := syscall.SyscallN(secVtbl[6], secList, uintptr(i), uintptr(unsafe.Pointer(&item))); hr3 != 0 || item == 0 {
+				if hr3 := wincom.Call(secList, 6, uintptr(i), uintptr(unsafe.Pointer(&item))); hr3 != 0 || item == 0 {
 					continue
 				}
-				itemVtbl := (*comObject)(unsafe.Pointer(item)).vtbl
 				var dataType byte
-				if hr4, _, _ := syscall.SyscallN(itemVtbl[6], item, uintptr(unsafe.Pointer(&dataType))); hr4 == 0 && dataType == bleADTypeServiceData {
+				if hr4 := wincom.Call(item, 6, uintptr(unsafe.Pointer(&dataType))); hr4 == 0 && dataType == bleADTypeServiceData {
 					var ibuf uintptr
-					if hr5, _, _ := syscall.SyscallN(itemVtbl[8], item, uintptr(unsafe.Pointer(&ibuf))); hr5 == 0 && ibuf != 0 {
+					if hr5 := wincom.Call(item, 8, uintptr(unsafe.Pointer(&ibuf))); hr5 == 0 && ibuf != 0 {
 						raw := readIBufferBytes(ibuf)
 						comRelease(ibuf)
 						if len(raw) >= 7 && raw[0] == bleUUIDFastPairLo && raw[1] == bleUUIDFastPairHi {
@@ -436,10 +379,8 @@ func (w *BLEAdvertWatcher) run() {
 	}
 	defer comRelease(watcher)
 
-	vtbl := (*comObject)(unsafe.Pointer(watcher)).vtbl
-
 	// Put passive scanning mode (0) so we never send active scan requests
-	syscall.SyscallN(vtbl[12], watcher, bleScanPassive)
+	wincom.Call(watcher, 12, bleScanPassive)
 
 	bleCallbackMu.Lock()
 	bleActiveCallback = w.onUpdate
@@ -452,17 +393,17 @@ func (w *BLEAdvertWatcher) run() {
 
 	handlerPtr := initBLEHandlerSingleton()
 	var token int64
-	hr, _, _ = syscall.SyscallN(vtbl[19], watcher, handlerPtr, uintptr(unsafe.Pointer(&token))) // add_Received
+	hr = wincom.Call(watcher, 19, handlerPtr, uintptr(unsafe.Pointer(&token))) // add_Received
 	if hr != 0 {
 		return
 	}
-	defer syscall.SyscallN(vtbl[20], watcher, uintptr(token)) // remove_Received
+	defer wincom.Call(watcher, 20, uintptr(token)) // remove_Received
 
-	hr, _, _ = syscall.SyscallN(vtbl[17], watcher) // Start
+	hr = wincom.Call(watcher, 17) // Start
 	if hr != 0 {
 		return
 	}
-	defer syscall.SyscallN(vtbl[18], watcher) // Stop
+	defer wincom.Call(watcher, 18) // Stop
 
 	<-w.stopCh
 }

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.6.4",
+    [string]$Version = "1.7.0",
     [switch]$SkipExeBuild,
     [string]$OutFile = ""
 )

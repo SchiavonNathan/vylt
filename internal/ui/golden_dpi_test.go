@@ -15,6 +15,7 @@ import (
 
 	"vylt/internal/battery"
 	"vylt/internal/config"
+	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/media"
 )
@@ -65,6 +66,14 @@ func makeDemoMediaSnapshot(now time.Time) media.Snapshot {
 		Outputs: []media.AudioOutput{
 			{ID: "out-1", Name: "Headset (MCHOSE V9 PRO)", ShortName: "MCHOSE V9 PRO", IsDefault: true},
 			{ID: "out-2", Name: "Speakers (Realtek Audio)", ShortName: "Speakers", IsDefault: false},
+		},
+		MicVolume: 0.80,
+		MicMuted:  false,
+		InputID:   "in-1",
+		InputName: "Microphone (MCHOSE V9 PRO)",
+		Inputs: []media.AudioInput{
+			{ID: "in-1", Name: "Microphone (MCHOSE V9 PRO)", ShortName: "MCHOSE V9 PRO", IsDefault: true},
+			{ID: "in-2", Name: "Microphone (HyperX QuadCast S)", ShortName: "HyperX QuadCast S", IsDefault: false},
 		},
 		AppSessions: []media.AppAudioSession{
 			{Key: "spotify", Name: "Spotify", Volume: 0.80, Active: true},
@@ -422,6 +431,46 @@ func TestVisualGoldenMultiDPI(t *testing.T) {
 				if sc.pct == 200 && !th.light {
 					exportPNG("media-flyout.png", img)
 				}
+			})
+
+			// 6) Device Details Flyout (Apple-style bar chart + unified matte telemetry strip)
+			t.Run(fmt.Sprintf("flyout_detail_%s_%dpct", th.name, sc.pct), func(t *testing.T) {
+				f := &Flyout{scale: sc.scale, cfg: cfg, themeOverride: th.name, expandedID: devs[0].ID}
+				wPx := int(flyoutWidth * sc.scale)
+				hPx := int(detailLogicalHeight * sc.scale)
+				c := newCanvas(0, wPx, hPx)
+				if c == nil {
+					t.Fatalf("newCanvas failed (%dx%d)", wPx, hPx)
+				}
+				defer c.Close()
+
+				f.renderToCanvas(c, devs, nowRef, th.light)
+				img := c.ToImage()
+				assertImageNotBlank(t, "flyout_detail", img)
+				assertHitAreasInBounds(t, fmt.Sprintf("flyout_detail_%s_%d", th.name, sc.pct), f.hitAreas, float32(wPx), float32(hPx), false)
+
+				compareOrUpdateGolden(t, filepath.Join(goldenDir, fmt.Sprintf("flyout_detail_%s_%dpct.png", th.name, sc.pct)), img)
+			})
+
+			// 7) Hardware Monitor Flyout (Apple-style bar charts across CPU/RAM/GPU)
+			t.Run(fmt.Sprintf("hw_flyout_%s_%dpct", th.name, sc.pct), func(t *testing.T) {
+				hwSn := hwmon.DemoSnapshot()
+				hf := &HardwareFlyout{scale: sc.scale}
+				hLog := hf.desiredLogicalHeight(hwSn)
+				wPx := int(hwFlyoutWidthLog * sc.scale)
+				hPx := int(hLog * sc.scale)
+				c := newCanvas(0, wPx, hPx)
+				if c == nil {
+					t.Fatalf("newCanvas failed (%dx%d)", wPx, hPx)
+				}
+				defer c.Close()
+
+				hf.renderToCanvas(c, hwSn, th.light)
+				img := c.ToImage()
+				assertImageNotBlank(t, "hw_flyout", img)
+				assertHitAreasInBounds(t, fmt.Sprintf("hw_flyout_%s_%d", th.name, sc.pct), hf.hitAreas, float32(wPx), float32(hPx), false)
+
+				compareOrUpdateGolden(t, filepath.Join(goldenDir, fmt.Sprintf("hw_flyout_%s_%dpct.png", th.name, sc.pct)), img)
 			})
 		}
 	}

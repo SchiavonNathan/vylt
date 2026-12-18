@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"vylt/internal/battery"
+	"vylt/internal/config"
 	"vylt/internal/media"
 )
 
@@ -230,5 +232,97 @@ func TestMediaWidgetIdleCompactAndFocusHitArea(t *testing.T) {
 	}
 	if !mf.seekPreviewActive || mf.seekPreviewFrac < 0.49 || mf.seekPreviewFrac > 0.51 {
 		t.Fatalf("unexpected seek preview state: active=%v frac=%v", mf.seekPreviewActive, mf.seekPreviewFrac)
+	}
+}
+
+func TestVinylSpinPhysicsAndAudioBatteryCombo(t *testing.T) {
+	// 1. Verify smooth turntable spin-up and coast-down physics
+	var vs vinylState
+	t0 := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	if !vs.step(true, t0) {
+		t.Fatalf("expected vinyl to need animation when playing starts")
+	}
+	if vs.armPos < 0.99 || vs.velocity <= 0 {
+		t.Fatalf("expected engaged arm and positive velocity on initial play, got arm=%v vel=%v", vs.armPos, vs.velocity)
+	}
+
+	angleBefore := vs.angleRad
+	vs.step(true, t0.Add(200*time.Millisecond))
+	if vs.angleRad <= angleBefore {
+		t.Fatalf("expected disc angle to advance while playing")
+	}
+
+	// Pause: velocity should smoothly decelerate and tonearm should retract to 0
+	cur := t0.Add(200 * time.Millisecond)
+	for i := 0; i < 40; i++ {
+		cur = cur.Add(50 * time.Millisecond)
+		vs.step(false, cur)
+	}
+	if vs.velocity != 0 {
+		t.Fatalf("expected vinyl velocity to settle to 0 after coast-down, got %v", vs.velocity)
+	}
+	if vs.armPos != 0 {
+		t.Fatalf("expected tonearm to retract to 0 after pause, got %v", vs.armPos)
+	}
+	if vs.needsAnim(false) {
+		t.Fatalf("expected needsAnim(false) to be false once stopped")
+	}
+
+	// 2. Headless render of Vinyl Spin + Headset Battery combo in MediaWidget & MediaFlyout
+	t.Setenv("APPDATA", t.TempDir())
+	store := config.Load()
+	if err := store.SetMediaVinylMode(true); err != nil {
+		t.Fatalf("SetMediaVinylMode: %v", err)
+	}
+	if err := store.SetMediaAudioBattery(true); err != nil {
+		t.Fatalf("SetMediaAudioBattery: %v", err)
+	}
+
+	mgr := media.NewManager()
+	mgr.SetDemoMode(true)
+	sn := mgr.Snapshot()
+	devs := []battery.DeviceBattery{
+		{ID: "h1", Name: "MCHOSE V9 PRO", Vendor: "MCHOSE", Type: battery.TypeHeadset, Connection: "2.4 GHz", Level: 68, State: battery.StateDischarging},
+	}
+
+	w := &MediaWidget{
+		scale:       1.5,
+		cfg:         store,
+		testDevices: devs,
+		vinyl:       vinylState{angleRad: 1.2, velocity: vinylTargetRadPerSec, armPos: 1.0},
+	}
+	for _, compact := range []bool{false, true} {
+		pw, ph := w.computeSizeForScale(compact, 1.5)
+		c := newCanvas(0, int(pw), int(ph))
+		if c == nil {
+			t.Fatalf("newCanvas failed (compact=%v)", compact)
+		}
+		w.renderToCanvasOriented(c, sn, false, compact, 1.5, true, "body", "", false)
+		c.Close()
+	}
+
+	mf := &MediaFlyout{
+		scale:    1.5,
+		cfg:      store,
+		mediaMgr: mgr,
+		vinyl:    vinylState{angleRad: 0.8, velocity: vinylTargetRadPerSec, armPos: 1.0},
+	}
+	hCur := mf.desiredHeight(sn)
+	cFly := newCanvas(0, int(mediaFlyoutWidthLog*1.5), int(hCur*1.5))
+	if cFly == nil {
+		t.Fatalf("newCanvas failed for vinyl flyout")
+	}
+	defer cFly.Close()
+	mf.renderToCanvas(cFly, sn, devs, false)
+
+	// Verify both the footer button and the matched headset battery chip register "media:batteries"
+	battHits := 0
+	for _, ha := range mf.hitAreas {
+		if ha.ID == "media:batteries" {
+			battHits++
+		}
+	}
+	if battHits < 2 {
+		t.Fatalf("expected clickable headset battery chip + footer link (>=2 media:batteries hit areas), got %d", battHits)
 	}
 }

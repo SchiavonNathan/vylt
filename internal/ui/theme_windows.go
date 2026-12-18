@@ -124,6 +124,16 @@ func blendRGB(a, b rgba, t float64) rgba {
 	)
 }
 
+// dimOverlayColor dims a color for standby/inactive surfaces while preserving translucency
+// for alpha-blended tokens (e.g. hairline borders and translucent tracks).
+func dimOverlayColor(c, bg rgba, t float64) rgba {
+	if c.A < 255 {
+		a := uint8(math.Round(float64(c.A) * (1 - t)))
+		return rgbaCol(c.R, c.G, c.B, a)
+	}
+	return blendRGB(c, bg, t)
+}
+
 func relativeLuminance(c rgba) float64 {
 	lin := func(u uint8) float64 {
 		v := float64(u) / 255.0
@@ -162,17 +172,29 @@ type uiPalette struct {
 	acrylic      bool
 	bg           rgba
 	cardBg       rgba
+	cardBgBottom rgba
 	cardBorder   rgba
+	cardTopSheen rgba
 	iconBoxBg    rgba
 	chipBg       rgba
 	chipFg       rgba
 	heroBg       rgba
+	heroBgBottom rgba
 	heroBorder   rgba
 	heroFg       rgba
 	heroMuted    rgba
 	heroTrack    rgba
 	heroPillBg   rgba
 	heroPillFg   rgba
+	pillActiveBg rgba
+	pillActiveFg rgba
+	pillIdleBg   rgba
+	pillIdleBdr  rgba
+	pillIdleFg   rgba
+	auroraCol1   rgba
+	auroraCol2   rgba
+	auroraAlpha1 float32
+	auroraAlpha2 float32
 	spark        rgba
 	footerBg     rgba
 	hoverBg      rgba
@@ -205,18 +227,18 @@ type uiPalette struct {
 }
 
 func defaultNordicGeometry(p *uiPalette) {
-	p.cardRadius = 15
+	p.cardRadius = 14
 	p.heroRadius = 16
-	p.btnRadius = 8
+	p.btnRadius = 9
 	p.chipRadius = 5
 	p.borderWidth = 1.0
-	p.heroBorderWidth = 1.1
+	p.heroBorderWidth = 1.0
 	p.logoColor = p.fg
 	p.btnIconColor = p.muted
 	p.brandTitle = "Vylt"
 }
 
-// flyoutPalette builds the Nordic Bento palette (Warm Ceramic Light & Charcoal Dark).
+// flyoutPalette builds the Translucent Ambient Dark & Alabaster Light palettes.
 func flyoutPalette(light bool, acrylic bool) uiPalette {
 	if light {
 		accent := rgb(2, 132, 199)
@@ -224,37 +246,49 @@ func flyoutPalette(light bool, acrylic bool) uiPalette {
 			id:           "light",
 			light:        true,
 			acrylic:      acrylic,
-			bg:           rgb(245, 244, 240),
-			cardBg:       rgb(255, 255, 255),
-			cardBorder:   rgb(231, 229, 223),
-			iconBoxBg:    rgb(243, 242, 238),
-			chipBg:       rgb(244, 244, 245),
-			chipFg:       rgb(63, 63, 70),
-			heroBg:       rgb(24, 24, 27),
-			heroBorder:   rgb(39, 39, 42),
-			heroFg:       rgb(255, 255, 255),
-			heroMuted:    rgb(161, 161, 170),
-			heroTrack:    rgbaCol(255, 255, 255, 34),
-			heroPillBg:   rgbaCol(255, 255, 255, 28),
-			heroPillFg:   rgb(228, 228, 231),
+			bg:           rgb(243, 245, 248),
+			cardBg:       rgbaCol(255, 255, 255, 148),
+			cardBgBottom: rgbaCol(255, 255, 255, 148),
+			cardBorder:   rgbaCol(15, 23, 42, 18),
+			cardTopSheen: rgbaCol(0, 0, 0, 0),
+			iconBoxBg:    rgbaCol(15, 23, 42, 10),
+			chipBg:       rgbaCol(15, 23, 42, 11),
+			chipFg:       rgb(51, 65, 85),
+			heroBg:       rgbaCol(18, 23, 32, 198),
+			heroBgBottom: rgbaCol(18, 23, 32, 198),
+			heroBorder:   rgbaCol(255, 255, 255, 24),
+			heroFg:       rgb(248, 250, 252),
+			heroMuted:    rgb(152, 162, 179),
+			heroTrack:    rgbaCol(255, 255, 255, 28),
+			heroPillBg:   rgbaCol(255, 255, 255, 16),
+			heroPillFg:   rgb(226, 232, 240),
+			pillActiveBg: rgb(15, 23, 42),
+			pillActiveFg: rgb(255, 255, 255),
+			pillIdleBg:   rgbaCol(15, 23, 42, 10),
+			pillIdleBdr:  rgbaCol(15, 23, 42, 14),
+			pillIdleFg:   rgb(71, 85, 105),
+			auroraCol1:   rgb(56, 189, 248),
+			auroraCol2:   rgb(52, 211, 153),
+			auroraAlpha1: 0.16,
+			auroraAlpha2: 0.11,
 			spark:        rgb(52, 211, 153),
-			footerBg:     rgb(240, 238, 233),
-			hoverBg:      rgbaCol(24, 24, 27, 11),
-			subtleBtnBg:  rgb(236, 234, 228),
-			dangerBg:     rgbaCol(220, 38, 38, 20),
-			hairline:     rgb(229, 227, 220),
-			track:        rgb(236, 234, 228),
-			neutralBar:   rgb(24, 24, 27),
-			sleepBar:     rgb(161, 161, 170),
-			fg:           rgb(24, 24, 27),
-			muted:        rgb(113, 113, 122),
-			faint:        rgb(148, 148, 156),
+			footerBg:     rgb(242, 244, 247),
+			hoverBg:      rgbaCol(15, 23, 42, 10),
+			subtleBtnBg:  rgbaCol(15, 23, 42, 12),
+			dangerBg:     rgbaCol(220, 38, 38, 18),
+			hairline:     rgbaCol(15, 23, 42, 14),
+			track:        rgbaCol(15, 23, 42, 22),
+			neutralBar:   rgb(24, 28, 35),
+			sleepBar:     rgb(148, 163, 184),
+			fg:           rgb(15, 23, 42),
+			muted:        rgb(100, 116, 139),
+			faint:        rgb(148, 163, 184),
 			accent:       accent,
 			onAccent:     rgb(255, 255, 255),
 			success:      rgb(16, 185, 129),
 			caution:      rgb(217, 119, 6),
 			critical:     rgb(220, 38, 38),
-			switchBorder: rgbaCol(24, 24, 27, 125),
+			switchBorder: rgbaCol(15, 23, 42, 110),
 			dwmDark:      0,
 		}
 		defaultNordicGeometry(&p)
@@ -265,37 +299,49 @@ func flyoutPalette(light bool, acrylic bool) uiPalette {
 	p := uiPalette{
 		id:           "dark",
 		acrylic:      acrylic,
-		bg:           rgb(19, 20, 22),
-		cardBg:       rgb(27, 29, 33),
-		cardBorder:   rgb(40, 43, 50),
-		iconBoxBg:    rgb(36, 39, 45),
-		chipBg:       rgb(37, 40, 48),
-		chipFg:       rgb(203, 213, 225),
-		heroBg:       rgb(33, 36, 43),
-		heroBorder:   rgbaCol(255, 255, 255, 24),
-		heroFg:       rgb(248, 250, 252),
-		heroMuted:    rgb(148, 163, 184),
-		heroTrack:    rgbaCol(255, 255, 255, 32),
-		heroPillBg:   rgbaCol(255, 255, 255, 22),
-		heroPillFg:   rgb(226, 232, 240),
+		bg:           rgb(10, 12, 16),
+		cardBg:       rgbaCol(255, 255, 255, 8),
+		cardBgBottom: rgbaCol(255, 255, 255, 8),
+		cardBorder:   rgbaCol(255, 255, 255, 22),
+		cardTopSheen: rgbaCol(0, 0, 0, 0),
+		iconBoxBg:    rgbaCol(255, 255, 255, 11),
+		chipBg:       rgbaCol(255, 255, 255, 12),
+		chipFg:       rgb(212, 220, 232),
+		heroBg:       rgbaCol(255, 255, 255, 14),
+		heroBgBottom: rgbaCol(255, 255, 255, 14),
+		heroBorder:   rgbaCol(255, 255, 255, 28),
+		heroFg:       rgb(245, 247, 250),
+		heroMuted:    rgb(154, 165, 182),
+		heroTrack:    rgbaCol(255, 255, 255, 22),
+		heroPillBg:   rgbaCol(255, 255, 255, 14),
+		heroPillFg:   rgb(218, 226, 236),
+		pillActiveBg: rgb(255, 255, 255),
+		pillActiveFg: rgb(11, 14, 20),
+		pillIdleBg:   rgbaCol(255, 255, 255, 11),
+		pillIdleBdr:  rgbaCol(255, 255, 255, 20),
+		pillIdleFg:   rgb(206, 215, 228),
+		auroraCol1:   rgb(29, 82, 214),
+		auroraCol2:   rgb(15, 148, 114),
+		auroraAlpha1: 0.28,
+		auroraAlpha2: 0.18,
 		spark:        rgb(52, 211, 153),
-		footerBg:     rgb(16, 17, 20),
+		footerBg:     rgb(10, 12, 16),
 		hoverBg:      rgbaCol(255, 255, 255, 14),
-		subtleBtnBg:  rgb(34, 37, 43),
-		dangerBg:     rgbaCol(248, 113, 113, 28),
-		hairline:     rgbaCol(255, 255, 255, 20),
-		track:        rgb(42, 45, 53),
-		neutralBar:   rgb(228, 228, 231),
+		subtleBtnBg:  rgbaCol(255, 255, 255, 13),
+		dangerBg:     rgbaCol(248, 113, 113, 24),
+		hairline:     rgbaCol(255, 255, 255, 15),
+		track:        rgbaCol(255, 255, 255, 20),
+		neutralBar:   rgb(228, 232, 238),
 		sleepBar:     rgb(100, 116, 139),
-		fg:           rgb(244, 244, 245),
-		muted:        rgb(142, 147, 158),
-		faint:        rgb(100, 116, 139),
+		fg:           rgb(243, 245, 248),
+		muted:        rgb(142, 151, 166),
+		faint:        rgb(98, 108, 124),
 		accent:       accent,
-		onAccent:     rgb(15, 23, 42),
+		onAccent:     rgb(11, 14, 20),
 		success:      rgb(52, 211, 153),
 		caution:      rgb(245, 158, 11),
 		critical:     rgb(248, 113, 113),
-		switchBorder: rgbaCol(255, 255, 255, 130),
+		switchBorder: rgbaCol(255, 255, 255, 110),
 		dwmDark:      1,
 	}
 	defaultNordicGeometry(&p)

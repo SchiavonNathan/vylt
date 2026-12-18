@@ -302,3 +302,131 @@ func TestStabilizeMediaAutoHideAfterGraceExpires(t *testing.T) {
 	}
 	mgr.mu.Unlock()
 }
+
+func TestSnapshotDeepCloneIsolation(t *testing.T) {
+	mgr := NewManager()
+	mgr.SetDemoMode(true)
+
+	s1 := mgr.Snapshot()
+	if s1.Active == nil || len(s1.Sessions) == 0 || len(s1.Outputs) < 2 || len(s1.AppSessions) == 0 {
+		t.Fatalf("expected populated demo snapshot, got %+v", s1)
+	}
+	origTitle := s1.Active.Title
+	origStatus := s1.Active.Status
+	origOut0Default := s1.Outputs[0].IsDefault
+	origAppVol := s1.AppSessions[0].Volume
+
+	// Mutating returned snapshot must not affect Manager's internal state.
+	s1.Active.Title = "TAMPERED"
+	s1.Sessions[0].Title = "TAMPERED"
+	s1.Outputs[0].IsDefault = !origOut0Default
+	s1.AppSessions[0].Volume = 0.01
+
+	s2 := mgr.Snapshot()
+	if s2.Active.Title != origTitle || s2.Sessions[0].Title != origTitle {
+		t.Fatalf("snapshot mutation leaked into Active/Sessions: %q / %q", s2.Active.Title, s2.Sessions[0].Title)
+	}
+	if s2.Outputs[0].IsDefault != origOut0Default {
+		t.Fatalf("snapshot mutation leaked into Outputs")
+	}
+	if s2.AppSessions[0].Volume != origAppVol {
+		t.Fatalf("snapshot mutation leaked into AppSessions")
+	}
+
+	// Mutating Manager via demo actions must not mutate previously returned s2.
+	mgr.TogglePlayPause()
+	mgr.SetOutput(s2.Outputs[1].ID)
+	mgr.SetAppVolume(s2.AppSessions[0].Key, 0.12)
+	if s2.Active.Status != origStatus {
+		t.Fatalf("TogglePlayPause mutated previously captured snapshot Active pointer")
+	}
+	if s2.Outputs[0].IsDefault != origOut0Default {
+		t.Fatalf("SetOutput mutated previously captured snapshot Outputs slice")
+	}
+	if s2.AppSessions[0].Volume != origAppVol {
+		t.Fatalf("SetAppVolume mutated previously captured snapshot AppSessions slice")
+	}
+}
+
+func TestMicControlAndCycleOutputInput(t *testing.T) {
+	mgr := NewManager()
+	mgr.SetDemoMode(true)
+
+	sn := mgr.Snapshot()
+	if !sn.HasMic() || len(sn.Inputs) < 2 {
+		t.Fatalf("expected demo microphone inputs, got %+v", sn.Inputs)
+	}
+	if sn.MicMuted {
+		t.Fatalf("expected demo mic initially unmuted")
+	}
+
+	// Toggle mic mute
+	muted, name := mgr.ToggleMicMute()
+	if !muted || name == "" {
+		t.Fatalf("expected muted=true and non-empty name, got muted=%v name=%q", muted, name)
+	}
+	if !mgr.Snapshot().MicMuted {
+		t.Fatalf("expected snapshot MicMuted=true")
+	}
+
+	// Setting mic volume > 0 unmutes optimistically
+	mgr.SetMicVolume(0.55)
+	sn = mgr.Snapshot()
+	if sn.MicMuted {
+		t.Fatalf("expected SetMicVolume(>0) to unmute mic")
+	}
+	if sn.MicVolume < 0.54 || sn.MicVolume > 0.56 {
+		t.Fatalf("expected MicVolume ~0.55, got %v", sn.MicVolume)
+	}
+
+	// Switch input explicitly
+	origIn0 := sn.Inputs[0].IsDefault
+	mgr.SetInput("demo-mic-quad")
+	sn2 := mgr.Snapshot()
+	if sn2.InputID != "demo-mic-quad" {
+		t.Fatalf("expected InputID demo-mic-quad, got %q", sn2.InputID)
+	}
+	if sn.Inputs[0].IsDefault != origIn0 {
+		t.Fatalf("SetInput mutated previously cloned snapshot")
+	}
+
+	// Deterministic CycleInput cycles through all 3 inputs and wraps back around
+	seenIn := map[string]bool{sn2.InputID: true}
+	for i := 0; i < len(sn2.Inputs); i++ {
+		next, ok := mgr.CycleInput()
+		if !ok {
+			t.Fatalf("CycleInput failed on step %d", i)
+		}
+		seenIn[next.ID] = true
+	}
+	if len(seenIn) != len(sn2.Inputs) {
+		t.Fatalf("expected CycleInput to visit all %d inputs, visited %v", len(sn2.Inputs), seenIn)
+	}
+
+	// Deterministic CycleOutput cycles through all 5 outputs
+	startOut := mgr.Snapshot().OutputID
+	seenOut := map[string]bool{startOut: true}
+	for i := 0; i < len(sn2.Outputs); i++ {
+		next, ok := mgr.CycleOutput()
+		if !ok {
+			t.Fatalf("CycleOutput failed on step %d", i)
+		}
+		seenOut[next.ID] = true
+	}
+	if len(seenOut) != len(sn2.Outputs) {
+		t.Fatalf("expected CycleOutput to visit all %d outputs, visited %v", len(sn2.Outputs), seenOut)
+	}
+	if mgr.Snapshot().OutputID != startOut {
+		t.Fatalf("expected CycleOutput full lap to return to %q, got %q", startOut, mgr.Snapshot().OutputID)
+	}
+}
+
+func TestMatchBatteryDeviceMicrophoneName(t *testing.T) {
+	devs := []battery.DeviceBattery{
+		{ID: "h1", Name: "MCHOSE V9 PRO", Vendor: "MCHOSE", Type: battery.TypeHeadset, Level: 75},
+	}
+	got, ok := MatchBatteryDevice("Microfone (MCHOSE V9 PRO)", devs)
+	if !ok || got.ID != "h1" {
+		t.Fatalf("expected MCHOSE V9 PRO match for microphone, got ok=%v dev=%+v", ok, got)
+	}
+}

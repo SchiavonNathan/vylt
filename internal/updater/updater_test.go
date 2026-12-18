@@ -11,10 +11,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"vylt/internal/appenv"
 )
+
+func enableLoopbackForTest(t *testing.T) {
+	t.Helper()
+	prev := allowLoopbackForTest
+	allowLoopbackForTest = true
+	t.Cleanup(func() {
+		allowLoopbackForTest = prev
+	})
+}
 
 func TestCompareSemver(t *testing.T) {
 	if CompareSemver("1.0.0", "v1.0.1") != -1 {
@@ -42,6 +52,7 @@ func TestVerifySHA256(t *testing.T) {
 }
 
 func TestDownloadVerifiedSuccessAndMismatch(t *testing.T) {
+	enableLoopbackForTest(t)
 	payload := []byte("mock-vylt-executable-binary-data-1234567890")
 	sum := sha256.Sum256(payload)
 	validHex := hex.EncodeToString(sum[:])
@@ -79,6 +90,63 @@ func TestDownloadVerifiedSuccessAndMismatch(t *testing.T) {
 	}
 }
 
+func TestDownloadVerifiedRequiresChecksumFailClosed(t *testing.T) {
+	enableLoopbackForTest(t)
+	restore := appenv.SetStoreManagedOverrideForTest(false)
+	defer restore()
+
+	assetHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assetHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("should-never-be-downloaded-without-checksum"))
+	}))
+	defer srv.Close()
+
+	_, err := DownloadVerified(context.Background(), srv.URL+"/Vylt.exe", "", nil)
+	if !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch when checksumURL is empty, got %v", err)
+	}
+	if ClassifyError(err) != ErrKindChecksum {
+		t.Fatalf("expected ErrKindChecksum, got %v", ClassifyError(err))
+	}
+	if assetHits != 0 {
+		t.Fatalf("expected fail-closed before downloading asset, got %d requests", assetHits)
+	}
+
+	relNoExeChecksum := &ReleaseInfo{
+		TagName: "v9.9.9",
+		ExeURL:  srv.URL + "/Vylt.exe",
+	}
+	if relNoExeChecksum.CanApplyInApp() {
+		t.Fatal("expected CanApplyInApp to be false when ExeURL has no ChecksumURL")
+	}
+	if err := StageAndLaunchUpdate(context.Background(), relNoExeChecksum, nil); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch from StageAndLaunchUpdate without checksum, got %v", err)
+	}
+
+	relNoMSIChecksum := &ReleaseInfo{
+		TagName: "v9.9.9",
+		MSIURL:  srv.URL + "/Vylt-Setup.msi",
+	}
+	if relNoMSIChecksum.CanApplyInApp() {
+		t.Fatal("expected CanApplyInApp to be false when MSIURL has no MSIChecksumURL")
+	}
+	if err := StageAndLaunchUpdate(context.Background(), relNoMSIChecksum, nil); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch from StageAndLaunchUpdate for MSI without checksum, got %v", err)
+	}
+
+	relFallbackVerifiedMSI := &ReleaseInfo{
+		TagName:        "v9.9.9",
+		ExeURL:         srv.URL + "/Vylt.exe",
+		MSIURL:         srv.URL + "/Vylt-Setup.msi",
+		MSIChecksumURL: srv.URL + "/Vylt-Setup.msi.sha256",
+	}
+	if !relFallbackVerifiedMSI.CanApplyInApp() {
+		t.Fatal("expected CanApplyInApp to be true when MSI asset has matching MSIChecksumURL")
+	}
+}
+
 func TestStoreManagedBlocksExternalUpdates(t *testing.T) {
 	restore := appenv.SetStoreManagedOverrideForTest(true)
 	defer restore()
@@ -99,6 +167,7 @@ func TestStoreManagedBlocksExternalUpdates(t *testing.T) {
 }
 
 func TestClassifyUpdateErrors(t *testing.T) {
+	enableLoopbackForTest(t)
 	restore := appenv.SetStoreManagedOverrideForTest(false)
 	defer restore()
 
@@ -146,6 +215,7 @@ func TestClassifyUpdateErrors(t *testing.T) {
 }
 
 func TestStandaloneUpdateEndToEndSwap(t *testing.T) {
+	enableLoopbackForTest(t)
 	restore := appenv.SetStoreManagedOverrideForTest(false)
 	defer restore()
 
@@ -202,18 +272,18 @@ func TestStandaloneUpdateEndToEndSwap(t *testing.T) {
 		t.Fatalf("unexpected download payload or pct=%d", lastPct)
 	}
 
-	// 3. Stage & execute real PowerShell swap script against a temp target exe (without relaunching)
+	// 3. Stage inside isolated temp dir & execute real PowerShell swap script against a temp target exe
 	dir := t.TempDir()
 	targetExe := filepath.Join(dir, "Vylt.exe")
-	stagedExe := targetExe + ".update"
 	if err := os.WriteFile(targetExe, []byte("VYLT-OLD-BINARY-v1.4.0"), 0o755); err != nil {
 		t.Fatalf("write old exe: %v", err)
 	}
-	if err := os.WriteFile(stagedExe, data, 0o755); err != nil {
-		t.Fatalf("write staged exe: %v", err)
+	cleanupDir, stagedExe, err := writeTempStagedFile("Vylt.exe.update", data, 0o700)
+	if err != nil {
+		t.Fatalf("writeTempStagedFile: %v", err)
 	}
 
-	script := buildExeSwapScript(0, stagedExe, targetExe, false)
+	script := buildExeSwapScript(0, stagedExe, targetExe, false, cleanupDir)
 	out, err := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("swap script failed: %v\noutput: %s", err, string(out))
@@ -229,8 +299,65 @@ func TestStandaloneUpdateEndToEndSwap(t *testing.T) {
 	if _, err := os.Stat(stagedExe); !os.IsNotExist(err) {
 		t.Fatalf("expected staged update file to be removed")
 	}
+	if _, err := os.Stat(cleanupDir); !os.IsNotExist(err) {
+		t.Fatalf("expected temp staging directory %s to be cleaned up", cleanupDir)
+	}
 	if _, err := os.Stat(targetExe + ".bak"); !os.IsNotExist(err) {
 		t.Fatalf("expected backup file to be cleaned up")
+	}
+}
+
+func TestValidateUpdateURLAllowlistAndRedirects(t *testing.T) {
+	// Production default (allowLoopbackForTest == false) must reject loopback and non-GitHub hosts.
+	allowedDownloads := []string{
+		"https://github.com/SchiavonNathan/vylt/releases/download/v1.6.4/Vylt.exe",
+		"https://objects.githubusercontent.com/github-production-release-asset/12345",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/12345",
+		"https://github-releases.githubusercontent.com/12345",
+	}
+	for _, u := range allowedDownloads {
+		if err := ValidateUpdateURL(u, false); err != nil {
+			t.Fatalf("expected %q allowed, got %v", u, err)
+		}
+	}
+	if err := ValidateUpdateURL(LatestReleaseAPI, true); err != nil {
+		t.Fatalf("expected LatestReleaseAPI allowed when allowAPI=true, got %v", err)
+	}
+	if err := ValidateUpdateURL(LatestReleaseAPI, false); !errors.Is(err, ErrUntrustedURL) {
+		t.Fatalf("expected LatestReleaseAPI rejected when allowAPI=false, got %v", err)
+	}
+
+	rejected := []string{
+		"",
+		"http://github.com/SchiavonNathan/vylt/releases/download/v1.6.4/Vylt.exe",
+		"http://127.0.0.1:8080/Vylt.exe",
+		"https://evil.example/Vylt.exe",
+		"https://github.com.evil.example/Vylt.exe",
+		"https://user:pass@github.com/SchiavonNathan/vylt/releases/download/v1.6.4/Vylt.exe",
+		"file:///C:/Windows/System32/cmd.exe",
+	}
+	for _, u := range rejected {
+		if err := ValidateUpdateURL(u, true); !errors.Is(err, ErrUntrustedURL) {
+			t.Fatalf("expected %q rejected with ErrUntrustedURL, got %v", u, err)
+		}
+	}
+
+	// Verify CheckRedirect blocks redirect to untrusted external host even when test loopback is enabled.
+	enableLoopbackForTest(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://evil.example/Vylt.exe", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	_, err := DownloadVerified(context.Background(), srv.URL+"/Vylt.exe", srv.URL+"/Vylt.exe.sha256", nil)
+	if !errors.Is(err, ErrUntrustedURL) {
+		t.Fatalf("expected redirect to evil.example blocked with ErrUntrustedURL, got %v", err)
+	}
+
+	// Verify MSI helper script cleans up its parent temp directory.
+	msiScript := buildMSIHelperScript(1234, `C:\Temp\vylt-update-1\Vylt-Setup-update.msi`, `C:\Temp\vylt-update-1`, `C:\App\Vylt.exe`)
+	if !strings.Contains(msiScript, `Remove-Item -LiteralPath 'C:\Temp\vylt-update-1' -Recurse -Force`) {
+		t.Fatalf("expected MSI helper script to clean up temp directory, got:\n%s", msiScript)
 	}
 }
 

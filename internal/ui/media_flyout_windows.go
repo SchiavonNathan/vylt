@@ -4,12 +4,14 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"vylt/internal/battery"
+	"vylt/internal/brand"
 	"vylt/internal/config"
 	"vylt/internal/i18n"
 	"vylt/internal/media"
@@ -24,9 +26,12 @@ const (
 	mediaPanelClosed  = 0
 	mediaPanelOutputs = 1
 	mediaPanelMixer   = 2
+	mediaPanelInputs  = 3
 
 	mediaOutRowHLog       float32 = 34
 	mediaOutMaxVisRows            = 5
+	mediaInMaxVisRows             = 4
+	mediaMicVolHeaderHLog float32 = 34
 	mediaMixerRowHLog     float32 = 44
 	mediaMixerMaxVisRows          = 4
 
@@ -61,14 +66,19 @@ type MediaFlyout struct {
 	seekPreviewActive bool
 	seekPreviewFrac   float32
 	volRect           rectF
-	dragTarget     string // "", "seek", "vol", "appvol"
+	micVolRect        rectF
+	dragTarget     string // "", "seek", "vol", "micvol", "appvol"
 	dragAppKey     string
 	dragAppRect    rectF
 	lastDragVal    float32
 	backbuf        *canvas
 	eqTick         int
+	hoverStartTick int
+	vinylSubTick   int
+	vinyl          vinylState
 	sessionIDs     []string
 	outputIDs      []string
+	inputIDs       []string
 	appKeys        []string
 	appVolRects    []rectF
 
@@ -144,12 +154,23 @@ func (f *MediaFlyout) applyDWMStyling() {
 	procDwmSetWindowAttribute.Call(f.hwnd, dwmwaBorderColor, uintptr(unsafe.Pointer(&bdrCol)), 4)
 }
 
+func (f *MediaFlyout) isVinylMode() bool {
+	return f != nil && f.cfg != nil && f.cfg.Get().MediaVinylMode
+}
+
 func (f *MediaFlyout) RefreshTheme() {
 	if f == nil {
 		return
 	}
 	f.applyDWMStyling()
 	if f.IsVisible() {
+		tickMs := uintptr(125)
+		if !systemAnimationsEnabled() {
+			tickMs = 500 // reduced motion: keep seekbar progress updated without 8 FPS mascot animation
+		} else if f.isVinylMode() {
+			tickMs = 40
+		}
+		procSetTimer.Call(f.hwnd, timerMediaFlyoutTick, tickMs, 0)
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
 }
@@ -356,7 +377,25 @@ func (f *MediaFlyout) ShowAt(anchorX, anchorY int32, monH uintptr) {
 	f.lastWinH = h
 
 	f.startOpenAnimation(x, y, w, h)
-	procSetTimer.Call(f.hwnd, timerMediaFlyoutTick, 250, 0)
+	playing := sn.HasMedia() && sn.Active != nil && sn.Active.Status == media.StatusPlaying
+	if activeMediaWidget != nil {
+		f.vinyl.angleRad = activeMediaWidget.vinyl.angleRad
+	}
+	if playing {
+		f.vinyl.velocity = vinylTargetRadPerSec
+		f.vinyl.armPos = 1.0
+	} else {
+		f.vinyl.velocity = 0
+		f.vinyl.armPos = 0.0
+	}
+	f.vinyl.lastTick = time.Now()
+	tickMs := uintptr(125)
+	if !systemAnimationsEnabled() {
+		tickMs = 500
+	} else if f.isVinylMode() {
+		tickMs = 40
+	}
+	procSetTimer.Call(f.hwnd, timerMediaFlyoutTick, tickMs, 0)
 }
 
 func (f *MediaFlyout) RefreshUI() {
@@ -381,6 +420,17 @@ func (f *MediaFlyout) expandedSectionHeightLog(sn media.Snapshot) (listVisH floa
 			visRows = mediaOutMaxVisRows
 		}
 		return float32(visRows) * mediaOutRowHLog, totalContentH
+	case mediaPanelInputs:
+		n := len(sn.Inputs)
+		if n <= 0 {
+			return 36, 36
+		}
+		totalContentH = float32(n) * mediaOutRowHLog
+		visRows := n
+		if visRows > mediaInMaxVisRows {
+			visRows = mediaInMaxVisRows
+		}
+		return mediaMicVolHeaderHLog + float32(visRows)*mediaOutRowHLog, totalContentH
 	case mediaPanelMixer:
 		n := len(sn.AppSessions)
 		if n <= 0 {
@@ -418,92 +468,19 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	f.hitAreas = f.hitAreas[:0]
 	f.sessionIDs = f.sessionIDs[:0]
 	f.outputIDs = f.outputIDs[:0]
+	f.inputIDs = f.inputIDs[:0]
 	f.appKeys = f.appKeys[:0]
 	f.appVolRects = f.appVolRects[:0]
+	f.micVolRect = rectF{}
 	f.listViewport = rectF{}
 	f.maxListScroll = 0
 
 	pal := flyoutPaletteForTheme(effectiveThemePref(f.cfg), lightTheme, false)
 	tr := i18n.T()
-	c.Clear(pal.bg)
 
-	padX := 14 * s
-	cardW := w - padX*2
-	headerH := 46 * s
-	footerH := 38 * s
-	footY := h - footerH
-
-	// === 1. HEADER (46px): Vylt Logo + Multimídia | Session chips + Settings ===
-	logoSz := 16 * s
-	c.DrawVyltLogo(padX+2*s, (headerH-logoSz)/2, logoSz, pal.logoColor, pal.logoColor)
-	c.DrawUIText(tr.MediaTitle, padX+logoSz+8*s, 0, 108*s, headerH, 13.5*s, fwBold, pal.fg, dtLeft)
-
-	// Settings gear button (rightmost)
-	cfgSz := 26 * s
-	cfgR := rectF{X: w - padX - cfgSz, Y: (headerH - cfgSz) / 2, W: cfgSz, H: cfgSz}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "media:settings", R: cfgR})
-	if f.hoverID == "media:settings" {
-		c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, 7*s, pal.hoverBg)
-	}
-	c.DrawGearIcon(cfgR.X+cfgR.W/2, cfgR.Y+cfgR.H/2, 6.2*s, pal.btnIconColor)
-
-	// Session switcher pills (up to 2 sessions shown cleanly in header)
-	chipRight := cfgR.X - 6*s
-	maxChips := len(sn.Sessions)
-	if maxChips > 2 {
-		maxChips = 2
-	}
-	for i := maxChips - 1; i >= 0; i-- {
-		sess := sn.Sessions[i]
-		lbl := sess.AppName
-		if len([]rune(lbl)) > 10 {
-			lbl = string([]rune(lbl)[:9]) + "…"
-		}
-		cw := c.MeasureUIText(lbl, 10.2*s, fwSemibold) + 16*s
-		if cw < 48*s {
-			cw = 48 * s
-		}
-		if cw > 86*s {
-			cw = 86 * s
-		}
-		ch := 22 * s
-		cr := rectF{X: chipRight - cw, Y: (headerH - ch) / 2, W: cw, H: ch}
-		if cr.X < padX+118*s {
-			break
-		}
-		idx := len(f.sessionIDs)
-		f.sessionIDs = append(f.sessionIDs, sess.ID)
-		id := fmt.Sprintf("media:sess:%d", idx)
-		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: cr})
-
-		isActive := sn.Active != nil && sn.Active.ID == sess.ID
-		if isActive {
-			fillC, bdrC := settingsAccentTint(pal)
-			c.FillRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, fillC)
-			c.StrokeRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, 1*s, bdrC)
-			c.DrawUIText(lbl, cr.X, cr.Y, cr.W, cr.H, 10.2*s, fwSemibold, pal.accent, dtCenter)
-		} else {
-			bg := pal.chipBg
-			if f.hoverID == id {
-				bg = pal.hoverBg
-			}
-			c.FillRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, bg)
-			c.DrawUIText(lbl, cr.X, cr.Y, cr.W, cr.H, 10.2*s, fwMedium, pal.muted, dtCenter)
-		}
-		chipRight = cr.X - 5*s
-	}
-
-	// === 2. HERO NOW PLAYING CARD (186px) WITH ALBUM-ART ADAPTIVE GLOW ===
-	curY := headerH + 4*s
-	heroH := 186 * s
 	hasActive := sn.HasMedia() && sn.Active != nil
 	playing := hasActive && sn.Active.Status == media.StatusPlaying
 	now := time.Now()
-
-	hPad := 15 * s
-	covSz := 62 * s
-	covX := padX + hPad
-	covY := curY + 15*s
 
 	heroAccent := pal.accent
 	heroOnAccent := pal.onAccent
@@ -516,32 +493,199 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			hasAlbumGlow = true
 		}
 	}
+	_ = heroOnAccent
 
 	if hasAlbumGlow {
-		// Subtle horizontal base tint + creamy radial ambient glow emanating from the album cover
-		heroLeft := blendRGB(pal.heroBg, rawAlbumCol, 0.16)
-		c.FillRoundedRectGradH(padX, curY, cardW, heroH, pal.heroRadius*s, heroLeft, pal.heroBg)
-		c.FillRoundedRectAmbientGlow(
-			padX, curY, cardW, heroH, pal.heroRadius*s,
-			covX+covSz*0.55, covY+covSz*0.55, cardW*0.76,
-			heroAccent, 0.24,
-		)
-		heroBdr := rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, 78)
-		if pal.light {
-			heroBdr = blendRGB(pal.heroBorder, heroAccent, 0.25)
-		}
-		c.StrokeRoundedRect(padX, curY, cardW, heroH, pal.heroRadius*s, pal.heroBorderWidth*s, heroBdr)
+		secGlow := pal.auroraCol1
+		c.FillAmbientBackdrop(pal, &heroAccent, &secGlow)
 	} else {
-		c.FillRoundedRect(padX, curY, cardW, heroH, pal.heroRadius*s, pal.heroBg)
-		c.StrokeRoundedRect(padX, curY, cardW, heroH, pal.heroRadius*s, pal.heroBorderWidth*s, pal.heroBorder)
+		c.FillAmbientBackdrop(pal, nil, nil)
 	}
 
-	if hasActive && sn.Active.Thumb != nil {
+	padX := 14 * s
+	cardW := w - padX*2
+	headerH := 46 * s
+	footerH := 38 * s
+	footY := h - footerH
+
+	// === 1. HEADER (46px): Reactive animated Bento-Bot + Multimídia | Session chips + Settings ===
+	logoSz := 20 * s
+	mediaMascotR := rectF{X: padX - 2*s, Y: (headerH-logoSz)/2 - 3*s, W: logoSz + 6*s, H: logoSz + 6*s}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:media", R: mediaMascotR})
+	mediaMood := brand.MoodDefault
+	if f.hoverID == "mascot:media" {
+		mediaMood = brand.MoodHover
+	} else if !sn.HasMedia() || sn.Active == nil {
+		mediaMood = brand.MoodSearching
+	} else if sn.Active.Status == media.StatusPlaying {
+		mediaMood = brand.MoodMedia
+	}
+	mediaFrame := uint8(0)
+	if !systemAnimationsEnabled() {
+		if mediaMood == brand.MoodHover {
+			mediaFrame = 5 // calm settled smile without hop
+		}
+	} else if mediaMood == brand.MoodHover {
+		elapsed := f.eqTick - f.hoverStartTick
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		mediaFrame = brand.HoverAnimFrame(uint32(elapsed))
+	} else if n := int(brand.AnimFrameCount(mediaMood)); n > 1 {
+		mediaFrame = uint8(f.eqTick % n)
+	}
+	c.DrawBentoBotFrame(padX+1*s, (headerH-logoSz)/2, logoSz, mediaMood, mediaFrame)
+	c.DrawUIText(tr.MediaTitle, padX+logoSz+8*s, 0, 108*s, headerH, 13.5*s, fwBold, pal.fg, dtLeft)
+
+	// Settings gear button (rightmost)
+	cfgSz := 28 * s
+	cfgR := rectF{X: w - padX - cfgSz, Y: (headerH - cfgSz) / 2, W: cfgSz, H: cfgSz}
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "media:settings", R: cfgR})
+	cfgBg := pal.subtleBtnBg
+	cfgCol := pal.chipFg
+	if pal.light {
+		cfgBg = pal.cardBg
+		cfgCol = pal.muted
+	}
+	if f.hoverID == "media:settings" {
+		cfgBg = pal.hoverBg
+		cfgCol = pal.fg
+	}
+	c.FillRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, pal.btnRadius*s, cfgBg)
+	c.StrokeRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, pal.btnRadius*s, pal.borderWidth*s, pal.cardBorder)
+	c.DrawGearIcon(cfgR.X+cfgR.W/2, cfgR.Y+cfgR.H/2, 6.0*s, cfgCol)
+
+	// Session switcher pills (up to 2 sessions — Estilo A white active pill + translucent idle pill)
+	chipRight := cfgR.X - 6*s
+	maxChips := len(sn.Sessions)
+	if maxChips > 2 {
+		maxChips = 2
+	}
+	for i := maxChips - 1; i >= 0; i-- {
+		sess := sn.Sessions[i]
+		lbl := sess.AppName
+		if len([]rune(lbl)) > 10 {
+			lbl = string([]rune(lbl)[:9]) + "…"
+		}
+		cw := c.MeasureUIText(lbl, 10.2*s, fwBold) + 18*s
+		if cw < 50*s {
+			cw = 50 * s
+		}
+		if cw > 86*s {
+			cw = 86 * s
+		}
+		ch := 23 * s
+		cr := rectF{X: chipRight - cw, Y: (headerH - ch) / 2, W: cw, H: ch}
+		if cr.X < padX+116*s {
+			break
+		}
+		idx := len(f.sessionIDs)
+		f.sessionIDs = append(f.sessionIDs, sess.ID)
+		id := fmt.Sprintf("media:sess:%d", idx)
+		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: cr})
+
+		isActive := sn.Active != nil && sn.Active.ID == sess.ID
+		if isActive {
+			c.FillRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, pal.pillActiveBg)
+			c.DrawUIText(lbl, cr.X, cr.Y, cr.W, cr.H, 10.2*s, fwBold, pal.pillActiveFg, dtCenter)
+		} else {
+			bg := pal.pillIdleBg
+			if f.hoverID == id {
+				bg = pal.hoverBg
+			}
+			c.FillRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, bg)
+			c.StrokeRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, 0.9*s, pal.pillIdleBdr)
+			c.DrawUIText(lbl, cr.X, cr.Y, cr.W, cr.H, 10.2*s, fwMedium, pal.pillIdleFg, dtCenter)
+		}
+		chipRight = cr.X - 5*s
+	}
+
+	// === 2. HERO NOW PLAYING CARD (186px) WITH ALBUM-ART ADAPTIVE GLOW ===
+	curY := headerH + 4*s
+	heroH := 186 * s
+
+	hPad := 15 * s
+	covSz := 62 * s
+	covX := padX + hPad
+	covY := curY + 15*s
+
+	heroSheen := rgbaCol(0, 0, 0, 0)
+	c.FillElevatedCard(padX, curY, cardW, heroH, pal.heroRadius*s, pal.heroBg, pal.heroBgBottom, pal.heroBorder, heroSheen, pal.heroBorderWidth*s)
+	if hasAlbumGlow {
+		_ = rawAlbumCol
+		c.FillRoundedRectAmbientGlow(
+			padX, curY, cardW, heroH, pal.heroRadius*s,
+			covX+covSz*0.55, covY+covSz*0.55, cardW*0.70,
+			heroAccent, 0.16,
+		)
+	}
+
+	vinylMode := f.isVinylMode()
+	if vinylMode {
+		vcx := covX + covSz/2
+		vcy := covY + covSz/2
+		if hasAlbumGlow {
+			c.FillCircle(vcx, vcy, covSz/2+2.5*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, 38))
+		}
+		var heroProg float32
+		if hasActive {
+			if f.seekPreviewActive && sn.Active.Duration > 0 {
+				heroProg = f.seekPreviewFrac
+			} else {
+				heroProg = sn.Active.Progress(now)
+			}
+		}
+		var thumb *image.NRGBA
+		if hasActive {
+			thumb = sn.Active.Thumb
+		}
+		c.DrawCircularProgressRing(vcx, vcy, covSz/2-0.5*s, 2.2*s, heroProg, pal.heroTrack, heroAccent)
+		c.DrawVinylAlbumArt(thumb, vcx, vcy, covSz/2-3.2*s, f.vinyl.angleRad, heroAccent, false)
+		c.DrawVinylTonearm(vcx, vcy, covSz/2-3.2*s, f.vinyl.armPos, s, heroAccent, false)
+	} else if hasActive && sn.Active.Thumb != nil {
 		if hasAlbumGlow {
 			// Soft colored halo behind album cover
 			c.FillRoundedRect(covX-2*s, covY-2*s, covSz+4*s, covSz+4*s, 13*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, 42))
 		}
 		c.DrawRoundedNRGBA(sn.Active.Thumb, covX, covY, covSz, covSz, 11*s)
+	} else if !hasActive {
+		// Empty State: Bento-Bot waiting curiously for audio playback (winks & hops on hover!)
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:mediaempty", R: rectF{X: covX, Y: covY, W: covSz, H: covSz}})
+		emptyHovered := f.hoverID == "mascot:mediaempty"
+		emptyBg := rgb(13, 18, 28)
+		emptyBdr := rgbaCol(129, 140, 248, 86)
+		if emptyHovered {
+			emptyBdr = rgbaCol(52, 211, 153, 140)
+		}
+		if pal.light {
+			emptyBg = rgb(238, 242, 248)
+			emptyBdr = rgbaCol(99, 102, 241, 78)
+			if emptyHovered {
+				emptyBdr = rgbaCol(16, 185, 129, 130)
+			}
+		}
+		c.FillRoundedRect(covX, covY, covSz, covSz, 11*s, emptyBg)
+		c.StrokeRoundedRect(covX, covY, covSz, covSz, 11*s, 1*s, emptyBdr)
+		botSz := 42 * s
+		emptyMood := brand.MoodSearching
+		if emptyHovered {
+			emptyMood = brand.MoodHover
+		}
+		var emptyFrame uint8
+		if !systemAnimationsEnabled() {
+			if emptyHovered {
+				emptyFrame = 5
+			}
+		} else if emptyHovered {
+			elapsed := f.eqTick - f.hoverStartTick
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			emptyFrame = brand.HoverAnimFrame(uint32(elapsed))
+		} else {
+			emptyFrame = uint8(f.eqTick % int(brand.AnimFrameCount(emptyMood)))
+		}
+		c.DrawBentoBotFrame(covX+(covSz-botSz)/2, covY+(covSz-botSz)/2, botSz, emptyMood, emptyFrame)
 	} else {
 		c.DrawFallbackAlbumArt(covX, covY, covSz, 11*s, heroAccent)
 	}
@@ -552,7 +696,11 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			if f.pressedID == "media:focus" {
 				ringAlpha = 230
 			}
-			c.StrokeRoundedRect(covX-1*s, covY-1*s, covSz+2*s, covSz+2*s, 12*s, 1.6*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, ringAlpha))
+			if vinylMode {
+				c.StrokeCircle(covX+covSz/2, covY+covSz/2, covSz/2+1.2*s, 1.6*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, ringAlpha))
+			} else {
+				c.StrokeRoundedRect(covX-1*s, covY-1*s, covSz+2*s, covSz+2*s, 12*s, 1.6*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, ringAlpha))
+			}
 		}
 	}
 
@@ -686,21 +834,23 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	}
 	c.DrawMediaPrevIcon(prevR.X+(prevR.W-prevIc)/2, prevR.Y+(prevR.H-prevIc)/2, prevIc, pal.heroFg)
 
-	playBg := heroAccent
+	playBg := rgb(255, 255, 255)
+	playFg := rgb(11, 14, 20)
 	playIc := 17 * s
 	playRCur := playR.W / 2
 	if f.pressedID == "media:play" {
-		playBg = blendRGB(heroAccent, rgb(0, 0, 0), 0.16)
+		playBg = rgb(218, 224, 232)
 		playIc = 15.2 * s
 		playRCur = playR.W/2 - 0.8*s
 	} else if f.hoverID == "media:play" {
-		playBg = blendRGB(heroAccent, rgb(255, 255, 255), 0.16)
+		playBg = rgb(242, 246, 252)
+		playRCur = playR.W/2 + 0.6*s
 	}
 	c.FillCircle(playR.X+playR.W/2, playR.Y+playR.H/2, playRCur, playBg)
 	if playing {
-		c.DrawMediaPauseIcon(playR.X+(playR.W-playIc)/2, playR.Y+(playR.H-playIc)/2, playIc, heroOnAccent)
+		c.DrawMediaPauseIcon(playR.X+(playR.W-playIc)/2, playR.Y+(playR.H-playIc)/2, playIc, playFg)
 	} else {
-		c.DrawMediaPlayIcon(playR.X+(playR.W-playIc)/2+0.5*s, playR.Y+(playR.H-playIc)/2, playIc, heroOnAccent)
+		c.DrawMediaPlayIcon(playR.X+(playR.W-playIc)/2+0.5*s, playR.Y+(playR.H-playIc)/2, playIc, playFg)
 	}
 
 	nextIc := 17 * s
@@ -734,8 +884,7 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	if f.panelMode != mediaPanelClosed {
 		outCardH += (10 + visListHLog + 8) * s
 	}
-	c.FillRoundedRect(padX, curY, cardW, outCardH, pal.cardRadius*s, pal.cardBg)
-	c.StrokeRoundedRect(padX, curY, cardW, outCardH, pal.cardRadius*s, pal.borderWidth*s, pal.cardBorder)
+	c.FillElevatedCard(padX, curY, cardW, outCardH, pal.cardRadius*s, pal.cardBg, pal.cardBgBottom, pal.cardBorder, pal.cardTopSheen, pal.borderWidth*s)
 
 	cPad := 13 * s
 	devIconSz := 32 * s
@@ -760,8 +909,35 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	}
 	c.DrawDeviceIcon(devType, devIconX+7*s, devIconY+7*s, 18*s, pal.accent)
 
-	// Right-side Live Vylt Battery Chip when matched to a tracked audio peripheral!
+	// Right-side Quick Mic Mute toggle + Live Vylt Battery Chip when matched to a tracked audio peripheral!
 	batRight := padX + cardW - cPad
+	if sn.HasMic() {
+		micBtnSz := 26 * s
+		micX := batRight - micBtnSz
+		micY := devIconY + (devIconSz-micBtnSz)/2
+		micBtnR := rectF{X: micX, Y: micY, W: micBtnSz, H: micBtnSz}
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:micmute", R: micBtnR})
+		if sn.MicMuted {
+			bgA := uint8(34)
+			if f.hoverID == "media:micmute" {
+				bgA = 56
+			}
+			c.FillRoundedRect(micX, micY, micBtnSz, micBtnSz, 8*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, bgA))
+			c.StrokeRoundedRect(micX, micY, micBtnSz, micBtnSz, 8*s, 1*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 118))
+			c.DrawMediaMicIcon(micX+6*s, micY+6*s, 14*s, true, pal.critical)
+		} else {
+			bg := pal.subtleBtnBg
+			icCol := pal.muted
+			if f.hoverID == "media:micmute" {
+				bg = pal.hoverBg
+				icCol = pal.fg
+			}
+			c.FillRoundedRect(micX, micY, micBtnSz, micBtnSz, 8*s, bg)
+			c.StrokeRoundedRect(micX, micY, micBtnSz, micBtnSz, 8*s, 0.9*s, pal.cardBorder)
+			c.DrawMediaMicIcon(micX+6*s, micY+6*s, 14*s, false, icCol)
+		}
+		batRight = micX - 6*s
+	}
 	if hasMatchedBatt {
 		batTxt := fmt.Sprintf("%d%%", matchedDev.EffectiveLevel())
 		bCol := pal.accent
@@ -777,7 +953,16 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 		bh := 22 * s
 		bx := batRight - bw
 		by := devIconY + (devIconSz-bh)/2
-		c.FillRoundedRect(bx, by, bw, bh, bh/2, rgbaCol(bCol.R, bCol.G, bCol.B, 34))
+		batChipR := rectF{X: bx, Y: by, W: bw, H: bh}
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:batteries", R: batChipR})
+		chipAlpha := uint8(34)
+		if f.hoverID == "media:batteries" {
+			chipAlpha = 54
+		}
+		c.FillRoundedRect(bx, by, bw, bh, bh/2, rgbaCol(bCol.R, bCol.G, bCol.B, chipAlpha))
+		if f.hoverID == "media:batteries" {
+			c.StrokeRoundedRect(bx, by, bw, bh, bh/2, 1*s, rgbaCol(bCol.R, bCol.G, bCol.B, 110))
+		}
 		if matchedDev.State == battery.StateCharging {
 			c.DrawUIText(batTxt, bx+8*s, by, bw-22*s, bh, 11*s, fwBold, bCol, dtLeft)
 			c.DrawBoltIcon(bx+bw-15*s, by+6*s, 10*s, bCol)
@@ -843,72 +1028,114 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	c.FillCircle(vsX+vsW*volVal, vsY+vtH/2, vKnobR, rgb(255, 255, 255))
 	c.StrokeCircle(vsX+vsW*volVal, vsY+vtH/2, vKnobR, 1.8*s, pal.accent)
 
-	// Dual Action Pills Row: [ Outputs Dropdown (N) v ] | [ App Mixer (N) v ]
+	// Triple Action Pills Row: [ Outputs (N) v ] | [ Mic (N) v ] | [ Mixer (N) v ]
 	btnY := curY + 80*s
 	btnH := 26 * s
-	btnGap := 8 * s
+	btnGap := 6 * s
 	availBtnW := cardW - cPad*2
-	eachBtnW := (availBtnW - btnGap) / 2
+	eachBtnW := (availBtnW - btnGap*2) / 3
 
 	outBtnR := rectF{X: padX + cPad, Y: btnY, W: eachBtnW, H: btnH}
-	mixBtnR := rectF{X: outBtnR.X + eachBtnW + btnGap, Y: btnY, W: eachBtnW, H: btnH}
+	inBtnR := rectF{X: outBtnR.X + eachBtnW + btnGap, Y: btnY, W: eachBtnW, H: btnH}
+	mixBtnR := rectF{X: inBtnR.X + eachBtnW + btnGap, Y: btnY, W: availBtnW - eachBtnW*2 - btnGap*2, H: btnH}
 	f.hitAreas = append(f.hitAreas,
 		hitArea{ID: "media:toggle_outputs", R: outBtnR},
+		hitArea{ID: "media:toggle_inputs", R: inBtnR},
 		hitArea{ID: "media:toggle_mixer", R: mixBtnR},
 	)
 
-	// Outputs Dropdown Toggle Pill
+	// Outputs Dropdown Toggle Pill (Estilo A crisp white active pill)
 	outOpen := f.panelMode == mediaPanelOutputs
 	outLbl := fmt.Sprintf(tr.MediaOutputsBtnFmt, len(sn.Outputs))
 	outFg := pal.fg
 	if outOpen {
-		fillC, bdrC := settingsAccentTint(pal)
-		c.FillRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, 8*s, fillC)
-		c.StrokeRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, 8*s, 1*s, bdrC)
-		outFg = pal.accent
+		c.FillRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, btnH/2, pal.pillActiveBg)
+		outFg = pal.pillActiveFg
 	} else {
-		bg := pal.chipBg
+		bg := pal.subtleBtnBg
 		if f.hoverID == "media:toggle_outputs" {
 			bg = pal.hoverBg
 		}
-		c.FillRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, 8*s, bg)
+		c.FillRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, btnH/2, bg)
+		c.StrokeRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, btnH/2, 0.9*s, pal.cardBorder)
 		outFg = pal.chipFg
 	}
-	c.DrawDeviceIcon(devType, outBtnR.X+9*s, outBtnR.Y+6.5*s, 13*s, outFg)
-	c.DrawUIText(outLbl, outBtnR.X+26*s, outBtnR.Y, outBtnR.W-46*s, outBtnR.H, 10.6*s, fwSemibold, outFg, dtLeft)
-	c.DrawMediaChevron(outBtnR.X+outBtnR.W-13*s, outBtnR.Y+outBtnR.H/2, 9*s, outOpen, outFg)
+	c.DrawDeviceIcon(devType, outBtnR.X+7*s, outBtnR.Y+7*s, 12*s, outFg)
+	c.DrawUIText(outLbl, outBtnR.X+22*s, outBtnR.Y, outBtnR.W-35*s, outBtnR.H, 10.0*s, fwBold, outFg, dtLeft)
+	c.DrawMediaChevron(outBtnR.X+outBtnR.W-10*s, outBtnR.Y+outBtnR.H/2, 8*s, outOpen, outFg)
 
-	// Per-App Mini Mixer Toggle Pill
+	// Microphone Inputs Dropdown Toggle Pill
+	inOpen := f.panelMode == mediaPanelInputs
+	inLbl := fmt.Sprintf(tr.MediaInputsBtnFmt, len(sn.Inputs))
+	inFg := pal.fg
+	inIcCol := pal.fg
+	if inOpen {
+		c.FillRoundedRect(inBtnR.X, inBtnR.Y, inBtnR.W, inBtnR.H, btnH/2, pal.pillActiveBg)
+		inFg = pal.pillActiveFg
+		inIcCol = pal.pillActiveFg
+		if sn.MicMuted {
+			inIcCol = pal.critical
+		}
+	} else {
+		bg := pal.subtleBtnBg
+		bdr := pal.cardBorder
+		if sn.MicMuted {
+			bg = rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 22)
+			bdr = rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 96)
+		}
+		if f.hoverID == "media:toggle_inputs" {
+			bg = pal.hoverBg
+		}
+		c.FillRoundedRect(inBtnR.X, inBtnR.Y, inBtnR.W, inBtnR.H, btnH/2, bg)
+		c.StrokeRoundedRect(inBtnR.X, inBtnR.Y, inBtnR.W, inBtnR.H, btnH/2, 0.9*s, bdr)
+		inFg = pal.chipFg
+		inIcCol = pal.chipFg
+		if sn.MicMuted {
+			inFg = pal.critical
+			inIcCol = pal.critical
+		}
+	}
+	c.DrawMediaMicIcon(inBtnR.X+7*s, inBtnR.Y+6.5*s, 12.5*s, sn.MicMuted, inIcCol)
+	c.DrawUIText(inLbl, inBtnR.X+22*s, inBtnR.Y, inBtnR.W-35*s, inBtnR.H, 10.0*s, fwBold, inFg, dtLeft)
+	c.DrawMediaChevron(inBtnR.X+inBtnR.W-10*s, inBtnR.Y+inBtnR.H/2, 8*s, inOpen, inFg)
+
+	// Per-App Mini Mixer Toggle Pill (Estilo A crisp white active pill)
 	mixOpen := f.panelMode == mediaPanelMixer
 	mixLbl := fmt.Sprintf(tr.MediaMixerBtnFmt, len(sn.AppSessions))
 	mixFg := pal.fg
 	if mixOpen {
-		fillC, bdrC := settingsAccentTint(pal)
-		c.FillRoundedRect(mixBtnR.X, mixBtnR.Y, mixBtnR.W, mixBtnR.H, 8*s, fillC)
-		c.StrokeRoundedRect(mixBtnR.X, mixBtnR.Y, mixBtnR.W, mixBtnR.H, 8*s, 1*s, bdrC)
-		mixFg = pal.accent
+		c.FillRoundedRect(mixBtnR.X, mixBtnR.Y, mixBtnR.W, mixBtnR.H, btnH/2, pal.pillActiveBg)
+		mixFg = pal.pillActiveFg
 	} else {
-		bg := pal.chipBg
+		bg := pal.subtleBtnBg
 		if f.hoverID == "media:toggle_mixer" {
 			bg = pal.hoverBg
 		}
-		c.FillRoundedRect(mixBtnR.X, mixBtnR.Y, mixBtnR.W, mixBtnR.H, 8*s, bg)
+		c.FillRoundedRect(mixBtnR.X, mixBtnR.Y, mixBtnR.W, mixBtnR.H, btnH/2, bg)
+		c.StrokeRoundedRect(mixBtnR.X, mixBtnR.Y, mixBtnR.W, mixBtnR.H, btnH/2, 0.9*s, pal.cardBorder)
 		mixFg = pal.chipFg
 	}
-	c.DrawMediaSlidersIcon(mixBtnR.X+9*s, mixBtnR.Y+6*s, 14*s, mixFg)
-	c.DrawUIText(mixLbl, mixBtnR.X+27*s, mixBtnR.Y, mixBtnR.W-47*s, mixBtnR.H, 10.6*s, fwSemibold, mixFg, dtLeft)
-	c.DrawMediaChevron(mixBtnR.X+mixBtnR.W-13*s, mixBtnR.Y+mixBtnR.H/2, 9*s, mixOpen, mixFg)
+	c.DrawMediaSlidersIcon(mixBtnR.X+7*s, mixBtnR.Y+6.5*s, 13*s, mixFg)
+	c.DrawUIText(mixLbl, mixBtnR.X+23*s, mixBtnR.Y, mixBtnR.W-36*s, mixBtnR.H, 10.0*s, fwBold, mixFg, dtLeft)
+	c.DrawMediaChevron(mixBtnR.X+mixBtnR.W-10*s, mixBtnR.Y+mixBtnR.H/2, 8*s, mixOpen, mixFg)
 
-	// Expandable Section: ALL Audio Outputs Dropdown OR Per-App Volume Mixer
+	// Expandable Section: Audio Outputs, Microphone Inputs + Gain, OR Per-App Volume Mixer
 	if f.panelMode != mediaPanelClosed {
 		sepY := btnY + btnH + 9*s
 		c.FillRect(padX+cPad, sepY, cardW-cPad*2, 1, pal.hairline)
 
 		listTop := sepY + 5*s
 		listH := visListHLog * s
+		visScrollHLog := visListHLog
+		if f.panelMode == mediaPanelInputs && len(sn.Inputs) > 0 {
+			visScrollHLog = visListHLog - mediaMicVolHeaderHLog
+			if visScrollHLog < 0 {
+				visScrollHLog = 0
+			}
+		}
 		f.listViewport = rectF{X: padX + 6*s, Y: listTop, W: cardW - 12*s, H: listH}
 
-		maxSc := (totalListHLog - visListHLog) * s
+		maxSc := (totalListHLog - visScrollHLog) * s
 		if maxSc < 0 {
 			maxSc = 0
 		}
@@ -928,6 +1155,129 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 		rowW := cardW - cPad*2 + 4*s - sbReserve
 
 		switch f.panelMode {
+		case mediaPanelInputs:
+			if len(sn.Inputs) == 0 {
+				c.DrawUIText(tr.MediaInputsEmpty, rowX, listTop, rowW, listH, 10.8*s, fwRegular, pal.muted, dtCenter)
+			} else {
+				// Top row inside Mic drawer: Mic Mute toggle + draggable Mic Gain slider + %
+				micHdrH := mediaMicVolHeaderHLog * s
+				micMuteR := rectF{X: padX + cPad - 2*s, Y: listTop + 4*s, W: 22 * s, H: 22 * s}
+				f.hitAreas = append(f.hitAreas, hitArea{ID: "media:micmute", R: micMuteR})
+				if f.hoverID == "media:micmute" {
+					c.FillRoundedRect(micMuteR.X, micMuteR.Y, micMuteR.W, micMuteR.H, 6*s, pal.hoverBg)
+				}
+				mIcCol := pal.accent
+				if sn.MicMuted {
+					mIcCol = pal.critical
+				}
+				c.DrawMediaMicIcon(micMuteR.X+4*s, micMuteR.Y+4*s, 14*s, sn.MicMuted, mIcCol)
+
+				mPctW := 34 * s
+				mPctX := padX + cardW - cPad - mPctW
+				micVal := sn.MicVolume
+				if sn.MicMuted {
+					micVal = 0
+				}
+				mPctCol := pal.fg
+				if sn.MicMuted {
+					mPctCol = pal.critical
+				}
+				c.DrawUIText(fmt.Sprintf("%d%%", int(micVal*100+0.5)), mPctX, listTop+6*s, mPctW, 18*s, 10.8*s, fwSemibold, mPctCol, dtRight)
+
+				msX := micMuteR.X + micMuteR.W + 7*s
+				msW := mPctX - msX - 8*s
+				msY := listTop + 12.5*s
+				f.micVolRect = rectF{X: msX, Y: listTop + 4*s, W: msW, H: 22 * s}
+				f.hitAreas = append(f.hitAreas, hitArea{ID: "media:micvol", R: f.micVolRect})
+
+				mtH := 4.5 * s
+				c.FillRoundedRect(msX, msY, msW, mtH, mtH/2, pal.track)
+				if micVal > 0.005 {
+					c.FillRoundedRect(msX, msY, msW*micVal, mtH, mtH/2, pal.accent)
+				}
+				mkR := 4.8 * s
+				if f.hoverID == "media:micvol" || f.dragTarget == "micvol" {
+					mkR = 5.8 * s
+				}
+				c.FillCircle(msX+msW*micVal, msY+mtH/2, mkR, rgb(255, 255, 255))
+				c.StrokeCircle(msX+msW*micVal, msY+mtH/2, mkR, 1.6*s, pal.accent)
+
+				// Divider between Mic Gain and Input Devices list
+				inListTop := listTop + micHdrH
+				c.FillRect(padX+cPad, inListTop-3*s, cardW-cPad*2, 1, pal.hairline)
+				f.listViewport = rectF{X: padX + 6*s, Y: inListTop, W: cardW - 12*s, H: visScrollHLog * s}
+
+				rowH := mediaOutRowHLog * s
+				startIdx := int(f.listScrollY/rowH + 0.5)
+				if startIdx < 0 {
+					startIdx = 0
+				}
+				endIdx := startIdx + mediaInMaxVisRows
+				if endIdx > len(sn.Inputs) {
+					endIdx = len(sn.Inputs)
+				}
+				for i := startIdx; i < endIdx; i++ {
+					inp := sn.Inputs[i]
+					ry := inListTop + float32(i-startIdx)*rowH
+					idx := len(f.inputIDs)
+					f.inputIDs = append(f.inputIDs, inp.ID)
+					id := fmt.Sprintf("media:in:%d", idx)
+					rr := rectF{X: rowX, Y: ry + 1*s, W: rowW, H: rowH - 2*s}
+					f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: rr})
+
+					if inp.IsDefault {
+						fillC, bdrC := settingsAccentTint(pal)
+						c.FillRoundedRect(rr.X, rr.Y, rr.W, rr.H, 8*s, fillC)
+						c.StrokeRoundedRect(rr.X, rr.Y, rr.W, rr.H, 8*s, 1*s, bdrC)
+					} else if f.hoverID == id {
+						c.FillRoundedRect(rr.X, rr.Y, rr.W, rr.H, 8*s, pal.hoverBg)
+					}
+
+					mDev, hasBatt := media.MatchBatteryDevice(inp.Name, devices)
+					icCol := pal.muted
+					txtCol := pal.fg
+					txtWeight := int32(fwMedium)
+					if inp.IsDefault {
+						icCol = pal.accent
+						txtCol = pal.accent
+						txtWeight = fwSemibold
+						if sn.MicMuted {
+							icCol = pal.critical
+						}
+					}
+					c.DrawMediaMicIcon(rr.X+8*s, rr.Y+(rr.H-14*s)/2, 14*s, inp.IsDefault && sn.MicMuted, icCol)
+
+					rightEdge := rr.X + rr.W - 8*s
+					if inp.IsDefault {
+						c.DrawCheckIcon(rightEdge-10*s, rr.Y+(rr.H-10*s)/2, 10*s, pal.accent)
+						rightEdge -= 16 * s
+					}
+					if hasBatt {
+						bTxt := fmt.Sprintf("%d%%", mDev.EffectiveLevel())
+						bw := c.MeasureUIText(bTxt, 9.5*s, fwBold) + 12*s
+						bh := 17 * s
+						bx := rightEdge - bw
+						by := rr.Y + (rr.H-bh)/2
+						bCol := pal.accent
+						if mDev.State == battery.StateFull {
+							bCol = pal.success
+						} else if mDev.EffectiveLevel() <= 15 && mDev.State == battery.StateDischarging {
+							bCol = pal.critical
+						}
+						c.FillRoundedRect(bx, by, bw, bh, bh/2, rgbaCol(bCol.R, bCol.G, bCol.B, 30))
+						c.DrawUIText(bTxt, bx, by, bw, bh, 9.5*s, fwBold, bCol, dtCenter)
+						rightEdge = bx - 6*s
+					}
+
+					dispName := strings.TrimSpace(inp.Name)
+					if dispName == "" {
+						dispName = inp.ShortName
+					}
+					lblX := rr.X + 28*s
+					c.DrawUIText(dispName, lblX, rr.Y, rightEdge-lblX, rr.H, 10.8*s, txtWeight, txtCol, dtLeft)
+				}
+			}
+
 		case mediaPanelOutputs:
 			rowH := mediaOutRowHLog * s
 			startIdx := int(f.listScrollY/rowH + 0.5)
@@ -1087,10 +1437,12 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 
 		// Mini scrollbar thumb on the right edge when list overflows
 		if maxSc > 1 && totalListHLog > 0 {
+			sbTop := f.listViewport.Y
+			sbH := f.listViewport.H
 			sbX := padX + cardW - cPad + 2*s
 			sbW := 3 * s
-			thumbH := max32(18*s, listH*(visListHLog/totalListHLog))
-			thumbY := listTop + (listH-thumbH)*(f.listScrollY/maxSc)
+			thumbH := max32(18*s, sbH*(visScrollHLog/totalListHLog))
+			thumbY := sbTop + (sbH-thumbH)*(f.listScrollY/maxSc)
 			c.FillRoundedRect(sbX, thumbY, sbW, thumbH, sbW/2, rgbaCol(pal.muted.R, pal.muted.G, pal.muted.B, 115))
 		}
 	}
@@ -1167,6 +1519,25 @@ func (f *MediaFlyout) applyVolAt(mx float32, dragging bool) bool {
 	return true
 }
 
+func (f *MediaFlyout) applyMicVolAt(mx float32, dragging bool) bool {
+	if f.mediaMgr == nil || f.micVolRect.W <= 1 {
+		return false
+	}
+	frac := clamp01((mx - f.micVolRect.X) / f.micVolRect.W)
+	if dragging && f.lastDragVal >= 0 {
+		diff := frac - f.lastDragVal
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < 0.002 {
+			return false
+		}
+	}
+	f.lastDragVal = frac
+	f.mediaMgr.SetMicVolume(frac)
+	return true
+}
+
 func (f *MediaFlyout) applyAppVolAt(key string, sliderR rectF, mx float32, dragging bool) bool {
 	if f.mediaMgr == nil || key == "" || sliderR.W <= 1 {
 		return false
@@ -1217,6 +1588,15 @@ func (f *MediaFlyout) handleClick(id string, mx float32) {
 		}
 		return
 	}
+	if strings.HasPrefix(id, "media:in:") {
+		var idx int
+		if _, err := fmt.Sscanf(id, "media:in:%d", &idx); err == nil && idx >= 0 && idx < len(f.inputIDs) {
+			if f.mediaMgr != nil {
+				f.mediaMgr.SetInput(f.inputIDs[idx])
+			}
+		}
+		return
+	}
 	if strings.HasPrefix(id, "media:appmute:") {
 		var idx int
 		if _, err := fmt.Sscanf(id, "media:appmute:%d", &idx); err == nil && idx >= 0 && idx < len(f.appKeys) {
@@ -1242,6 +1622,8 @@ func (f *MediaFlyout) handleClick(id string, mx float32) {
 		}
 	case "media:toggle_outputs":
 		f.togglePanelMode(mediaPanelOutputs)
+	case "media:toggle_inputs":
+		f.togglePanelMode(mediaPanelInputs)
 	case "media:toggle_mixer":
 		f.togglePanelMode(mediaPanelMixer)
 	case "media:play":
@@ -1268,10 +1650,16 @@ func (f *MediaFlyout) handleClick(id string, mx float32) {
 		if f.mediaMgr != nil {
 			f.mediaMgr.ToggleMute()
 		}
+	case "media:micmute":
+		if f.mediaMgr != nil {
+			f.mediaMgr.ToggleMicMute()
+		}
 	case "media:seek":
 		f.applySeekAt(mx)
 	case "media:vol":
 		f.applyVolAt(mx, false)
+	case "media:micvol":
+		f.applyMicVolAt(mx, false)
 	case "media:settings":
 		f.Hide()
 		if f.onOpenSettings != nil {
@@ -1331,6 +1719,12 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			}
 			return 0
 		}
+		if f.dragTarget == "micvol" {
+			if f.applyMicVolAt(mx, true) {
+				procInvalidateRect.Call(hwnd, 0, 0)
+			}
+			return 0
+		}
 		if f.dragTarget == "seek" {
 			if f.previewSeekAt(mx) {
 				procInvalidateRect.Call(hwnd, 0, 0)
@@ -1346,6 +1740,9 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		hit := f.hitTest(mx, my)
 		if hit != f.hoverID {
 			f.hoverID = hit
+			if strings.HasPrefix(hit, "mascot:") {
+				f.hoverStartTick = f.eqTick // begin the single greeting hop cleanly from frame 0
+			}
 			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return 0
@@ -1375,6 +1772,14 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			f.lastDragVal = -1
 			procSetCapture.Call(hwnd)
 			f.applyVolAt(mx, false)
+			procInvalidateRect.Call(hwnd, 0, 0)
+			return 0
+		}
+		if hit == "media:micvol" {
+			f.dragTarget = "micvol"
+			f.lastDragVal = -1
+			procSetCapture.Call(hwnd)
+			f.applyMicVolAt(mx, false)
 			procInvalidateRect.Call(hwnd, 0, 0)
 			return 0
 		}
@@ -1423,6 +1828,8 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		if f.dragTarget != "" {
 			if f.dragTarget == "vol" {
 				f.applyVolAt(mx, false)
+			} else if f.dragTarget == "micvol" {
+				f.applyMicVolAt(mx, false)
 			} else if f.dragTarget == "seek" {
 				f.applySeekAt(mx)
 				f.seekPreviewActive = false
@@ -1482,7 +1889,20 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			f.stepOpenAnimation()
 		case timerMediaFlyoutTick:
 			if f.IsVisible() {
-				f.eqTick++
+				if f.isVinylMode() {
+					f.vinylSubTick++
+					if f.vinylSubTick%3 == 0 {
+						f.eqTick++
+					}
+					playing := false
+					if f.mediaMgr != nil {
+						sn := f.mediaMgr.Snapshot()
+						playing = sn.HasMedia() && sn.Active != nil && sn.Active.Status == media.StatusPlaying
+					}
+					f.vinyl.step(playing, time.Now())
+				} else {
+					f.eqTick++
+				}
 				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 		}

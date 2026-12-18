@@ -222,20 +222,20 @@ func (t *TaskbarTooltip) renderToCanvas(c *canvas, dev battery.DeviceBattery, li
 	}
 	w := float32(c.w)
 	h := float32(c.h)
-	pal := flyoutPalette(lightTheme, false)
+	pal := flyoutPaletteForTheme(effectiveThemePref(t.cfg), lightTheme, false)
 	tr := i18n.T()
 
-	c.Clear(pal.cardBg)
+	c.FillAmbientBackdrop(pal, nil, nil)
 
-	// Crisp inner border
-	bdrR := min32(8, pal.cardRadius) * s
-	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, pal.borderWidth*s, pal.cardBorder)
+	// Unified obsidian + subtle aurora tooltip surface matching Hardware & Media tooltips
+	bdrR := 10 * s
+	c.StrokeRoundedRect(0.5, 0.5, w-1, h-1, bdrR, 1*s, pal.cardBorder)
 
-	padL := 10 * s
+	padL := 11 * s
 	padR := 12 * s
 	iconSz := 30 * s
 	iconY := (h - iconSz) / 2
-	c.FillRoundedRect(padL, iconY, iconSz, iconSz, bdrR, pal.iconBoxBg)
+	c.FillRoundedRect(padL, iconY, iconSz, iconSz, 8*s, pal.iconBoxBg)
 
 	effLvl := dev.EffectiveLevel()
 	iconCol := pal.fg

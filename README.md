@@ -1,9 +1,13 @@
 <p align="center">
-  <img src="assets/vylt-wordmark.svg" alt="Vylt" width="280" />
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/vylt-wordmark-light.svg" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/vylt-wordmark.svg" />
+    <img src="assets/vylt-wordmark.svg" alt="Vylt" width="280" />
+  </picture>
 </p>
 
 <p align="center">
-  <strong>Minimalist wireless peripheral battery monitor &amp; media widget for the Windows 11 taskbar.</strong><br/>
+  <strong>Minimalist wireless peripheral battery monitor, multimedia/audio controller &amp; live hardware monitor for the Windows 11 taskbar.</strong><br/>
   Pure Go · Single executable · Zero external dependencies · Auto Light/Dark &amp; EN/PT-BR · 100% Local
 </p>
 
@@ -18,13 +22,15 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/flyout-dark.png" alt="Vylt Battery Flyout (Dark)" width="280" />
+  <img src="assets/screenshots/flyout-dark.png" alt="Vylt Battery Flyout (Dark)" width="260" />
   &nbsp;
-  <img src="assets/screenshots/flyout-light.png" alt="Vylt Battery Flyout (Light)" width="280" />
+  <img src="assets/screenshots/flyout-light.png" alt="Vylt Battery Flyout (Light)" width="260" />
+  &nbsp;
+  <img src="assets/screenshots/hw-flyout.png" alt="Vylt Hardware Monitor Flyout" width="260" />
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/media-flyout.png" alt="Vylt Media Flyout & Audio Mixer" width="280" />
+  <img src="assets/screenshots/media-flyout.png" alt="Vylt Media Flyout, Mic & Audio Mixer" width="280" />
   &nbsp;
   <img src="assets/screenshots/settings.png" alt="Vylt Native Settings" width="280" />
 </p>
@@ -33,23 +39,37 @@
 
 ## Features
 
-- **Distraction-free Windows 11 UI:**
-  - Nordic Bento 2×2 device grid with 35 official monochrome brand emblems, crisp vector icons, transparent layered taskbar widgets (`WS_EX_LAYERED` + `UpdateLayeredWindow`), and **Auto / Dark / Light** appearance modes synced with Windows (`AppsUseLightTheme` / `SystemUsesLightTheme`).
+- **Distraction-free Windows 11 UI & Reactive Bento-Bot:**
+  - Nordic Bento 2×2 device grid with **35 official monochrome brand emblems** (plus per-device custom icon and brand overrides), crisp vector icons, transparent layered taskbar widgets (`WS_EX_LAYERED` + `UpdateLayeredWindow`), and **Auto / Dark / Light** appearance modes synced with Windows (`AppsUseLightTheme` / `SystemUsesLightTheme`).
+  - **Reactive Bento-Bot** mascot with 8 animated moods (breathing/blinking default, charging bolt wave, low-battery sleepy amber, empty-state radar search, neon media equalizer, playful hover hop/wink, curious peek toward hovered peripherals, and plug-in celebration).
 - **Live Taskbar Battery Bar (2 density modes):**
-  - **All active devices:** shows each active peripheral's icon, percentage, charging bolt, and green full-charge checkmark (`✓`) directly on the taskbar, with per-device hover tooltips and direct click to open Device Details.
+  - **All active devices:** shows each active peripheral's icon, percentage, charging bolt, and green full-charge checkmark (`✓`) directly on the taskbar, with optional **Vylt logo toggle** and **mini brand logo badge** on peripheral icons, per-device hover tooltips, and direct click to open Device Details.
   - **Ultra-compact mode:** shows only the Vylt mark + lowest battery percentage (`middle-click` on the bar to toggle).
-  - **Multi-monitor & Lock Position:** drag horizontally along primary and secondary taskbars (position persisted per monitor), toggle **Lock position** to prevent accidental drags, auto-hide in fullscreen apps/games, and survive Explorer restarts.
-- **Independent Taskbar Multimedia Widget & Audio Mixer:**
-  - Detached **Now Playing** taskbar island powered by Windows GSMTC (album art, track title, playback controls, scroll-wheel volume, compact mode, auto-hide when idle, and hover tooltip).
-  - Dedicated **Media Flyout** with session switcher, interactive seekbar, system volume slider, **default audio output switcher**, and **per-app Windows Core Audio volume mixer**.
-- **In-app Native Settings, Usability & Error Prevention:**
+- **Independent Taskbar Multimedia Widget, Mic Control & Audio Mixer:**
+  - Detached **Now Playing** taskbar island powered by Windows GSMTC with album art, **Vinyl Spin Mode** (spinning vinyl record cover, progress ring & animated tonearm), **active wireless headset battery pill**, **muted-microphone red indicator badge**, compact idle pill, focus player on click, smooth seekbar, scroll-wheel volume, auto-hide when idle, and hover tooltip.
+  - Dedicated **Media Flyout** with session switcher, interactive seekbar, system master volume slider, **Audio Output switcher**, **Microphone / Input switcher with live gain slider & 1-click mute**, and **Per-App Windows Core Audio Volume Mixer**.
+- **Real-Time Taskbar Hardware Monitor & Telemetry Flyout:**
+  - Third independent Windows 11 taskbar island displaying live **CPU, RAM, GPU, VRAM & SSD/NVMe temperatures** with per-metric toggles (`CPU`, `RAM`, `GPU`, `VRAM`, `SSD`, `°C`), **Compact mode** (`CPU / RAM / GPU`), configurable refresh rate (`1–10s`), thermal alert colors (CPU/GPU: `80°C` warm / `90°C` hot; SSD: `65°C` warm / `75°C` hot), and rich hover tooltips.
+  - Dedicated **Hardware Flyout** featuring 60-sample live sparkline graphs, CPU clock/threads, RAM used/total GB, GPU power (`W`), clock (`MHz`), fan (`RPM`), VRAM used/total GB, and per-drive NVMe/SATA storage temperatures.
+  - **Zero-admin sensors out of the box:** universal DXGI/D3DKMT + Windows PDH GPU Engine + NVIDIA NVML + AMD ADL for GPU/VRAM, `IOCTL_STORAGE_QUERY_PROPERTY` for NVMe/SATA SSD temps, and a **3-tier CPU temperature reader** (HWiNFO64 shared memory → optional signed **PawnIO** kernel driver with 1-click Authenticode-verified installer in standalone Settings → Windows ACPI PDH).
+- **Global Hotkeys & Click-Through Floating OSD:**
+  - System-wide configurable Windows shortcuts (`RegisterHotKey` — supports modifier combos plus modifier-free `F13–F24`, `Pause`, `ScrollLock`, `PrintScreen`, and media keys with conflict detection):
+    - **Toggle Microphone Mute**
+    - **Cycle Audio Output Device** (headset / speakers / monitor)
+    - **Cycle Audio Input / Microphone**
+    - **Open / Close Media Panel**
+  - Sleek **click-through, non-activating floating OSD pill** confirms mic mute and audio device switches without ever stealing focus from fullscreen games.
+- **Smart Taskbar Alignment (UIA), Multi-Monitor & Layout Persistence:**
+  - Pure-Go Win32 **UI Automation (`IUIAutomation`)** detects real Windows 11 taskbar buttons (Widgets, Start, Search, pinned & running apps) so all three widgets automatically sit in clean open space without overlapping icons.
+  - Drag any widget horizontally along primary or secondary taskbars with DPI- and resolution-resilient **per-monitor anchors**, quick position presets (`Auto` / `Left` / `Right`), **Lock position** toggle to prevent accidental drags, multi-monitor target (`Primary` / `All` / specific monitor), fullscreen auto-hide, and Explorer restart survival.
+- **In-app Native Settings (General / Visual / Alerts / System), Usability & Diagnostics:**
   - **First-run Quick Tips** card introducing gestures (dragging widgets, middle-click compact toggle, reordering cards, and Windows tray `^` overflow), dismissible in one click.
-  - **Actionable Empty State** with troubleshooting checklist, direct shortcut to hidden devices, manual refresh, and 1-click **Diagnostics** export (`vylt-diagnostics.txt`).
+  - **Actionable Empty State** with troubleshooting checklist, direct shortcut to hidden devices, manual refresh, 1-click plain **Diagnostics** (`vylt-diagnostics.txt`), and **sanitized GitHub Issue Markdown export** (`--diag-md` / Settings button).
   - **Full keyboard navigation** (`Tab`/`Shift+Tab`, arrows, `Enter`/`Space`, `F5`, `Esc`) across Home, Device Details, Settings, and Hidden Devices.
   - **Safe 2-step Quit** confirmation on the Home footer (while Device Details keeps a Back-only footer to prevent accidental exits).
   - **Dual-mode linking with compatibility guard & Undo:** merge 2.4 GHz + Bluetooth readings of the same peripheral safely (blocks mismatched device types and laptop battery) with an inline **Undo** banner on link/hide actions.
   - **Clear system feedback:** detects when Windows Task Manager or Group Policy blocks **Start with Windows** (with direct link to Startup Apps) and surfaces specific error causes on standalone update checks/downloads (connection, GitHub API rate limit, SHA-256 verification, or write permissions) with 1-click **Retry**.
-- **Smart Telemetry, Reliability & Persistence:**
+- **Smart Battery Telemetry, Reliability & Persistence:**
   - Battery level stabilizer (`LevelStabilizer`), persistent last-known percentages & discharge curves across reboots (`%AppData%\Vylt\state.json`), and atomic `%LocalAppData%\Vylt\status.json` export for external bars (YASB, Rainmeter, scripts).
   - Tracks time since last recharge (`Charged 3d ago` / `Carga há 3d`), drain rate / ETA, and TWS sub-batteries (`L / R / Case`).
   - Staggered burst re-polling after startup, Windows sleep/resume (`WM_POWERBROADCAST`), and hardware arrival (`WM_DEVICECHANGE`), plus passive read-only HID & BLE watchers.
@@ -62,7 +82,7 @@
 
 | Category | Protocols / Brands |
 | :--- | :--- |
-| **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), **Delux** (`M400`, `M500`, `M600`, `M700`, `M800` / `M800 Pro`, `M900 Pro`, M-series & Xenta `1D57` / `248A` / `3554` siblings including Attack Shark `X3/X6/X8/X11/V3/V6/R1`, Ajazz `AJ139/AJ159/AJ179/AJ199`, Redragon `King Pro / M916`, Inphic `IN10`, Ninjutso Sora), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt with `0x0005` Device Name), Razer Wireless (`txID 0x1F/0x3F` incl. Viper V3 Pro / DeathAdder V3 Pro / HyperPolling 8K), SteelSeries (`Aerox 3/5/9`, `Prime`, `Rival 3/650`), Corsair Slipstream / Bragi (`Harpoon`, `Dark Core`, `Katar`, `Ironclaw`, `Sabre`, `M75`), HyperX (`Pulsefire Haste`, `Haste 2`, `Dart`), Glorious, ASUS ROG, Rapoo, ROCCAT (`Kone Pro Air`, `Burst Pro Air`, `Kone XP Air`, `Kain 200`), Cooler Master (`MM712`, `MM731`, `MM831`), Zowie (`EC2-CW`, `U2`, `DW` series), Nordic 65B (Pulsar / Lamzu / Endgame Gear / Darmoshark / Redragon / Delux) |
+| **2.4 GHz Mice** | Compx / ATK / VXE / MCHOSE / Zaopin / Attack Shark / Kysona (`UP=0xFF02` 17B), **Delux** (`M400` / **Machenike M7 Pro** via Shinetek `1A2C:8FFF`/`9046`/`9016`, `M500`, `M600`, `M700`, `M800` / `M800 Pro`, `M900 Pro`, M-series & Xenta `1D57` / `248A` / `3554` siblings including Attack Shark `X3/X6/X8/X11/V3/V6/R1`, Ajazz `AJ139/AJ159/AJ179/AJ199`, Redragon `King Pro / M916`, Inphic `IN10`, Ninjutso Sora), Logitech (`HID++ 2.0` Unifying / Lightspeed / Bolt with `0x0005` Device Name), Razer Wireless (`txID 0x1F/0x3F` incl. Viper V3 Pro / DeathAdder V3 Pro / HyperPolling 8K), SteelSeries (`Aerox 3/5/9`, `Prime`, `Rival 3/650`), Corsair Slipstream / Bragi (`Harpoon`, `Dark Core`, `Katar`, `Ironclaw`, `Sabre`, `M75`), HyperX (`Pulsefire Haste`, `Haste 2`, `Dart`), Glorious, ASUS ROG, Rapoo, ROCCAT (`Kone Pro Air`, `Burst Pro Air`, `Kone XP Air`, `Kain 200`), Cooler Master (`MM712`, `MM731`, `MM831`), Zowie (`EC2-CW`, `U2`, `DW` series), Nordic 65B (Pulsar / Lamzu / Endgame Gear / Darmoshark / Redragon / Delux) |
 | **2.4 GHz Headsets** | MCHOSE (`V9 PRO`, `S9 PRO`, `G9 PRO`, `X9` BLK), Logitech G (`G PRO X / PRO X 2`, `G733`, `G535`, `G435`, `G533`, `G933 / G935` via HID++ `0x1F20`), HyperX Wireless (`Cloud Flight`, `Cloud Flight S`, `Cloud II`, `Cloud Alpha`, `Cloud III / III S`, `Cloud Core`, `Cloud Stinger Core / 2 / 3`), SteelSeries (`Arctis 1`, `Arctis 7 / 7+`, `Arctis 9`, `Arctis Pro`, `Arctis Nova 5 / 7 / Pro`), Corsair (`HS80 / HS80 Max`, `Virtuoso`, `HS55 / HS65`, `Void v2` via Bragi + legacy `Void / HS70`), Razer (`BlackShark V2 Pro`, `Barracuda / X / Pro`, `Kraken V3 Pro`, `Nari`), Sony INZONE & PlayStation (`Pulse 3D`, `Pulse Elite`), ASUS ROG (`Delta S`, `Strix Go 2.4`, `Pelta`), ROCCAT / Turtle Beach (`Elo 7.1 Air`, `Syn Pro Air`, `Stealth 600 / 700`), JBL Quantum, Astro |
 | **Keyboards** | Keychron (VIA Raw HID), SONiX / Aula / Ajazz 2.4 GHz & Bluetooth keyboards |
 | **Controllers** | Sony DualSense / DualSense Edge / DualShock 4 (USB & BT), Nintendo Switch Pro, 8BitDo 2.4G, XInput Wireless |
@@ -92,6 +112,8 @@ Download `Vylt.exe` from [Releases](../../releases) and run directly, or install
 
 ```powershell
 .\Vylt.exe --install
+# Silent install / uninstall without dialogs:
+.\Vylt.exe --install --quiet
 ```
 
 To uninstall cleanly (or remove from **Windows Settings → Apps → Installed apps → Vylt**):
@@ -111,29 +133,32 @@ Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
 
 ```powershell
-.\installer\build-msi.ps1 -Version 1.6.1
+.\installer\build-msi.ps1 -Version 1.7.0
 ```
 
-To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and use `Windows.ApplicationModel.StartupTask`):
+To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and PawnIO downloads, and use `Windows.ApplicationModel.StartupTask`):
 
 ```powershell
-.\packaging\msix\build-msix.ps1 -Version 1.6.1 -Arch both
+.\packaging\msix\build-msix.ps1 -Version 1.7.0 -Arch both
 ```
 
 ### CLI Diagnostics & Integration
 
 ```powershell
-go run . --scan   # print live battery readings in terminal
-go run . --json   # print machine-readable JSON snapshot
-go run . --text   # print single-line taskbar summary (for YASB / external bars)
-go run . --diag   # list USB HID endpoints, open failures, and Bluetooth PnP/BLE devices
-go run . --demo   # launch UI (or --json/--text) with sample peripherals
-go run . --quit   # cleanly close a running Vylt instance
+go run . --scan       # print live wireless peripheral battery readings in terminal
+go run . --hw         # print live hardware telemetry (CPU, RAM, GPU, VRAM, SSD)
+go run . --hw --json  # print machine-readable hardware telemetry JSON snapshot
+go run . --json       # print machine-readable peripheral battery JSON snapshot
+go run . --text       # print single-line battery summary (for YASB / external bars)
+go run . --diag       # list USB HID endpoints, open failures, and Bluetooth PnP/BLE devices
+go run . --diag-md    # print sanitized Markdown diagnostics report (ready for GitHub Issues)
+go run . --demo       # launch UI (or --hw/--json/--text) with sample data
+go run . --quit       # cleanly close a running Vylt instance
 ```
 
 ## Releases (GitHub Actions)
 
-Pushing a version tag (e.g., `git tag v1.6.1 && git push origin v1.6.1`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
+Pushing a version tag (e.g., `git tag v1.7.0 && git push origin v1.7.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
 ## Privacy & License
 

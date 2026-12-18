@@ -252,10 +252,20 @@ type Strings struct {
 	MenuBrandBadge    string
 	MenuResetBarPos   string
 	MenuShowMediaBar string
-	MenuMediaCompact string
-	MenuResetMediaPos string
-	MenuWinTrayCfg    string
-	MenuLowAlertFmt  string // fmt %d
+	MenuMediaCompact    string
+	MenuMediaVinyl      string
+	MenuMediaAudioBatt  string
+	MenuResetMediaPos   string
+	MenuWinTrayCfg      string
+	MenuLowAlertFmt     string // fmt %d
+	MenuSubBattery      string
+	MenuSubMedia        string
+	MenuSubHardware     string
+	MenuSubAlerts       string
+	MenuSubPosition     string
+	MenuPosAuto         string
+	MenuPosLeft         string
+	MenuPosRight        string
 
 	// Multimedia widget & flyout
 	SecMedia            string
@@ -267,17 +277,88 @@ type Strings struct {
 	MediaActiveOutput   string
 	MediaSessionFmt     string // fmt %s
 	MediaOpenBatteries  string
-	MediaOutputsBtnFmt  string // fmt %d
-	MediaMixerBtnFmt    string // fmt %d
-	MediaMixerEmpty     string
-	MediaSystemSounds   string
-	MediaWidgetLabel    string
-	SubMediaWidget      string
-	MediaCompactLabel   string
-	SubMediaCompact     string
-	MediaAutoHideLabel  string
-	SubMediaAutoHide    string
-	MediaPosition       string
+	MediaOutputsBtnFmt   string // fmt %d
+	MediaInputsBtnFmt    string // fmt %d
+	MediaMixerBtnFmt     string // fmt %d
+	MediaInputsEmpty     string
+	MediaMicGainLabel    string
+	MediaMicMuted        string
+	MediaMicActive       string
+	MediaMicMuteMenu     string
+	MediaMicUnmuteMenu   string
+	MediaMixerEmpty      string
+	MediaSystemSounds    string
+	MediaWidgetLabel     string
+	SubMediaWidget       string
+	MediaCompactLabel    string
+	SubMediaCompact      string
+	MediaVinylLabel      string
+	SubMediaVinyl        string
+	MediaAudioBattLabel  string
+	SubMediaAudioBatt    string
+	MediaMicBadgeLabel   string
+	SubMediaMicBadge     string
+	MediaAutoHideLabel   string
+	SubMediaAutoHide     string
+	MediaPosition        string
+
+	// Global Hotkeys (Settings & OSD)
+	SecHotkeys           string
+	HotkeyMicMuteLabel   string
+	SubHotkeyMicMute     string
+	HotkeyCycleOutLabel  string
+	SubHotkeyCycleOut    string
+	HotkeyCycleInLabel   string
+	SubHotkeyCycleIn     string
+	HotkeyOpenMediaLabel string
+	SubHotkeyOpenMedia   string
+	HotkeyUnset          string
+	HotkeyPressKeys      string
+	HotkeyConflict       string
+	HotkeyHint           string
+	HotkeyClearTip       string
+	OSDOutputSwitched    string
+	OSDInputSwitched     string
+
+	// Hardware monitor widget, tooltip, flyout & settings
+	SecHardware          string
+	HwTitle              string
+	HwLiveKicker         string
+	HwWidgetLabel        string
+	SubHwWidget          string
+	HwCompactLabel       string
+	SubHwCompact         string
+	HwTempsLabel         string
+	SubHwTemps           string
+	HwPollLabel          string
+	HwPosition           string
+	HwCPUTempDriver      string
+	HwPawnReady          string
+	HwPawnNeedsAdmin     string
+	HwPawnNeedsModules   string
+	HwPawnNotInstalled   string
+	HwPawnInstallBtn     string
+	HwPawnInstalling     string
+	HwPawnInstalledOk    string
+	HwPawnInstallErr     string
+	HwCPUTempHint        string
+	HwCPUTempSourceFmt   string // fmt %s
+	HwStorageTitle       string
+	HwNoStorageTemp      string
+	HwOpenBatteries      string
+	HwHistorySpanFmt     string // fmt %s
+	HwThermalNormal      string
+	HwThermalWarm        string
+	HwThermalHot         string
+	MenuShowHwBar        string
+	MenuHwCompact        string
+	MenuHwShowTemps      string
+	MenuHwShowCPU        string
+	MenuHwShowRAM        string
+	MenuHwShowGPU        string
+	MenuHwShowVRAM       string
+	MenuHwShowSSD        string
+	MenuResetHwPos       string
 	MenuFullAlert    string
 	MenuAutoHideFmt  string // fmt %d
 	MenuAutoHideDef  string
@@ -536,9 +617,19 @@ var ptStrings = Strings{
 	MenuBrandBadge:   "Logo da Marca no Ícone da Barra",
 	MenuResetBarPos:  "Redefinir Posição da Barra",
 	MenuShowMediaBar: "Mostrar Multimídia na Taskbar",
-	MenuMediaCompact: "Multimídia Ultra-compacta",
-	MenuResetMediaPos: "Redefinir Posição da Multimídia",
-	MenuWinTrayCfg:    "Config. da Bandeja do Windows...",
+	MenuMediaCompact:   "Multimídia Ultra-compacta",
+	MenuMediaVinyl:     "Modo Vinil Girando",
+	MenuMediaAudioBatt: "Bateria do Fone na Barra de Mídia",
+	MenuResetMediaPos:  "Redefinir Posição da Multimídia",
+	MenuWinTrayCfg:     "Config. da Bandeja do Windows...",
+	MenuSubBattery:     "Bateria na Barra",
+	MenuSubMedia:       "Multimídia na Barra",
+	MenuSubHardware:    "Hardware na Barra",
+	MenuSubAlerts:      "Alertas e Inativos",
+	MenuSubPosition:    "Posição na Barra",
+	MenuPosAuto:        "Automática",
+	MenuPosLeft:        "Esquerda",
+	MenuPosRight:       "Direita",
 
 	SecMedia:           "Multimídia na barra",
 	MediaTitle:         "Multimídia",
@@ -549,17 +640,86 @@ var ptStrings = Strings{
 	MediaActiveOutput:  "Saída padrão",
 	MediaSessionFmt:    "Sessão ativa: %s",
 	MediaOpenBatteries: "Ver Baterias →",
-	MediaOutputsBtnFmt: "Saídas (%d)",
-	MediaMixerBtnFmt:   "Mixer (%d)",
-	MediaMixerEmpty:    "Nenhum app com áudio ativo",
-	MediaSystemSounds:  "Sons do sistema",
-	MediaWidgetLabel:   "Widget de multimídia",
-	SubMediaWidget:     "Ilha independente na barra de tarefas",
-	MediaCompactLabel:  "Multimídia compacta",
-	SubMediaCompact:    "Capa mini, título e play/pause",
-	MediaAutoHideLabel: "Ocultar sem mídia",
-	SubMediaAutoHide:   "Esconde o widget quando nada toca",
-	MediaPosition:      "Posição da multimídia",
+	MediaOutputsBtnFmt:  "Saídas (%d)",
+	MediaInputsBtnFmt:   "Mic (%d)",
+	MediaMixerBtnFmt:    "Mixer (%d)",
+	MediaInputsEmpty:    "Nenhum microfone ativo encontrado",
+	MediaMicGainLabel:   "Ganho do microfone",
+	MediaMicMuted:       "Microfone mutado",
+	MediaMicActive:      "Microfone ativo",
+	MediaMicMuteMenu:    "Mutar microfone",
+	MediaMicUnmuteMenu:  "Desmutar microfone",
+	MediaMixerEmpty:     "Nenhum app com áudio ativo",
+	MediaSystemSounds:   "Sons do sistema",
+	MediaWidgetLabel:    "Widget de multimídia",
+	SubMediaWidget:      "Ilha independente na barra de tarefas",
+	MediaCompactLabel:   "Multimídia compacta",
+	SubMediaCompact:     "Capa mini, título e play/pause",
+	MediaVinylLabel:     "Modo Vinil girando",
+	SubMediaVinyl:       "Disco giratório, anel de progresso e agulha",
+	MediaAudioBattLabel: "Bateria do fone na mídia",
+	SubMediaAudioBatt:   "Mostra a carga do fone ativo na barra de mídia",
+	MediaMicBadgeLabel:  "Indicador de mic mutado",
+	SubMediaMicBadge:    "Mostra selo vermelho na barra quando o mic está mudo",
+	MediaAutoHideLabel:  "Ocultar sem mídia",
+	SubMediaAutoHide:    "Esconde o widget quando nada toca",
+	MediaPosition:       "Posição da multimídia",
+
+	SecHotkeys:           "Atalhos globais",
+	HotkeyMicMuteLabel:   "Mutar microfone",
+	SubHotkeyMicMute:     "Alterna mudo global do microfone padrão",
+	HotkeyCycleOutLabel:  "Alternar saída de áudio",
+	SubHotkeyCycleOut:    "Troca entre headset, caixas de som e monitores",
+	HotkeyCycleInLabel:   "Alternar microfone",
+	SubHotkeyCycleIn:     "Troca o microfone de entrada padrão",
+	HotkeyOpenMediaLabel: "Abrir painel de mídia",
+	SubHotkeyOpenMedia:   "Abre ou fecha o painel de mídia e áudio",
+	HotkeyUnset:          "Definir",
+	HotkeyPressKeys:      "Pressione...",
+	HotkeyConflict:       "Em uso por outro app — tente outra combinação",
+	HotkeyHint:           "Clique para gravar (ex.: Ctrl+Alt+M). Backspace limpa, Esc cancela.",
+	HotkeyClearTip:       "Limpar",
+	OSDOutputSwitched:    "Saída de áudio",
+	OSDInputSwitched:     "Microfone ativo",
+
+	SecHardware:        "Monitor de hardware na barra",
+	HwTitle:            "Hardware",
+	HwLiveKicker:       "AO VIVO · TELEMETRIA",
+	HwWidgetLabel:      "Widget de hardware",
+	SubHwWidget:        "CPU, RAM, GPU, VRAM e temperaturas na barra",
+	HwCompactLabel:     "Hardware compacto",
+	SubHwCompact:       "Exibe apenas CPU, RAM e GPU na barra",
+	HwTempsLabel:       "Exibir temperaturas",
+	SubHwTemps:         "Mostra °C ao lado de CPU, GPU e SSD",
+	HwPollLabel:        "Intervalo do hardware",
+	HwPosition:         "Posição do hardware",
+	HwCPUTempDriver:    "Temp. da CPU (PawnIO)",
+	HwPawnReady:        "PawnIO ativo · leitura direta",
+	HwPawnNeedsAdmin:   "PawnIO instalado · rode como Admin ou use HWiNFO",
+	HwPawnNeedsModules: "PawnIO detectado · faltam módulos CPU",
+	HwPawnNotInstalled: "Opcional para CPU desktop (Ryzen/Intel)",
+	HwPawnInstallBtn:   "Instalar",
+	HwPawnInstalling:   "Baixando…",
+	HwPawnInstalledOk:  "Instalador iniciado · módulos prontos",
+	HwPawnInstallErr:   "Falha ao baixar PawnIO",
+	HwCPUTempHint:      "Use HWiNFO64 ou instale o PawnIO em Config. para temp. da CPU",
+	HwCPUTempSourceFmt: "Fonte: %s",
+	HwStorageTitle:     "Armazenamento / SSD",
+	HwNoStorageTemp:    "Sem sensor SMART/NVMe",
+	HwOpenBatteries:    "Ver Baterias →",
+	HwHistorySpanFmt:   "Últimos %s",
+	HwThermalNormal:    "Normal",
+	HwThermalWarm:      "Quente",
+	HwThermalHot:       "Crítico",
+	MenuShowHwBar:      "Mostrar Hardware na Taskbar",
+	MenuHwCompact:      "Hardware Compacto",
+	MenuHwShowTemps:    "Mostrar Temperaturas (°C)",
+	MenuHwShowCPU:      "Exibir CPU",
+	MenuHwShowRAM:      "Exibir RAM",
+	MenuHwShowGPU:      "Exibir GPU",
+	MenuHwShowVRAM:     "Exibir VRAM",
+	MenuHwShowSSD:      "Exibir SSD",
+	MenuResetHwPos:     "Redefinir Posição do Hardware",
 	MenuLowAlertFmt: "Alertar bateria baixa (<%d%%)",
 	MenuFullAlert:   "Avisar carga completa (100%)",
 	MenuAutoHideFmt: "Ocultar offline após %d min",
@@ -818,9 +978,19 @@ var enStrings = Strings{
 	MenuBrandBadge:   "Brand Logo on Taskbar Icon",
 	MenuResetBarPos:  "Reset Bar Position",
 	MenuShowMediaBar: "Show Media on Taskbar",
-	MenuMediaCompact: "Ultra-compact Media",
-	MenuResetMediaPos: "Reset Media Position",
-	MenuWinTrayCfg:    "Windows Taskbar Settings...",
+	MenuMediaCompact:   "Ultra-compact Media",
+	MenuMediaVinyl:     "Vinyl Spin Mode",
+	MenuMediaAudioBatt: "Headset Battery on Media Bar",
+	MenuResetMediaPos:  "Reset Media Position",
+	MenuWinTrayCfg:     "Windows Taskbar Settings...",
+	MenuSubBattery:     "Battery Bar",
+	MenuSubMedia:       "Media Bar",
+	MenuSubHardware:    "Hardware Bar",
+	MenuSubAlerts:      "Alerts & Offline",
+	MenuSubPosition:    "Bar Position",
+	MenuPosAuto:        "Auto",
+	MenuPosLeft:        "Left",
+	MenuPosRight:       "Right",
 
 	SecMedia:           "Taskbar multimedia",
 	MediaTitle:         "Multimedia",
@@ -831,17 +1001,86 @@ var enStrings = Strings{
 	MediaActiveOutput:  "Default output",
 	MediaSessionFmt:    "Active session: %s",
 	MediaOpenBatteries: "Batteries →",
-	MediaOutputsBtnFmt: "Outputs (%d)",
-	MediaMixerBtnFmt:   "Mixer (%d)",
-	MediaMixerEmpty:    "No active audio apps",
-	MediaSystemSounds:  "System Sounds",
-	MediaWidgetLabel:   "Multimedia widget",
-	SubMediaWidget:     "Independent island on taskbar",
-	MediaCompactLabel:  "Compact media",
-	SubMediaCompact:    "Mini cover, title and play/pause",
-	MediaAutoHideLabel: "Auto-hide when idle",
-	SubMediaAutoHide:   "Hide widget when nothing is playing",
-	MediaPosition:      "Media position",
+	MediaOutputsBtnFmt:  "Outputs (%d)",
+	MediaInputsBtnFmt:   "Mic (%d)",
+	MediaMixerBtnFmt:    "Mixer (%d)",
+	MediaInputsEmpty:    "No active microphones found",
+	MediaMicGainLabel:   "Microphone level",
+	MediaMicMuted:       "Microphone muted",
+	MediaMicActive:      "Microphone live",
+	MediaMicMuteMenu:    "Mute microphone",
+	MediaMicUnmuteMenu:  "Unmute microphone",
+	MediaMixerEmpty:     "No active audio apps",
+	MediaSystemSounds:   "System Sounds",
+	MediaWidgetLabel:    "Multimedia widget",
+	SubMediaWidget:      "Independent island on taskbar",
+	MediaCompactLabel:   "Compact media",
+	SubMediaCompact:     "Mini cover, title and play/pause",
+	MediaVinylLabel:     "Vinyl Spin mode",
+	SubMediaVinyl:       "Spinning record, progress ring and tonearm",
+	MediaAudioBattLabel: "Headset battery on media",
+	SubMediaAudioBatt:   "Show active audio peripheral charge on media bar",
+	MediaMicBadgeLabel:  "Muted mic badge",
+	SubMediaMicBadge:    "Show red badge on taskbar when mic is muted",
+	MediaAutoHideLabel:  "Auto-hide when idle",
+	SubMediaAutoHide:    "Hide widget when nothing is playing",
+	MediaPosition:       "Media position",
+
+	SecHotkeys:           "Global hotkeys",
+	HotkeyMicMuteLabel:   "Toggle mic mute",
+	SubHotkeyMicMute:     "Mute or unmute the default microphone globally",
+	HotkeyCycleOutLabel:  "Cycle audio output",
+	SubHotkeyCycleOut:    "Switch between headset, speakers and monitors",
+	HotkeyCycleInLabel:   "Cycle microphone",
+	SubHotkeyCycleIn:     "Switch the default capture microphone",
+	HotkeyOpenMediaLabel: "Open media panel",
+	SubHotkeyOpenMedia:   "Toggle the multimedia and audio flyout",
+	HotkeyUnset:          "Set",
+	HotkeyPressKeys:      "Press keys...",
+	HotkeyConflict:       "Already used by another app — try another combo",
+	HotkeyHint:           "Click to record (e.g. Ctrl+Alt+M). Backspace clears, Esc cancels.",
+	HotkeyClearTip:       "Clear",
+	OSDOutputSwitched:    "Audio output",
+	OSDInputSwitched:     "Active microphone",
+
+	SecHardware:        "Taskbar hardware monitor",
+	HwTitle:            "Hardware",
+	HwLiveKicker:       "LIVE · TELEMETRY",
+	HwWidgetLabel:      "Hardware widget",
+	SubHwWidget:        "CPU, RAM, GPU, VRAM & temps on taskbar",
+	HwCompactLabel:     "Compact hardware",
+	SubHwCompact:       "Show CPU, RAM and GPU only on taskbar",
+	HwTempsLabel:       "Show temperatures",
+	SubHwTemps:         "Display °C next to CPU, GPU and SSD",
+	HwPollLabel:        "Hardware refresh",
+	HwPosition:         "Hardware position",
+	HwCPUTempDriver:    "CPU temp driver (PawnIO)",
+	HwPawnReady:        "PawnIO active · direct sensor read",
+	HwPawnNeedsAdmin:   "PawnIO installed · run as Admin or use HWiNFO",
+	HwPawnNeedsModules: "PawnIO found · CPU modules missing",
+	HwPawnNotInstalled: "Optional for desktop CPU temp (Ryzen/Intel)",
+	HwPawnInstallBtn:   "Install",
+	HwPawnInstalling:   "Downloading…",
+	HwPawnInstalledOk:  "Installer launched · modules ready",
+	HwPawnInstallErr:   "Failed to download PawnIO",
+	HwCPUTempHint:      "Run HWiNFO64 or install PawnIO in Settings for CPU temp",
+	HwCPUTempSourceFmt: "Source: %s",
+	HwStorageTitle:     "Storage / SSD",
+	HwNoStorageTemp:    "No SMART/NVMe sensor",
+	HwOpenBatteries:    "Batteries →",
+	HwHistorySpanFmt:   "Last %s",
+	HwThermalNormal:    "Normal",
+	HwThermalWarm:      "Warm",
+	HwThermalHot:       "Hot",
+	MenuShowHwBar:      "Show Hardware on Taskbar",
+	MenuHwCompact:      "Compact Hardware",
+	MenuHwShowTemps:    "Show Temperatures (°C)",
+	MenuHwShowCPU:      "Show CPU",
+	MenuHwShowRAM:      "Show RAM",
+	MenuHwShowGPU:      "Show GPU",
+	MenuHwShowVRAM:     "Show VRAM",
+	MenuHwShowSSD:      "Show SSD",
+	MenuResetHwPos:     "Reset Hardware Position",
 	MenuLowAlertFmt: "Low battery alert (<%d%%)",
 	MenuFullAlert:   "Full charge alert (100%)",
 	MenuAutoHideFmt: "Hide offline after %d min",

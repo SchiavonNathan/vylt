@@ -12,7 +12,9 @@ import (
 	"vylt/internal/appenv"
 	"vylt/internal/autostart"
 	"vylt/internal/battery"
+	"vylt/internal/brand"
 	"vylt/internal/config"
+	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/installer"
 	"vylt/internal/updater"
@@ -43,6 +45,7 @@ const (
 
 var (
 	pollSteps    = []int{5, 10, 15, 30, 60}
+	hwPollSteps  = []int{1, 2, 3, 5}
 	offlineSteps = []int{0, 5, 15, 30, 60}
 )
 
@@ -65,9 +68,9 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 
 	switch tab {
 	case settingsTabVisual:
-		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Widget visuals (Battery Compact, Vylt Logo, Brand Badge, Media Compact)
+		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Widget visuals (8 toggles)
 		bodyH = (settingsSecTitleH + 34) +
-			settingsSecGap + (settingsSecTitleH + 4*settingsSubRowH) + 14
+			settingsSecGap + (settingsSecTitleH + 8*settingsSubRowH) + 14
 	case settingsTabAlerts:
 		// Sec1: title(22) + 3 rows(48+40+48=136) + gap(12) + Sec2: title(22) + 1 row(48) + gap(12) + note(54) + bot(14)
 		bodyH = (settingsSecTitleH + settingsSubRowH + settingsRowH + settingsSubRowH) +
@@ -78,14 +81,20 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 		if appenv.IsStoreManaged() {
 			sec2Rows = 3
 		}
-		// Sec1: title(22) + 3*40 + 1*48 (autostart w/ status sub) + gap(12) + Sec2: title(22) + sec2Rows*40 + gap(12) + updCard(58) + bot(14)
+		// Sec1: Monitoring + Sec2: Global Hotkeys (4 rows + hint) + Sec3: Devices/Updates + Sec4: Version Card
 		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
+			settingsSecGap + (settingsSecTitleH + 4*settingsSubRowH + 22) +
 			settingsSecGap + (settingsSecTitleH + sec2Rows*settingsRowH) +
 			settingsSecGap + settingsUpdCardH + 14
 	default: // settingsTabGeneral
-		// Sec1: Taskbar battery widget (3 rows + Lock position sub-row) + Sec2: Media widget (3 rows) + Sec3: Language (1 row)
+		// Sec1: Taskbar battery widget + Sec2: Media widget + Sec3: Hardware monitor widget (+ PawnIO standalone) + Sec4: Language
+		hwCardH := settingsSubRowH + settingsSubRowH + settingsRowH + settingsRowH
+		if !appenv.IsStoreManaged() {
+			hwCardH += settingsSubRowH
+		}
 		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH + settingsSubRowH + settingsRowH) +
+			settingsSecGap + (settingsSecTitleH + hwCardH) +
 			settingsSecGap + (settingsSecTitleH + settingsRowH) + 14
 	}
 
@@ -221,9 +230,9 @@ type segOption struct {
 
 func settingsSegColors(pal uiPalette) (trackBg, activeBg rgba) {
 	if pal.light {
-		return rgb(236, 234, 228), rgb(255, 255, 255)
+		return rgbaCol(15, 23, 42, 12), pal.pillActiveBg
 	}
-	return rgb(15, 16, 19), rgb(37, 40, 48)
+	return rgbaCol(255, 255, 255, 13), pal.pillActiveBg
 }
 
 func settingsAccentTint(pal uiPalette) (fillCol, strokeCol rgba) {
@@ -247,7 +256,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 	pal := flyoutPaletteForTheme(cfg.Theme, lightTheme, f.acrylicEnabled)
 	tr := i18n.T()
-	c.Clear(pal.bg)
+	c.FillAmbientBackdrop(pal, nil, nil)
 
 	if f.settingsHiddenView {
 		f.renderHiddenDevicesToCanvas(c, hidden, pal, tr, s, w, h)
@@ -292,8 +301,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 	drawCardShell := func(y, ch float32) {
 		if inViewport(y, ch) {
-			c.FillRoundedRect(padX, y, cardW, ch, 14*s, pal.cardBg)
-			c.StrokeRoundedRect(padX, y, cardW, ch, 14*s, 1*s, pal.cardBorder)
+			c.FillElevatedCard(padX, y, cardW, ch, 15*s, pal.cardBg, pal.cardBgBottom, pal.cardBorder, pal.cardTopSheen, 1*s)
 		}
 	}
 
@@ -360,7 +368,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			if rowDimmed || decDisabled {
 				decFg = pal.faint
 			} else {
-				bg := segActiveBg
+				bg := pal.subtleBtnBg
 				if f.hoverID == decID {
 					bg = pal.hoverBg
 				}
@@ -378,7 +386,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			if rowDimmed || incDisabled {
 				incFg = pal.faint
 			} else {
-				bg := segActiveBg
+				bg := pal.subtleBtnBg
 				if f.hoverID == incID {
 					bg = pal.hoverBg
 				}
@@ -397,8 +405,8 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 			drawRowLabel(y, rh, label, sub, boxX-(padX+cardPadX)-8*s, !enabled)
 
-			c.FillRoundedRect(boxX, boxY, totalW, boxH, 8*s, segTrackBg)
-			c.StrokeRoundedRect(boxX, boxY, totalW, boxH, 8*s, 1*s, pal.cardBorder)
+			c.FillRoundedRect(boxX, boxY, totalW, boxH, boxH/2, segTrackBg)
+			c.StrokeRoundedRect(boxX, boxY, totalW, boxH, boxH/2, 1*s, pal.cardBorder)
 
 			pad := 2.5 * s
 			gap := 2 * s
@@ -417,17 +425,14 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				if !enabled {
 					txtCol = pal.faint
 				} else if active {
-					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, 6*s, segActiveBg)
-					if pal.light {
-						c.StrokeRoundedRect(pr.X, pr.Y, pr.W, pr.H, 6*s, 0.8*s, pal.cardBorder)
-					}
-					txtCol = pal.fg
-					weight = fwSemibold
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, pillH/2, segActiveBg)
+					txtCol = pal.pillActiveFg
+					weight = fwBold
 				} else if f.hoverID == opt.ID {
-					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, 6*s, pal.hoverBg)
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, pillH/2, pal.hoverBg)
 					txtCol = pal.fg
 				}
-				c.DrawUIText(opt.Label, pr.X, pr.Y, pr.W, pr.H, 10.8*s, weight, txtCol, dtCenter)
+				c.DrawUIText(opt.Label, pr.X, pr.Y, pr.W, pr.H, 10.6*s, weight, txtCol, dtCenter)
 			}
 		}
 		return y + rh
@@ -505,8 +510,8 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		curY = drawSectionTitle(curY, tr.SecBaseMode)
 		baseBarH := 34 * s
 		if inViewport(curY, baseBarH) {
-			c.FillRoundedRect(padX, curY, cardW, baseBarH, 10*s, pal.cardBg)
-			c.StrokeRoundedRect(padX, curY, cardW, baseBarH, 10*s, 1*s, pal.cardBorder)
+			c.FillRoundedRect(padX, curY, cardW, baseBarH, baseBarH/2, segTrackBg)
+			c.StrokeRoundedRect(padX, curY, cardW, baseBarH, baseBarH/2, 1*s, pal.cardBorder)
 			baseOpts := []segOption{
 				{ID: "cfg:theme:auto", Label: tr.ThemeAuto},
 				{ID: "cfg:theme:dark", Label: tr.ThemeDark},
@@ -531,12 +536,11 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				txtCol := pal.muted
 				var weight int32 = fwMedium
 				if i == activeBase {
-					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, 7*s, segActiveBg)
-					c.StrokeRoundedRect(pr.X, pr.Y, pr.W, pr.H, 7*s, 0.9*s, pal.cardBorder)
-					txtCol = pal.fg
-					weight = fwSemibold
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, bH/2, segActiveBg)
+					txtCol = pal.pillActiveFg
+					weight = fwBold
 				} else if f.hoverID == opt.ID {
-					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, 7*s, pal.hoverBg)
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, bH/2, pal.hoverBg)
 					txtCol = pal.fg
 				}
 				c.DrawUIText(opt.Label, pr.X, pr.Y, pr.W, pr.H, 11.2*s, weight, txtCol, dtCenter)
@@ -544,9 +548,9 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY += baseBarH + settingsSecGap*s
 
-		// Section 2: Unified Widget Visual Styling (Battery Compact, Vylt Logo, Brand Badge, Media Compact)
+		// Section 2: Unified Widget Visual Styling
 		curY = drawSectionTitle(curY, tr.SecWidgetsVisual)
-		togH := 4 * settingsSubRowH * s
+		togH := 8 * settingsSubRowH * s
 		drawCardShell(curY, togH)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:compact", tr.UltraCompactMode, tr.SubCompactMode, cfg.TaskbarCompact)
 		drawCardDivider(curY)
@@ -555,6 +559,14 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:brandbadge", tr.TaskbarBrandBadge, tr.SubBrandBadge, cfg.TaskbarBrandBadge)
 		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediacompact", tr.MediaCompactLabel, tr.SubMediaCompact, cfg.MediaCompact)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediavinyl", tr.MediaVinylLabel, tr.SubMediaVinyl, cfg.MediaVinylMode)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediaaudiobatt", tr.MediaAudioBattLabel, tr.SubMediaAudioBatt, cfg.MediaAudioBattery)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediamicbadge", tr.MediaMicBadgeLabel, tr.SubMediaMicBadge, cfg.MediaShowMicBadge)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:hwcompact", tr.HwCompactLabel, tr.SubHwCompact, cfg.HardwareCompact)
 
 	case settingsTabAlerts:
 		// Section 1: Battery notifications
@@ -661,7 +673,113 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 		curY += settingsSecGap * s
 
-		// Section 3: Version & Update Bento Card
+		// Section 3: Global Hotkeys (Win32 RegisterHotKey)
+		curY = drawSectionTitle(curY, tr.SecHotkeys)
+		hkCardH := 4 * settingsSubRowH * s
+		drawCardShell(curY, hkCardH)
+
+		drawHotkeyRow := func(y float32, slot, label, sub, value string) float32 {
+			rh := settingsSubRowH * s
+			if inViewport(y, rh) {
+				isRec := f.recordingHotkeySlot == slot
+				var st HotkeySlotStatus
+				if f.hotkeys != nil {
+					st = f.hotkeys.Status(slot)
+				}
+				recID := "cfg:hk:" + slot
+				clrID := "cfg:hkclear:" + slot
+
+				hasVal := strings.TrimSpace(value) != ""
+				showClear := hasVal && !isRec
+				clrSz := 20 * s
+				pillW := 86 * s
+				if hasVal && !isRec {
+					meas := c.MeasureUIText(value, 10.2*s, fwSemibold) + 18*s
+					if meas > pillW {
+						pillW = meas
+					}
+					if pillW > 118*s {
+						pillW = 118 * s
+					}
+				}
+				pillH := 24 * s
+				rightEdge := padX + cardW - cardPadX
+				if showClear {
+					clrR := rectF{X: rightEdge - clrSz, Y: y + (rh-clrSz)/2, W: clrSz, H: clrSz}
+					addScrollHit(clrID, clrR)
+					if f.hoverID == clrID {
+						c.FillRoundedRect(clrR.X, clrR.Y, clrR.W, clrR.H, 6*s, pal.hoverBg)
+					}
+					xCol := pal.faint
+					if f.hoverID == clrID {
+						xCol = pal.critical
+					}
+					c.DrawUIText("×", clrR.X, clrR.Y-0.5*s, clrR.W, clrR.H, 12.5*s, fwBold, xCol, dtCenter)
+					rightEdge = clrR.X - 4*s
+				}
+
+				pillR := rectF{X: rightEdge - pillW, Y: y + (rh-pillH)/2, W: pillW, H: pillH}
+				rowHitR := rectF{X: padX + 3*s, Y: y + 2*s, W: rightEdge - (padX + 3*s), H: rh - 4*s}
+				addScrollHit(recID, rowHitR)
+				if f.hoverID == recID && !isRec {
+					c.FillRoundedRect(rowHitR.X, rowHitR.Y, rowHitR.W, rowHitR.H, 9*s, pal.hoverBg)
+				}
+
+				maxTxtW := pillR.X - (padX + cardPadX) - 8*s
+				c.DrawUIText(label, padX+cardPadX, y+7*s, maxTxtW, 18*s, 12*s, fwMedium, pal.fg, dtLeft)
+				subTxt := sub
+				subCol := pal.muted
+				if st.Conflict && hasVal && !isRec {
+					subTxt = tr.HotkeyConflict
+					subCol = pal.critical
+				}
+				c.DrawUIText(subTxt, padX+cardPadX, y+25*s, maxTxtW, 15*s, 10.2*s, fwRegular, subCol, dtLeft)
+
+				pillTxt := tr.HotkeyUnset
+				pillFg := pal.muted
+				pillBg := pal.subtleBtnBg
+				pillBdr := pal.cardBorder
+				if isRec {
+					pillTxt = tr.HotkeyPressKeys
+					pillBg, pillBdr = settingsAccentTint(pal)
+					pillFg = pal.accent
+				} else if hasVal {
+					pillTxt = value
+					if st.Conflict {
+						pillBg = rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 24)
+						pillBdr = rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 118)
+						pillFg = pal.critical
+					} else {
+						pillBg, pillBdr = settingsAccentTint(pal)
+						pillFg = pal.accent
+					}
+				} else if f.hoverID == recID {
+					pillBg = pal.hoverBg
+					pillFg = pal.fg
+				}
+				c.FillRoundedRect(pillR.X, pillR.Y, pillR.W, pillR.H, 7*s, pillBg)
+				c.StrokeRoundedRect(pillR.X, pillR.Y, pillR.W, pillR.H, 7*s, 1*s, pillBdr)
+				c.DrawUIText(pillTxt, pillR.X+4*s, pillR.Y, pillR.W-8*s, pillR.H, 10.2*s, fwSemibold, pillFg, dtCenter)
+			}
+			return y + rh
+		}
+
+		curY = drawHotkeyRow(curY, hotkeySlotMicMute, tr.HotkeyMicMuteLabel, tr.SubHotkeyMicMute, cfg.HotkeyMicMute)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotCycleOutput, tr.HotkeyCycleOutLabel, tr.SubHotkeyCycleOut, cfg.HotkeyCycleOutput)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotCycleInput, tr.HotkeyCycleInLabel, tr.SubHotkeyCycleIn, cfg.HotkeyCycleInput)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotOpenMedia, tr.HotkeyOpenMediaLabel, tr.SubHotkeyOpenMedia, cfg.HotkeyOpenMedia)
+
+		if inViewport(curY+4*s, 18*s) {
+			c.DrawUIText(tr.HotkeyHint, padX+4*s, curY+5*s, cardW-8*s, 16*s, 9.8*s, fwRegular, pal.faint, dtLeft)
+		}
+		curY += 22 * s
+
+		curY += settingsSecGap * s
+
+		// Section 4: Version & Update Bento Card
 		uh := settingsUpdCardH * s
 		if inViewport(curY, uh) {
 			if storeManaged {
@@ -677,10 +795,22 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				c.StrokeRoundedRect(badgeR.X, badgeR.Y, badgeR.W, badgeR.H, 7*s, 1*s, bdrCol)
 				c.DrawUIText(tr.StoreBadge, badgeR.X, badgeR.Y, badgeR.W, badgeR.H, 10.5*s, fwSemibold, pal.accent, dtCenter)
 
-				textMaxW := badgeR.X - (padX + cardPadX) - 8*s
+				// Bento-Bot in About / Store version card
+				botSz := 30 * s
+				botX := padX + cardPadX
+				botY := curY + (uh-botSz)/2
+				f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:about", R: rectF{X: botX - 2*s, Y: botY - 2*s, W: botSz + 4*s, H: botSz + 4*s}})
+				aboutMood := brand.MoodDefault
+				if f.hoverID == "mascot:about" {
+					aboutMood = brand.MoodHover
+				}
+				c.DrawBentoBotFrame(botX, botY, botSz, aboutMood, f.mascotAnimFrame(aboutMood))
+
+				textX := botX + botSz + 10*s
+				textMaxW := badgeR.X - textX - 8*s
 				verTitle := "Vylt v" + updater.CurrentVersion
-				c.DrawUIText(verTitle, padX+cardPadX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
-				c.DrawUIText(tr.StoreManagedSub, padX+cardPadX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, pal.muted, dtLeft)
+				c.DrawUIText(verTitle, textX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
+				c.DrawUIText(tr.StoreManagedSub, textX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, pal.muted, dtLeft)
 			} else {
 				hasUpdate := f.updateRelease != nil
 				bdrCol := pal.cardBorder
@@ -786,11 +916,30 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				}
 				c.DrawUIText(instTxt, instR.X, instR.Y, instR.W, instR.H, 10.3*s, fwMedium, instCol, dtCenter)
 
-				// Left: Version title + status subtitle
-				textMaxW := instR.X - (padX + cardPadX) - 6*s
+				// Left: Reactive Bento-Bot + Version title + update status subtitle
+				botSz := 30 * s
+				botX := padX + cardPadX - 1*s
+				botY := curY + (uh-botSz)/2
+				f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:about", R: rectF{X: botX - 2*s, Y: botY - 2*s, W: botSz + 4*s, H: botSz + 4*s}})
+				aboutMood := brand.MoodDefault
+				if f.hoverID == "mascot:about" {
+					aboutMood = brand.MoodHover
+				} else if f.updatePhase == "checking" || f.updateChecking {
+					aboutMood = brand.MoodSearching
+				} else if f.updatePhase == "downloading" || f.updatePhase == "installing" {
+					aboutMood = brand.MoodCharging
+				} else if f.updatePhase == "error" {
+					aboutMood = brand.MoodLow
+				} else if hasUpdate {
+					aboutMood = brand.MoodCelebrate
+				}
+				c.DrawBentoBotFrame(botX, botY, botSz, aboutMood, f.mascotAnimFrame(aboutMood))
+
+				textX := botX + botSz + 9*s
+				textMaxW := instR.X - textX - 4*s
 				verTitle := "Vylt v" + updater.CurrentVersion
-				c.DrawUIText(verTitle, padX+cardPadX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
-				c.DrawUIText(updSubTxt, padX+cardPadX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, updSubCol, dtLeft)
+				c.DrawUIText(verTitle, textX, curY+11*s, textMaxW, 18*s, 12*s, fwSemibold, pal.fg, dtLeft)
+				c.DrawUIText(updSubTxt, textX, curY+30*s, textMaxW, 16*s, 10.2*s, fwMedium, updSubCol, dtLeft)
 			}
 		}
 
@@ -860,11 +1009,69 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		} else if langPref == "en" || langPref == "en-us" {
 			langIdx = 2
 		}
-		drawSegmentedRow(curY, settingsRowH*s, tr.Language, "", []segOption{
+		curY = drawSegmentedRow(curY, settingsRowH*s, tr.Language, "", []segOption{
 			{ID: "cfg:lang:auto", Label: tr.LangAuto},
 			{ID: "cfg:lang:pt", Label: "PT"},
 			{ID: "cfg:lang:en", Label: "EN"},
 		}, langIdx, true, 134*s)
+
+		curY += settingsSecGap * s
+
+		// Section 4: Hardware monitor taskbar widget
+		curY = drawSectionTitle(curY, tr.SecHardware)
+		hwCardH := (settingsSubRowH + settingsSubRowH + settingsRowH + settingsRowH) * s
+		if !appenv.IsStoreManaged() {
+			hwCardH += settingsSubRowH * s
+		}
+		drawCardShell(curY, hwCardH)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:hwbar", tr.HwWidgetLabel, tr.SubHwWidget, cfg.HardwareWidget)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:hwtemps", tr.HwTempsLabel, tr.SubHwTemps, cfg.HardwareShowTemps)
+		drawCardDivider(curY)
+		curY = drawStepperRow(curY, settingsRowH*s, "cfg:hwpolldec", "cfg:hwpollinc", tr.HwPollLabel, "",
+			fmt.Sprintf("%ds", cfg.HardwarePollSec),
+			cfg.HardwarePollSec <= hwPollSteps[0], cfg.HardwarePollSec >= hwPollSteps[len(hwPollSteps)-1], !cfg.HardwareWidget)
+		drawCardDivider(curY)
+		hasCustomHwPos := cfg.HardwareWidgetX >= 0 || len(cfg.HardwarePeerX) > 0
+		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resethw", tr.HwPosition, "", tr.Reset, 74*s, hasCustomHwPos, false, false)
+
+		if !appenv.IsStoreManaged() {
+			drawCardDivider(curY)
+			vendor := ""
+			if f.hwMgr != nil {
+				vendor = f.hwMgr.Snapshot().CPUVendor
+			}
+			pState := hwmon.ProbePawnIOState(vendor)
+			subTxt := tr.HwPawnNotInstalled
+			btnTxt := tr.HwPawnInstallBtn
+			btnEnabled := !f.pawnInstalling
+			accentBtn := true
+			switch {
+			case f.pawnInstalling:
+				subTxt = tr.HwPawnInstalling
+				btnTxt = tr.HwPawnInstalling
+			case f.pawnNotice != "":
+				subTxt = f.pawnNotice
+			case pState == hwmon.PawnIOReady:
+				subTxt = tr.HwPawnReady
+				btnTxt = "OK"
+				btnEnabled = false
+				accentBtn = false
+			case pState == hwmon.PawnIONeedsAdmin:
+				subTxt = tr.HwPawnNeedsAdmin
+				btnTxt = "OK"
+				btnEnabled = false
+				accentBtn = false
+			case pState == hwmon.PawnIONeedsModules:
+				subTxt = tr.HwPawnNeedsModules
+			}
+			drawActionPillRow(curY, settingsSubRowH*s, "cfg:pawnio", tr.HwCPUTempDriver, subTxt, btnTxt, 74*s, btnEnabled, accentBtn, false)
+		}
+	}
+
+	// Soft bottom scroll fade so partially clipped rows never look abruptly chopped
+	if (f.maxScrollY > 0 && f.scrollY < f.maxScrollY-1) || curY > footY+2*s {
+		c.FillBottomScrollFade(0, footY-30*s, w, 30*s, pal.bg)
 	}
 
 	// Subtle vertical scroll thumb when current settings tab overflows the viewport
@@ -890,8 +1097,8 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 	}
 
-	// === TOP HEADER + SEGMENTED TABS (painted last to cleanly clip any scrolled content) ===
-	c.ClearRect(0, 0, w, contentTop, pal.bg)
+	// === TOP HEADER + SEGMENTED TABS (restores aurora backdrop seamlessly while clipping scrolled content) ===
+	c.RestoreAmbientBackdropBand(0, contentTop, pal, nil, nil)
 
 	// Header (44px): ‹ Configurações | vX.Y.Z
 	backR := rectF{X: padX - 6*s, Y: (headerH - 28*s) / 2, W: 168 * s, H: 28 * s}
@@ -899,7 +1106,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 	arrowCol := pal.muted
 	if f.hoverID == "cfg:back" {
-		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 7*s, pal.hoverBg)
+		c.FillRoundedRect(backR.X, backR.Y, backR.W, backR.H, 8*s, pal.hoverBg)
 		arrowCol = pal.fg
 	}
 	ax := padX + 2*s
@@ -907,13 +1114,29 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 	c.DrawLine(ax+4*s, ay-4.2*s, ax, ay, 1.5*s, arrowCol)
 	c.DrawLine(ax, ay, ax+4*s, ay+4.2*s, 1.5*s, arrowCol)
 	c.DrawUIText(tr.SettingsTitle, padX+16*s, 0, 170*s, headerH, 13.5*s, fwSemibold, pal.fg, dtLeft)
-	c.DrawUIText("v"+updater.CurrentVersion, w-padX-68*s, 0, 68*s, headerH, 10.8*s, fwMedium, pal.faint, dtRight)
+	verTxt := "v" + updater.CurrentVersion
+	verW := c.MeasureUIText(verTxt, 10.8*s, fwMedium) + 2*s
+	if verW < 36*s {
+		verW = 36 * s
+	}
+	hdrBotSz := 18 * s
+	hdrBotX := w - padX - verW - hdrBotSz - 5*s
+	hdrBotY := (headerH - hdrBotSz) / 2
+	f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:settingshdr", R: rectF{X: hdrBotX - 2*s, Y: hdrBotY - 2*s, W: hdrBotSz + 4*s, H: hdrBotSz + 4*s}})
+	hdrBotMood := brand.MoodDefault
+	if f.hoverID == "mascot:settingshdr" {
+		hdrBotMood = brand.MoodHover
+	} else if f.updateRelease != nil {
+		hdrBotMood = brand.MoodCelebrate
+	}
+	c.DrawBentoBotFrame(hdrBotX, hdrBotY, hdrBotSz, hdrBotMood, f.mascotAnimFrame(hdrBotMood))
+	c.DrawUIText(verTxt, w-padX-verW, 0, verW, headerH, 10.8*s, fwMedium, pal.faint, dtRight)
 
-	// Segmented Tabs Bar: Geral | Visual | Alertas | Sistema
+	// Segmented Pill Tabs Bar: Geral | Visual | Alertas | Sistema (Estilo A white active pill)
 	tabBarY := headerH + 2*s
 	tabBarH := 32 * s
-	c.FillRoundedRect(padX, tabBarY, cardW, tabBarH, 10*s, segTrackBg)
-	c.StrokeRoundedRect(padX, tabBarY, cardW, tabBarH, 10*s, 1*s, pal.cardBorder)
+	c.FillRoundedRect(padX, tabBarY, cardW, tabBarH, tabBarH/2, segTrackBg)
+	c.StrokeRoundedRect(padX, tabBarY, cardW, tabBarH, tabBarH/2, 1*s, pal.cardBorder)
 
 	type settingsTabDef struct {
 		tabID int
@@ -939,38 +1162,22 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		txtCol := pal.muted
 		var weight int32 = fwMedium
 		if active {
-			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, segActiveBg)
-			if pal.light {
-				c.StrokeRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, 0.8*s, pal.cardBorder)
-			}
-			txtCol = pal.fg
-			weight = fwSemibold
+			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, tH/2, segActiveBg)
+			txtCol = pal.pillActiveFg
+			weight = fwBold
 		} else if f.hoverID == id {
-			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, 7*s, pal.hoverBg)
+			c.FillRoundedRect(trRect.X, trRect.Y, trRect.W, trRect.H, tH/2, pal.hoverBg)
 			txtCol = pal.fg
 		}
-		c.DrawUIText(td.label, trRect.X, trRect.Y, trRect.W, trRect.H, 11.2*s, weight, txtCol, dtCenter)
+		c.DrawUIText(td.label, trRect.X, trRect.Y, trRect.W, trRect.H, 11*s, weight, txtCol, dtCenter)
 	}
 
-	// === FOOTER (42px): Voltar ===
+	// === FOOTER (inline banner only — back navigation lives in the top-left header) ===
 	f.renderInlineBanner(c, pal, s, w, footY)
 	c.ClearRect(0, footY, w, footerH, pal.bg)
 	c.FillRect(0, footY, w, footerH, pal.footerBg)
 	c.FillRect(0, footY, w, 1, pal.hairline)
-
-	doneW := c.MeasureUIText(tr.Back, 11.5*s, fwSemibold) + 22*s
-	if doneW < 58*s {
-		doneW = 58 * s
-	}
-	doneH := 28 * s
-	doneR := rectF{X: w - padX - doneW, Y: footY + (footerH-doneH)/2, W: doneW, H: doneH}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:back:foot", R: doneR})
-
-	doneCol := pal.fg
-	if f.hoverID == "cfg:back:foot" || f.focusHitID == "cfg:back:foot" {
-		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 7*s, pal.hoverBg)
-	}
-	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W, doneR.H, 11.5*s, fwSemibold, doneCol, dtCenter)
+	c.DrawUIText("v"+updater.CurrentVersion, padX, footY, cardW, footerH, 10.5*s, fwMedium, pal.faint, dtLeft)
 	f.drawFocusedHitRing(c, pal, s)
 }
 
@@ -1075,7 +1282,7 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 	}
 
 	// === HEADER (44px): ‹ Dispositivos ocultos | N itens ===
-	c.ClearRect(0, 0, w, headerH, pal.bg)
+	c.RestoreAmbientBackdropBand(0, headerH, pal, nil, nil)
 	backR := rectF{X: padX - 6*s, Y: (headerH - 28*s) / 2, W: 210 * s, H: 28 * s}
 	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:hiddenback", R: backR})
 
@@ -1099,24 +1306,12 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 	c.DrawUIText(cntTxt, w-padX-76*s, 0, 76*s, headerH, 10.8*s, fwMedium, pal.muted, dtRight)
 	c.FillRect(0, headerH-1, w, 1, pal.hairline)
 
-	// === FOOTER (42px): Sistema › Ocultos | Voltar ===
+	// === FOOTER (42px): Sistema › Ocultos (back navigation lives in the top-left header) ===
 	c.ClearRect(0, footY, w, footerH, pal.bg)
 	c.FillRect(0, footY, w, footerH, pal.footerBg)
 	c.FillRect(0, footY, w, 1, pal.hairline)
 
-	c.DrawUIText(tr.HiddenBreadcrumb, padX, footY, 180*s, footerH, 10.8*s, fwRegular, pal.faint, dtLeft)
-
-	doneW := c.MeasureUIText(tr.Back, 11.5*s, fwSemibold) + 22*s
-	if doneW < 58*s {
-		doneW = 58 * s
-	}
-	doneH := 28 * s
-	doneR := rectF{X: w - padX - doneW, Y: footY + (footerH-doneH)/2, W: doneW, H: doneH}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:hiddenback:foot", R: doneR})
-	if f.hoverID == "cfg:hiddenback:foot" || f.focusHitID == "cfg:hiddenback:foot" {
-		c.FillRoundedRect(doneR.X, doneR.Y, doneR.W, doneR.H, 7*s, pal.hoverBg)
-	}
-	c.DrawUIText(tr.Back, doneR.X, doneR.Y, doneR.W, doneR.H, 11.5*s, fwSemibold, pal.fg, dtCenter)
+	c.DrawUIText(tr.HiddenBreadcrumb, padX, footY, 220*s, footerH, 10.8*s, fwRegular, pal.faint, dtLeft)
 	f.drawFocusedHitRing(c, pal, s)
 }
 
@@ -1161,6 +1356,32 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 			return true
 		}
 		return false
+	}
+
+	// Global hotkey inline recorder: "cfg:hk:<slot>" & clear: "cfg:hkclear:<slot>"
+	if strings.HasPrefix(id, "cfg:hk:") {
+		slot := strings.TrimPrefix(id, "cfg:hk:")
+		if f.recordingHotkeySlot == slot {
+			f.cancelHotkeyRecording()
+		} else {
+			f.startHotkeyRecording(slot)
+		}
+		return true
+	}
+	if strings.HasPrefix(id, "cfg:hkclear:") {
+		slot := strings.TrimPrefix(id, "cfg:hkclear:")
+		f.cancelHotkeyRecording()
+		_ = f.cfg.SetHotkeyFor(slot, "")
+		if f.onHotkeysChanged != nil {
+			f.onHotkeysChanged()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	}
+
+	// Cancel hotkey recording when clicking any other settings control
+	if f.recordingHotkeySlot != "" {
+		f.cancelHotkeyRecording()
 	}
 
 	switch id {
@@ -1325,6 +1546,30 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
+	case "cfg:mediavinyl":
+		_ = f.cfg.SetMediaVinylMode(!c.MediaVinylMode)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
+		}
+		if activeMediaFlyout != nil {
+			activeMediaFlyout.RefreshTheme()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:mediaaudiobatt":
+		_ = f.cfg.SetMediaAudioBattery(!c.MediaAudioBattery)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:mediamicbadge":
+		_ = f.cfg.SetMediaShowMicBadge(!c.MediaShowMicBadge)
+		if f.onMediaRefresh != nil {
+			f.onMediaRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
 	case "cfg:mediaautohide":
 		_ = f.cfg.SetMediaAutoHide(!c.MediaAutoHide)
 		if f.onMediaRefresh != nil {
@@ -1336,6 +1581,57 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		_ = f.cfg.SetMediaWidgetX(-1)
 		if f.onMediaRefresh != nil {
 			f.onMediaRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+
+	case "cfg:hwbar":
+		_ = f.cfg.SetHardwareWidget(!c.HardwareWidget)
+		if f.onHwRefresh != nil {
+			f.onHwRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:hwcompact":
+		_ = f.cfg.SetHardwareCompact(!c.HardwareCompact)
+		if f.onHwRefresh != nil {
+			f.onHwRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:hwtemps":
+		_ = f.cfg.SetHardwareShowTemps(!c.HardwareShowTemps)
+		if f.onHwRefresh != nil {
+			f.onHwRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:hwpolldec":
+		next := nextInSteps(c.HardwarePollSec, hwPollSteps, -1)
+		_ = f.cfg.SetHardwarePollSec(next)
+		if f.onHwRefresh != nil {
+			f.onHwRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:hwpollinc":
+		next := nextInSteps(c.HardwarePollSec, hwPollSteps, 1)
+		_ = f.cfg.SetHardwarePollSec(next)
+		if f.onHwRefresh != nil {
+			f.onHwRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:resethw":
+		_ = f.cfg.SetHardwareWidgetX(-1)
+		if f.onHwRefresh != nil {
+			f.onHwRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:pawnio":
+		if !appenv.IsStoreManaged() && !f.pawnInstalling && f.onInstallPawnIO != nil {
+			f.onInstallPawnIO()
 		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
@@ -1505,4 +1801,83 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 	}
 	return false
+}
+
+func (f *Flyout) startHotkeyRecording(slot string) {
+	if f == nil || slot == "" {
+		return
+	}
+	f.recordingHotkeySlot = slot
+	if f.hotkeys != nil && f.cfg != nil {
+		f.hotkeys.SetPaused(true, f.cfg.Get())
+	}
+	if f.hwnd != 0 {
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	}
+}
+
+func (f *Flyout) cancelHotkeyRecording() {
+	if f == nil || f.recordingHotkeySlot == "" {
+		return
+	}
+	f.recordingHotkeySlot = ""
+	if f.hotkeys != nil && f.cfg != nil {
+		f.hotkeys.SetPaused(false, f.cfg.Get())
+	}
+	if f.hwnd != 0 {
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	}
+}
+
+func (f *Flyout) handleHotkeyRecordKey(vk uint32, isSysKey bool) bool {
+	if f == nil || f.recordingHotkeySlot == "" {
+		return false
+	}
+	if vk == vkEscape {
+		f.cancelHotkeyRecording()
+		return true
+	}
+	ctrl, alt, shift, win := currentModifierFlags()
+	if isSysKey {
+		alt = true
+	}
+	if (vk == vkBack || vk == vkDelete) && !ctrl && !alt && !shift && !win {
+		slot := f.recordingHotkeySlot
+		f.recordingHotkeySlot = ""
+		if f.cfg != nil {
+			_ = f.cfg.SetHotkeyFor(slot, "")
+		}
+		if f.hotkeys != nil && f.cfg != nil {
+			f.hotkeys.SetPaused(false, f.cfg.Get())
+		}
+		if f.onHotkeysChanged != nil {
+			f.onHotkeysChanged()
+		}
+		if f.hwnd != 0 {
+			procInvalidateRect.Call(f.hwnd, 0, 0)
+		}
+		return true
+	}
+	if isModifierVK(vk) {
+		return true
+	}
+	combo, ok := HotkeyFromVK(vk, ctrl, alt, shift, win)
+	if !ok {
+		return true
+	}
+	slot := f.recordingHotkeySlot
+	f.recordingHotkeySlot = ""
+	if f.cfg != nil {
+		_ = f.cfg.SetHotkeyFor(slot, combo)
+	}
+	if f.hotkeys != nil && f.cfg != nil {
+		f.hotkeys.SetPaused(false, f.cfg.Get())
+	}
+	if f.onHotkeysChanged != nil {
+		f.onHotkeysChanged()
+	}
+	if f.hwnd != 0 {
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	}
+	return true
 }

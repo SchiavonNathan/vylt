@@ -14,6 +14,7 @@ import (
 	"vylt/internal/battery"
 	"vylt/internal/config"
 	"vylt/internal/hid"
+	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/installer"
 	"vylt/internal/ui"
@@ -42,6 +43,7 @@ func acquireSingleInstance() (syscall.Handle, bool) {
 
 func main() {
 	scanMode := flag.Bool("scan", false, "Executa uma leitura única no terminal e encerra")
+	hwMode := flag.Bool("hw", false, "Imprime telemetria de hardware (CPU, RAM, GPU, VRAM, SSD) e encerra")
 	jsonMode := flag.Bool("json", false, "Imprime o status dos dispositivos em JSON e encerra")
 	textMode := flag.Bool("text", false, "Imprime resumo em uma linha (para barras externas) e encerra")
 	demoMode := flag.Bool("demo", false, "Executa com dispositivos de exemplo (testes e screenshots)")
@@ -117,6 +119,22 @@ func main() {
 		for _, line := range btLines {
 			fmt.Printf("  %s\n", line)
 		}
+		return
+	}
+
+	if *hwMode {
+		hm := hwmon.NewManager()
+		if *demoMode {
+			hm.SetDemoMode(true)
+		}
+		sn := hm.SampleOnce()
+		if *jsonMode {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(sn)
+			return
+		}
+		fmt.Println(hwmon.FormatOneLine(sn))
 		return
 	}
 

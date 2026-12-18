@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"vylt/internal/wincom"
 )
 
 var (
@@ -241,31 +243,28 @@ func FriendlyProcessName(exeStem, displayName string, isSystem bool) (key string
 
 func resolveSessionKeyAndName(ctrl, ctrl2 uintptr) (key, name string, isSystem bool) {
 	if ctrl2 != 0 {
-		v2 := (*comObject)(unsafe.Pointer(ctrl2)).vtbl
-		if hr, _, _ := syscall.SyscallN(v2[15], ctrl2); hr == 0 { // IsSystemSoundsSession == S_OK
+		if wincom.Call(ctrl2, 15) == 0 { // IsSystemSoundsSession == S_OK
 			return "system", "System Sounds", true
 		}
 	}
 
 	var dispName string
 	if ctrl != 0 {
-		v1 := (*comObject)(unsafe.Pointer(ctrl)).vtbl
 		var dnPtr uintptr
-		if hr, _, _ := syscall.SyscallN(v1[4], ctrl, uintptr(unsafe.Pointer(&dnPtr))); hr == 0 && dnPtr != 0 { // GetDisplayName
+		if wincom.Call(ctrl, 4, uintptr(unsafe.Pointer(&dnPtr))) == 0 && dnPtr != 0 { // GetDisplayName
 			dispName = readCoTaskString(dnPtr)
 		}
 	}
 
 	var exeStem string
 	if ctrl2 != 0 {
-		v2 := (*comObject)(unsafe.Pointer(ctrl2)).vtbl
 		var pid uint32
-		if hr, _, _ := syscall.SyscallN(v2[14], ctrl2, uintptr(unsafe.Pointer(&pid))); hr == 0 && pid != 0 { // GetProcessId
+		if wincom.Call(ctrl2, 14, uintptr(unsafe.Pointer(&pid))) == 0 && pid != 0 { // GetProcessId
 			exeStem = processExeBaseByPID(pid)
 		}
 		if exeStem == "" {
 			var sidPtr uintptr
-			if hr, _, _ := syscall.SyscallN(v2[12], ctrl2, uintptr(unsafe.Pointer(&sidPtr))); hr == 0 && sidPtr != 0 { // GetSessionIdentifier
+			if wincom.Call(ctrl2, 12, uintptr(unsafe.Pointer(&sidPtr))) == 0 && sidPtr != 0 { // GetSessionIdentifier
 				sid := readCoTaskString(sidPtr)
 				if idx := strings.LastIndexAny(sid, `\/`); idx >= 0 && idx+1 < len(sid) {
 					rest := sid[idx+1:]
@@ -287,10 +286,9 @@ func queryAppAudioSessions(defDev uintptr) []AppAudioSession {
 	if defDev == 0 {
 		return nil
 	}
-	dVtbl := (*comObject)(unsafe.Pointer(defDev)).vtbl
 	var mgr2 uintptr
-	hr, _, _ := syscall.SyscallN(
-		dVtbl[3], defDev, // Activate
+	hr := wincom.Call(
+		defDev, 3, // Activate
 		uintptr(unsafe.Pointer(&iidIAudioSessionManager2)),
 		clsctxAll, 0,
 		uintptr(unsafe.Pointer(&mgr2)),
@@ -300,17 +298,14 @@ func queryAppAudioSessions(defDev uintptr) []AppAudioSession {
 	}
 	defer comRelease(mgr2)
 
-	mVtbl := (*comObject)(unsafe.Pointer(mgr2)).vtbl
 	var sessEnum uintptr
-	hr, _, _ = syscall.SyscallN(mVtbl[5], mgr2, uintptr(unsafe.Pointer(&sessEnum))) // GetSessionEnumerator
-	if hr != 0 || sessEnum == 0 {
+	if hr := wincom.Call(mgr2, 5, uintptr(unsafe.Pointer(&sessEnum))); hr != 0 || sessEnum == 0 { // GetSessionEnumerator
 		return nil
 	}
 	defer comRelease(sessEnum)
 
-	eVtbl := (*comObject)(unsafe.Pointer(sessEnum)).vtbl
 	var count int32
-	if hr, _, _ = syscall.SyscallN(eVtbl[3], sessEnum, uintptr(unsafe.Pointer(&count))); hr != 0 || count <= 0 {
+	if hr := wincom.Call(sessEnum, 3, uintptr(unsafe.Pointer(&count))); hr != 0 || count <= 0 {
 		return nil
 	}
 	if count > 48 {
@@ -320,13 +315,12 @@ func queryAppAudioSessions(defDev uintptr) []AppAudioSession {
 	byKey := make(map[string]*AppAudioSession)
 	for i := int32(0); i < count; i++ {
 		var ctrl uintptr
-		if hr, _, _ = syscall.SyscallN(eVtbl[4], sessEnum, uintptr(i), uintptr(unsafe.Pointer(&ctrl))); hr != 0 || ctrl == 0 {
+		if hr := wincom.Call(sessEnum, 4, uintptr(i), uintptr(unsafe.Pointer(&ctrl))); hr != 0 || ctrl == 0 {
 			continue
 		}
 
-		cVtbl := (*comObject)(unsafe.Pointer(ctrl)).vtbl
 		var state uint32
-		if hr, _, _ := syscall.SyscallN(cVtbl[3], ctrl, uintptr(unsafe.Pointer(&state))); hr != 0 || state == audioSessionStateExpired {
+		if hr := wincom.Call(ctrl, 3, uintptr(unsafe.Pointer(&state))); hr != 0 || state == audioSessionStateExpired {
 			comRelease(ctrl)
 			continue
 		}
@@ -347,9 +341,8 @@ func queryAppAudioSessions(defDev uintptr) []AppAudioSession {
 			continue
 		}
 
-		vVtbl := (*comObject)(unsafe.Pointer(simpleVol)).vtbl
 		var vol float32 = 1.0
-		if hr2, _, _ := syscall.SyscallN(vVtbl[4], simpleVol, uintptr(unsafe.Pointer(&vol))); hr2 == 0 { // GetMasterVolume
+		if wincom.Call(simpleVol, 4, uintptr(unsafe.Pointer(&vol))) == 0 { // GetMasterVolume
 			if vol < 0 {
 				vol = 0
 			}
@@ -358,7 +351,7 @@ func queryAppAudioSessions(defDev uintptr) []AppAudioSession {
 			}
 		}
 		var muted int32
-		syscall.SyscallN(vVtbl[6], simpleVol, uintptr(unsafe.Pointer(&muted))) // GetMute
+		wincom.Call(simpleVol, 6, uintptr(unsafe.Pointer(&muted))) // GetMute
 
 		isActive := state == audioSessionStateActive
 		if existing, ok := byKey[key]; ok {
@@ -413,18 +406,15 @@ func mutateAppSessions(appKey string, fn func(simpleVol uintptr) bool) bool {
 	}
 	defer comRelease(enum)
 
-	eVtbl := (*comObject)(unsafe.Pointer(enum)).vtbl
 	var defDev uintptr
-	hr, _, _ := syscall.SyscallN(eVtbl[4], enum, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev)))
-	if hr != 0 || defDev == 0 {
+	if wincom.Call(enum, 4, eRender, eMultimedia, uintptr(unsafe.Pointer(&defDev))) != 0 || defDev == 0 {
 		return false
 	}
 	defer comRelease(defDev)
 
-	dVtbl := (*comObject)(unsafe.Pointer(defDev)).vtbl
 	var mgr2 uintptr
-	hr, _, _ = syscall.SyscallN(
-		dVtbl[3], defDev,
+	hr := wincom.Call(
+		defDev, 3,
 		uintptr(unsafe.Pointer(&iidIAudioSessionManager2)),
 		clsctxAll, 0,
 		uintptr(unsafe.Pointer(&mgr2)),
@@ -434,17 +424,14 @@ func mutateAppSessions(appKey string, fn func(simpleVol uintptr) bool) bool {
 	}
 	defer comRelease(mgr2)
 
-	mVtbl := (*comObject)(unsafe.Pointer(mgr2)).vtbl
 	var sessEnum uintptr
-	hr, _, _ = syscall.SyscallN(mVtbl[5], mgr2, uintptr(unsafe.Pointer(&sessEnum)))
-	if hr != 0 || sessEnum == 0 {
+	if wincom.Call(mgr2, 5, uintptr(unsafe.Pointer(&sessEnum))) != 0 || sessEnum == 0 {
 		return false
 	}
 	defer comRelease(sessEnum)
 
-	seVtbl := (*comObject)(unsafe.Pointer(sessEnum)).vtbl
 	var count int32
-	if hr, _, _ = syscall.SyscallN(seVtbl[3], sessEnum, uintptr(unsafe.Pointer(&count))); hr != 0 || count <= 0 {
+	if wincom.Call(sessEnum, 3, uintptr(unsafe.Pointer(&count))) != 0 || count <= 0 {
 		return false
 	}
 	if count > 48 {
@@ -454,7 +441,7 @@ func mutateAppSessions(appKey string, fn func(simpleVol uintptr) bool) bool {
 	okAny := false
 	for i := int32(0); i < count; i++ {
 		var ctrl uintptr
-		if hr, _, _ = syscall.SyscallN(seVtbl[4], sessEnum, uintptr(i), uintptr(unsafe.Pointer(&ctrl))); hr != 0 || ctrl == 0 {
+		if wincom.Call(sessEnum, 4, uintptr(i), uintptr(unsafe.Pointer(&ctrl))) != 0 || ctrl == 0 {
 			continue
 		}
 		ctrl2 := comQueryInterface(ctrl, &iidIAudioSessionControl2)
@@ -482,8 +469,7 @@ func setAppSessionVolume(appKey string, level float32) bool {
 	}
 	return mutateAppSessions(appKey, func(simpleVol uintptr) bool {
 		if level > 0 {
-			vVtbl := (*comObject)(unsafe.Pointer(simpleVol)).vtbl
-			syscall.SyscallN(vVtbl[5], simpleVol, 0, 0) // SetMute(FALSE, NULL)
+			wincom.Call(simpleVol, 5, 0, 0) // SetMute(FALSE, NULL)
 		}
 		return callSimpleAudioSetMasterVolume(simpleVol, level)
 	})
@@ -493,10 +479,9 @@ func toggleAppSessionMute(appKey string) bool {
 	// Determine unified next mute state from the first matching session
 	nextMute := int32(-1)
 	return mutateAppSessions(appKey, func(simpleVol uintptr) bool {
-		vVtbl := (*comObject)(unsafe.Pointer(simpleVol)).vtbl
 		if nextMute < 0 {
 			var cur int32
-			if hr, _, _ := syscall.SyscallN(vVtbl[6], simpleVol, uintptr(unsafe.Pointer(&cur))); hr != 0 {
+			if wincom.Call(simpleVol, 6, uintptr(unsafe.Pointer(&cur))) != 0 {
 				return false
 			}
 			if cur != 0 {
@@ -505,7 +490,6 @@ func toggleAppSessionMute(appKey string) bool {
 				nextMute = 1
 			}
 		}
-		hr, _, _ := syscall.SyscallN(vVtbl[5], simpleVol, uintptr(nextMute), 0) // SetMute
-		return hr == 0
+		return wincom.Call(simpleVol, 5, uintptr(nextMute), 0) == 0 // SetMute
 	})
 }

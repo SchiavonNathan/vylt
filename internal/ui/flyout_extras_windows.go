@@ -18,6 +18,7 @@ import (
 	"vylt/internal/battery"
 	"vylt/internal/i18n"
 	"vylt/internal/updater"
+	"vylt/internal/wincom"
 )
 
 var (
@@ -55,6 +56,7 @@ const (
 	timerShimmer     = 22
 	timerConfirmQuit = 23
 	timerBanner      = 24
+	timerMascotAnim  = 25
 
 	flyoutAnimDuration = 120 * time.Millisecond
 )
@@ -405,15 +407,7 @@ func readClipboardText() string {
 	}
 	defer procGlobalUnlock.Call(hMem)
 
-	var u16 []uint16
-	for i := uintptr(0); i < 128; i++ {
-		v := *(*uint16)(unsafe.Pointer(ptr + i*2))
-		if v == 0 {
-			break
-		}
-		u16 = append(u16, v)
-	}
-	return strings.TrimSpace(syscall.UTF16ToString(u16))
+	return strings.TrimSpace(wincom.ReadUTF16(ptr, 128))
 }
 
 // === MANUAL BRAND PICKER MENU (35 OFFICIAL BRANDS) ===
@@ -691,7 +685,7 @@ func copyTextToClipboard(hwnd uintptr, text string) bool {
 		procGlobalFree.Call(hMem)
 		return false
 	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+	dst := wincom.SliceUint16(ptr, len(u16))
 	copy(dst, u16)
 	procGlobalUnlock.Call(hMem)
 

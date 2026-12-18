@@ -4,6 +4,8 @@ package updater
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -11,17 +13,52 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf16"
+	"unsafe"
 
 	"vylt/internal/appenv"
 )
 
+var (
+	modShell32        = syscall.NewLazyDLL("shell32.dll")
+	procShellExecuteW = modShell32.NewProc("ShellExecuteW")
+)
+
 // CanApplyInApp returns true if the release contains a downloadable binary or MSI asset
-// and Vylt is not running inside a Microsoft Store / MSIX package.
+// paired with a SHA-256 checksum asset and Vylt is not running inside a Microsoft Store / MSIX package.
 func (r *ReleaseInfo) CanApplyInApp() bool {
 	if appenv.IsStoreManaged() {
 		return false
 	}
-	return r != nil && (r.ExeURL != "" || r.MSIURL != "")
+	if r == nil {
+		return false
+	}
+	hasVerifiedExe := r.ExeURL != "" && r.ChecksumURL != ""
+	hasVerifiedMSI := r.MSIURL != "" && r.MSIChecksumURL != ""
+	return hasVerifiedExe || hasVerifiedMSI
+}
+
+func writeTempStagedFile(name string, data []byte, perm os.FileMode) (tmpDir, dst string, err error) {
+	dir, err := os.MkdirTemp("", "vylt-update-*")
+	if err != nil {
+		return "", "", err
+	}
+	dst = filepath.Join(dir, name)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	return dir, dst, nil
 }
 
 // StageAndLaunchUpdate downloads and verifies the release asset, then spawns a detached hidden
@@ -43,32 +80,52 @@ func StageAndLaunchUpdate(ctx context.Context, rel *ReleaseInfo, onProgress func
 	pid := os.Getpid()
 
 	// Prefer direct Vylt.exe binary swap (works for both installed and portable copies)
-	if rel.ExeURL != "" {
+	if rel.ExeURL != "" && rel.ChecksumURL != "" {
 		data, err := DownloadVerified(ctx, rel.ExeURL, rel.ChecksumURL, onProgress)
 		if err != nil {
 			return err
 		}
 		staged := curExe + ".update"
+		cleanupDir := ""
+		elevate := false
 		if err := os.WriteFile(staged, data, 0o755); err != nil {
-			// Fallback to temp directory if exe dir is read-only
-			staged = filepath.Join(os.TempDir(), "Vylt.exe.update")
-			if err2 := os.WriteFile(staged, data, 0o755); err2 != nil {
-				return fmt.Errorf("%w: stage update binary: %v", ErrWriteFailed, err2)
+			// Target directory is likely read-only (e.g., Program Files): stage into an isolated
+			// temp folder and request UAC elevation for the swap helper.
+			cleanupDir, staged, err = writeTempStagedFile("Vylt.exe.update", data, 0o700)
+			if err != nil {
+				return fmt.Errorf("%w: stage update binary: %v", ErrWriteFailed, err)
 			}
+			elevate = true
 		}
-		return spawnExeSwapHelper(pid, staged, curExe)
+		if err := spawnExeSwapHelper(pid, staged, curExe, cleanupDir, elevate); err != nil {
+			if cleanupDir != "" {
+				_ = os.RemoveAll(cleanupDir)
+			} else {
+				_ = os.Remove(staged)
+			}
+			return err
+		}
+		return nil
 	}
 
-	if rel.MSIURL != "" {
+	if rel.MSIURL != "" && rel.MSIChecksumURL != "" {
 		data, err := DownloadVerified(ctx, rel.MSIURL, rel.MSIChecksumURL, onProgress)
 		if err != nil {
 			return err
 		}
-		msiPath := filepath.Join(os.TempDir(), "Vylt-Setup-update.msi")
-		if err := os.WriteFile(msiPath, data, 0o644); err != nil {
+		cleanupDir, msiPath, err := writeTempStagedFile("Vylt-Setup-update.msi", data, 0o600)
+		if err != nil {
 			return fmt.Errorf("%w: stage update msi: %v", ErrWriteFailed, err)
 		}
-		return spawnMSIHelper(pid, msiPath, curExe)
+		if err := spawnMSIHelper(pid, msiPath, cleanupDir, curExe); err != nil {
+			_ = os.RemoveAll(cleanupDir)
+			return err
+		}
+		return nil
+	}
+
+	if rel.ExeURL != "" || rel.MSIURL != "" {
+		return fmt.Errorf("%w: release missing sha256 checksum asset", ErrChecksumMismatch)
 	}
 
 	return errors.New("no downloadable update asset found")
@@ -78,7 +135,16 @@ func psQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-func buildExeSwapScript(pid int, stagedExe, targetExe string, relaunch bool) string {
+func encodePSCommand(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	buf := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(buf[i*2:], v)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func buildExeSwapScript(pid int, stagedExe, targetExe string, relaunch bool, cleanupDir string) string {
 	bakExe := targetExe + ".bak"
 	waitBlock := ""
 	if pid > 0 {
@@ -87,6 +153,10 @@ func buildExeSwapScript(pid int, stagedExe, targetExe string, relaunch bool) str
 				`for ($i = 0; $i -lt 40; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; `,
 			pid,
 		)
+	}
+	cleanupBlock := ""
+	if strings.TrimSpace(cleanupDir) != "" {
+		cleanupBlock = fmt.Sprintf(`; Remove-Item -LiteralPath %s -Recurse -Force -ErrorAction SilentlyContinue`, psQuote(cleanupDir))
 	}
 	relaunchBlock := ""
 	if relaunch {
@@ -104,28 +174,46 @@ func buildExeSwapScript(pid int, stagedExe, targetExe string, relaunch bool) str
 			`} catch { `+
 			`if (-not (Test-Path -LiteralPath $dst) -and (Test-Path -LiteralPath $bak)) { Move-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue }; `+
 			`Start-Sleep -Milliseconds 300; `+
-			`} }%s`,
-		waitBlock, psQuote(stagedExe), psQuote(targetExe), psQuote(bakExe), relaunchBlock,
+			`} }%s%s`,
+		waitBlock, psQuote(stagedExe), psQuote(targetExe), psQuote(bakExe), cleanupBlock, relaunchBlock,
 	)
 }
 
-func spawnExeSwapHelper(pid int, stagedExe, targetExe string) error {
-	script := buildExeSwapScript(pid, stagedExe, targetExe, true)
+func spawnExeSwapHelper(pid int, stagedExe, targetExe, cleanupDir string, elevate bool) error {
+	script := buildExeSwapScript(pid, stagedExe, targetExe, true, cleanupDir)
+	if elevate {
+		verb, _ := syscall.UTF16PtrFromString("runas")
+		file, _ := syscall.UTF16PtrFromString("powershell.exe")
+		params, _ := syscall.UTF16PtrFromString("-NoProfile -WindowStyle Hidden -EncodedCommand " + encodePSCommand(script))
+		ret, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(params)), 0, 0)
+		if ret <= 32 {
+			return fmt.Errorf("%w: elevated swap helper failed (code %d)", ErrWriteFailed, ret)
+		}
+		return nil
+	}
 	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()
 }
 
-func spawnMSIHelper(pid int, msiPath, relaunchExe string) error {
-	script := fmt.Sprintf(
+func buildMSIHelperScript(pid int, msiPath, cleanupDir, relaunchExe string) string {
+	cleanupBlock := `Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue; `
+	if strings.TrimSpace(cleanupDir) != "" {
+		cleanupBlock = fmt.Sprintf(`Remove-Item -LiteralPath %s -Recurse -Force -ErrorAction SilentlyContinue; `, psQuote(cleanupDir))
+	}
+	return fmt.Sprintf(
 		`$pidToWait = %d; `+
 			`for ($i = 0; $i -lt 40; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; `+
 			`$msi = %s; $exe = %s; `+
 			`Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -WindowStyle Hidden; `+
-			`Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue; `+
+			`%s`+
 			`if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe }`,
-		pid, psQuote(msiPath), psQuote(relaunchExe),
+		pid, psQuote(msiPath), psQuote(relaunchExe), cleanupBlock,
 	)
+}
+
+func spawnMSIHelper(pid int, msiPath, cleanupDir, relaunchExe string) error {
+	script := buildMSIHelperScript(pid, msiPath, cleanupDir, relaunchExe)
 	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()

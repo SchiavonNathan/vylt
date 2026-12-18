@@ -91,6 +91,13 @@ type AudioOutput struct {
 	IsDefault bool
 }
 
+type AudioInput struct {
+	ID        string
+	Name      string
+	ShortName string
+	IsDefault bool
+}
+
 // AppAudioSession represents a grouped per-application Windows Core Audio mixer channel
 // (e.g., Spotify, Discord, Chrome, a game, or System Sounds).
 type AppAudioSession struct {
@@ -111,8 +118,18 @@ type Snapshot struct {
 	OutputID    string
 	OutputName  string
 	Outputs     []AudioOutput
+	MicVolume   float32 // 0.0..1.0
+	MicMuted    bool
+	InputID     string
+	InputName   string
+	Inputs      []AudioInput
 	AppSessions []AppAudioSession
 	UpdatedAt   time.Time
+}
+
+// HasMic reports whether an active Windows audio capture (microphone) endpoint is available.
+func (sn Snapshot) HasMic() bool {
+	return sn.InputID != "" || len(sn.Inputs) > 0
 }
 
 // HasMedia reports whether there is an active media session with meaningful track info.
@@ -308,6 +325,8 @@ func normalizeMatchTokens(s string) []string {
 		"gaming": true, "audio": true, "device": true, "usb": true, "stereo": true,
 		"speakers": true, "speaker": true, "fones": true, "ouvido": true, "alto": true,
 		"falantes": true, "de": true, "da": true, "do": true, "the": true,
+		"microphone": true, "microfone": true, "mic": true, "input": true,
+		"entrada": true, "chat": true, "voice": true,
 	}
 	var out []string
 	for _, tok := range strings.Fields(b.String()) {
