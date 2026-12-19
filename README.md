@@ -160,9 +160,19 @@ go run . --quit       # cleanly close a running Vylt instance
 
 Pushing a version tag (e.g., `git tag v1.7.0 && git push origin v1.7.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
-## Privacy & License
+## Privacy
 
 - **Privacy Policy:** [PRIVACY.md](PRIVACY.md) — zero personal data collection, zero analytics, zero external telemetry.
-- **License:** [PolyForm Noncommercial License 1.0.0](LICENSE) — free for personal and noncommercial use; source code is publicly readable for transparency and security verification. All commercial rights reserved.
+
+## License
+
+<p align="center">
+  <a href="LICENSE">
+    <img src="assets/gplv3.png" alt="GNU GPL v3 License" title="GNU GPL v3 License" />
+  </a>
+  <br/>
+  <strong><a href="https://www.gnu.org/licenses/gpl-3.0.en.html">GNU General Public License v3.0 (GPL-3.0)</a></strong><br/>
+  Free and open-source software — see <a href="LICENSE">LICENSE</a> for details.
+</p>
 
 > **Trademarks:** All brand names and logos belong to their respective owners and are used solely to visually identify connected hardware peripherals.
