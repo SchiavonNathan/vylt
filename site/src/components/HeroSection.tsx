@@ -1,272 +1,446 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  ArrowDownToLine,
+  ArrowUpRight,
   Check,
   Cpu,
   Gamepad2,
+  HardDrive,
   Headphones,
   Keyboard,
   MemoryStick,
+  Mic,
   Monitor,
   Mouse,
   Pause,
+  Play,
   RefreshCw,
+  Repeat,
   Settings,
+  Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
+  Volume2,
   Zap,
 } from 'lucide-react';
 import { Translation } from '../i18n';
-import { MSI_DOWNLOAD_URL } from '../data/devices';
-import { PixelMosaic } from './PixelMosaic';
+import { MSI_DOWNLOAD_URL, REPO_URL } from '../data/devices';
+import { AuroraBackdrop } from './AuroraBackdrop';
 import { VyltMark } from './VyltMark';
 
 interface HeroSectionProps {
   t: Translation['hero'];
 }
 
+type ActiveIsland = 'battery' | 'media' | 'hardware';
+
+const BATTERY_BARS = [74, 70, 68, 65, 62, 58, 54, 49, 44, 39, 35];
+const CPU_BARS = [14, 16, 12, 18, 16, 14, 22, 18, 15, 16, 18, 14, 16, 14];
+const RAM_BARS = [54, 54, 55, 55, 54, 55, 56, 55, 55, 56, 55, 55, 55, 55];
+const GPU_BARS = [38, 36, 34, 32, 30, 28, 26, 24, 20, 18, 16, 14, 10, 10];
+
 export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
+  const [island, setIsland] = useState<ActiveIsland>('battery');
+  const [playing, setPlaying] = useState(true);
+
+  const toast = t.toasts[island];
+
   return (
     <section id="hero" className="hero-section">
-      <div className="hero-ambient" aria-hidden="true" />
+      {/* Sweeping Northern Lights Aurora behind Hero */}
+      <AuroraBackdrop variant="hero" />
 
-      <div className="container hero-copy">
-        <a href="#download" className="hero-promo-pill">
-          <span className="hero-promo-dot" aria-hidden="true" />
-          <span className="hero-promo-tag">{t.badgeTag}</span>
-          <span className="hero-promo-text">{t.badgeText}</span>
-          <span className="hero-promo-arrow" aria-hidden="true">↓</span>
+      <div className="wrap hero-header">
+        <a href="#download" className="hero-pill">
+          <span className="hero-pill-dot" aria-hidden="true" />
+          <span className="hero-pill-tag">WINDOWS 11</span>
+          <span className="hero-pill-text">{t.specLine}</span>
         </a>
 
         <h1 className="hero-h1">
-          <span className="h1-bright">{t.h1Line1}</span>
-          <span className="h1-muted">{t.h1Line2}</span>
+          {t.h1Before} <em>{t.h1Italic}</em>
+          <span className="hero-h1-line2">{t.h1After}</span>
         </h1>
 
-        <p className="hero-subtitle">{t.subtitle}</p>
+        <p className="hero-lead">{t.subtitle}</p>
 
-        <div className="hero-cta-row">
-          <a href={MSI_DOWNLOAD_URL} className="btn-cyan-glow">
-            {t.ctaPrimary}
+        <div className="hero-actions">
+          <a href={MSI_DOWNLOAD_URL} className="btn-aurora">
+            <ArrowDownToLine size={16} aria-hidden="true" />
+            <span>{t.ctaPrimary}</span>
           </a>
-          <a href="#como-funciona" className="btn-text-arrow">
-            {t.ctaSecondary}
+          <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn-glass">
+            <span>{t.ctaGithub}</span>
+            <ArrowUpRight size={15} aria-hidden="true" />
           </a>
         </div>
 
-        <div className="hero-proof-row">
-          <span className="proof-avatars" aria-hidden="true">
-            <span className="proof-dot proof-dot--1"><Mouse size={11} /></span>
-            <span className="proof-dot proof-dot--2"><Headphones size={11} /></span>
-            <span className="proof-dot proof-dot--3"><Cpu size={11} /></span>
-          </span>
-          <span className="proof-item"><strong>{t.proof1}</strong></span>
-          <span className="proof-sep" aria-hidden="true">·</span>
-          <span className="proof-item">{t.proof2}</span>
-          <span className="proof-sep" aria-hidden="true">·</span>
-          <span className="proof-item">{t.proof3}</span>
+        <div className="hero-meta-strip">
+          <span>35+ {t.metaBrands}</span>
+          <i aria-hidden="true" />
+          <span>~9 MB · Go puro</span>
+          <i aria-hidden="true" />
+          <span>{t.metaLocal}</span>
         </div>
       </div>
 
-      {/* Signature FinBot-inspired Pixel-Mosaic Stage + Overlapping Vylt Flyout & 3-Island Taskbar */}
-      <div className="container hero-stage-wrap">
+      {/* Signature Overlapping Nordic Aurora Stage + Interactive Flyout + Floating White Toast + 3-Island Taskbar */}
+      <div className="wrap hero-stage-outer">
         <div className="hero-stage">
-          <div className="hero-mosaic-backdrop">
-            <PixelMosaic variant="hero" />
+          <div className="hero-aurora-frame">
+            <AuroraBackdrop variant="stage" />
           </div>
 
-          <div className="hero-mockup-cluster">
-            {/* Authentic Vylt Nordic Bento Flyout */}
-            <div className="vylt-flyout-card" aria-label="Vylt Battery Flyout Preview">
-              <div className="vylt-flyout-top">
-                <div className="vylt-flyout-brand">
-                  <VyltMark size={20} />
-                  <strong>Vylt</strong>
-                  <span className="vylt-flyout-count">{t.flyoutActive}</span>
+          <div className="hero-cluster">
+            {/* Overlapping Vylt Flyout popping ABOVE the Aurora backdrop */}
+            {island === 'battery' && (
+              <div className="hero-flyout" aria-label="Vylt Battery Flyout">
+                <div className="hf-head">
+                  <div className="hf-brand">
+                    <VyltMark size={20} mood="idle" />
+                    <strong>Vylt</strong>
+                    <span className="hf-count">{t.flyout.activeCount}</span>
+                  </div>
+                  <div className="hf-tools">
+                    <span className="hf-icon-btn" aria-hidden="true"><RefreshCw size={13} /></span>
+                    <span className="hf-icon-btn" aria-hidden="true"><Settings size={13} /></span>
+                  </div>
                 </div>
-                <div className="vylt-flyout-tools">
-                  <span className="vylt-icon-btn"><RefreshCw size={13} /></span>
-                  <span className="vylt-icon-btn"><Settings size={13} /></span>
+
+                <div className="hf-lowest">
+                  <div className="hf-lowest-top">
+                    <span className="hf-lowest-tag">
+                      <Mouse size={12} className="c-amber" aria-hidden="true" /> {t.flyout.lowest}
+                    </span>
+                    <span className="hf-chip">⚡ ATK</span>
+                  </div>
+                  <div className="hf-lowest-mid">
+                    <div>
+                      <div className="hf-lowest-title">
+                        ATK / Compx Wireless <span>· 35%</span>
+                      </div>
+                      <div className="hf-lowest-sub">2.4 GHz · 8K</div>
+                    </div>
+                    <div className="hf-bars" aria-hidden="true">
+                      {BATTERY_BARS.map((h, i) => (
+                        <span key={i} className="hf-bar hf-bar--amber">
+                          <i style={{ height: `${h}%` }} />
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="hf-track">
+                    <span className="hf-fill hf-fill--amber" style={{ width: '35%' }} />
+                  </div>
+                </div>
+
+                <div className="hf-grid">
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <div className="hf-card-icos">
+                        <span className="hf-ico"><Headphones size={13} aria-hidden="true" /></span>
+                        <img src="./assets/brands/mchose.png" alt="MCHOSE" className="hf-brand-img" />
+                      </div>
+                      <div className="hf-pct">
+                        <strong>82%</strong>
+                        <span className="c-cyan">{t.flyout.charging}</span>
+                      </div>
+                    </div>
+                    <div className="hf-name">MCHOSE V9 PRO</div>
+                    <div className="hf-sub">{t.flyout.charging} · 2.4 GHz</div>
+                    <div className="hf-track">
+                      <span className="hf-fill hf-fill--cyan" style={{ width: '82%' }} />
+                    </div>
+                  </div>
+
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <div className="hf-card-icos">
+                        <span className="hf-ico"><Headphones size={13} aria-hidden="true" /></span>
+                        <img src="./assets/brands/google.png" alt="Google" className="hf-brand-img" />
+                      </div>
+                      <div className="hf-pct">
+                        <strong>75%</strong>
+                        <span className="c-emerald">{t.flyout.tws}</span>
+                      </div>
+                    </div>
+                    <div className="hf-name">Pixel Buds Pro</div>
+                    <div className="hf-sub">Bluetooth LE</div>
+                    <div className="hf-tws">
+                      <span>{t.flyout.twsPills[0]}</span>
+                      <span>{t.flyout.twsPills[1]}</span>
+                      <span className="is-case">{t.flyout.twsPills[2]}</span>
+                    </div>
+                  </div>
+
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <div className="hf-card-icos">
+                        <span className="hf-ico"><Keyboard size={13} aria-hidden="true" /></span>
+                        <img src="./assets/brands/keychron.png" alt="Keychron" className="hf-brand-img" />
+                      </div>
+                      <div className="hf-pct">
+                        <strong>100%</strong>
+                        <span className="c-emerald">✓</span>
+                      </div>
+                    </div>
+                    <div className="hf-name">Keychron Q1 Max</div>
+                    <div className="hf-sub">{t.flyout.full}</div>
+                    <div className="hf-track">
+                      <span className="hf-fill hf-fill--emerald" style={{ width: '100%' }} />
+                    </div>
+                  </div>
+
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <div className="hf-card-icos">
+                        <span className="hf-ico"><Gamepad2 size={13} aria-hidden="true" /></span>
+                        <img src="./assets/brands/8bitdo.png" alt="8BitDo" className="hf-brand-img is-wide" />
+                      </div>
+                      <div className="hf-pct">
+                        <strong className="c-muted">65%</strong>
+                        <span className="c-muted">{t.flyout.standby}</span>
+                      </div>
+                    </div>
+                    <div className="hf-name">8BitDo Ultimate 2.4G</div>
+                    <div className="hf-sub">{t.flyout.standby}</div>
+                    <div className="hf-track">
+                      <span className="hf-fill hf-fill--slate" style={{ width: '65%' }} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="hf-note">{t.flyout.notFound}</div>
+                <div className="hf-foot">
+                  <span>{t.flyout.clickHint}</span>
+                  <span>{t.flyout.quit}</span>
                 </div>
               </div>
+            )}
 
-              {/* Hero Lowest-Battery Card with Emerald Sparkline */}
-              <div className="vylt-lowest-card">
-                <div className="vylt-lowest-main">
-                  <div className="vylt-lowest-meta">
-                    <span className="vylt-lowest-badge-icon"><Mouse size={13} /></span>
-                    <span className="vylt-lowest-label">{t.lowestBattery}</span>
-                    <span className="vylt-brand-chip">⚡ ATK</span>
+            {island === 'media' && (
+              <div className="hero-flyout" aria-label="Vylt Multimedia Flyout">
+                <div className="hf-head">
+                  <div className="hf-brand">
+                    <VyltMark size={20} mood="media" />
+                    <strong>{t.stageTabs.media}</strong>
                   </div>
-                  <div className="vylt-lowest-title">
-                    ATK / Compx Wireless <span>· 35%</span>
-                  </div>
-                  <div className="vylt-lowest-sub">2.4 GHz</div>
+                  <span className="hf-session-pill">Spotify</span>
                 </div>
-                <svg className="vylt-sparkline" viewBox="0 0 110 42" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#34D399" stopOpacity="0.34" />
-                      <stop offset="100%" stopColor="#34D399" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
-                  <path d="M4,6 Q52,18 102,34 L102,42 L4,42 Z" fill="url(#sparkFill)" />
-                  <path d="M4,6 Q52,18 102,34" fill="none" stroke="#34D399" strokeWidth="2.4" strokeLinecap="round" />
-                  <circle cx="102" cy="34" r="3.5" fill="#34D399" />
-                </svg>
-                <div className="vylt-bar-track vylt-bar-track--full">
-                  <div className="vylt-bar-fill vylt-bar-fill--amber" style={{ width: '35%' }} />
-                </div>
-              </div>
 
-              {/* 2x2 Nordic Bento Grid */}
-              <div className="vylt-bento-grid">
-                <div className="vylt-dev-card">
-                  <div className="vylt-dev-head">
-                    <div className="vylt-dev-icons">
-                      <span className="vylt-dev-ico"><Headphones size={14} /></span>
-                      <span className="vylt-emblem">MC</span>
-                    </div>
-                    <div className="vylt-dev-pct">
-                      <strong>82%</strong>
-                      <span className="tone-cyan">{t.charging}</span>
+                <div className="hf-media-box">
+                  <div className="hf-media-top">
+                    <div className="hf-cover" aria-hidden="true" />
+                    <div className="hf-media-meta">
+                      <span className="hf-now-tag">NOW PLAYING</span>
+                      <strong>Midnight City</strong>
+                      <span>M83 · Hurry Up, We&apos;re Dreaming</span>
                     </div>
                   </div>
-                  <div className="vylt-dev-name">MCHOSE V9 PRO</div>
-                  <div className="vylt-dev-sub">{t.charging} · 2.4 GHz</div>
-                  <div className="vylt-bar-track">
-                    <div className="vylt-bar-fill vylt-bar-fill--cyan" style={{ width: '82%' }} />
+                  <div className="hf-track hf-track--seek">
+                    <span className="hf-fill hf-fill--cyan" style={{ width: '44%' }} />
+                  </div>
+                  <div className="hf-seek-row">
+                    <span>1:42</span>
+                    <span>4:03</span>
+                  </div>
+                  <div className="hf-transport">
+                    <Shuffle size={14} className="c-muted" aria-hidden="true" />
+                    <SkipBack size={15} aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="hf-play-btn"
+                      aria-label={playing ? 'Pause' : 'Play'}
+                      onClick={() => setPlaying((v) => !v)}
+                    >
+                      {playing ? <Pause size={15} /> : <Play size={15} />}
+                    </button>
+                    <SkipForward size={15} aria-hidden="true" />
+                    <Repeat size={14} className="c-muted" aria-hidden="true" />
                   </div>
                 </div>
 
-                <div className="vylt-dev-card">
-                  <div className="vylt-dev-head">
-                    <div className="vylt-dev-icons">
-                      <span className="vylt-dev-ico">🎧</span>
-                      <span className="vylt-emblem">G</span>
+                <div className="hf-mixer-box">
+                  <div className="hf-out-row">
+                    <span className="hf-ico"><Headphones size={14} className="c-cyan" aria-hidden="true" /></span>
+                    <div className="hf-out-copy">
+                      <strong>MCHOSE V9 PRO</strong>
+                      <span>2.4 GHz</span>
                     </div>
-                    <div className="vylt-dev-pct">
-                      <strong>75%</strong>
-                      <span className="tone-emerald">{t.twsLabel}</span>
-                    </div>
+                    <span className="hf-batt-pill">82% ⚡</span>
+                    <span className="hf-icon-btn" aria-hidden="true"><Mic size={13} /></span>
                   </div>
-                  <div className="vylt-dev-name">Pixel Buds Pro</div>
-                  <div className="vylt-dev-sub">Bluetooth LE</div>
-                  <div className="vylt-tws-pills">
-                    <span>{t.twsPills[0]}</span>
-                    <span>{t.twsPills[1]}</span>
-                    <span className="vylt-tws-case">{t.twsPills[2]}</span>
-                  </div>
-                </div>
 
-                <div className="vylt-dev-card">
-                  <div className="vylt-dev-head">
-                    <div className="vylt-dev-icons">
-                      <span className="vylt-dev-ico"><Keyboard size={14} /></span>
-                      <span className="vylt-emblem">K</span>
-                    </div>
-                    <div className="vylt-dev-pct">
-                      <strong>100%</strong>
-                      <span className="tone-emerald">✓</span>
-                    </div>
+                  <div className="hf-vol-line">
+                    <Volume2 size={13} className="c-muted" aria-hidden="true" />
+                    <div className="hf-track"><span className="hf-fill hf-fill--cyan" style={{ width: '72%' }} /></div>
+                    <span>72%</span>
                   </div>
-                  <div className="vylt-dev-name">Keychron Q1 Max</div>
-                  <div className="vylt-dev-sub">{t.fullCharge}</div>
-                  <div className="vylt-bar-track">
-                    <div className="vylt-bar-fill vylt-bar-fill--emerald" style={{ width: '100%' }} />
-                  </div>
-                </div>
 
-                <div className="vylt-dev-card">
-                  <div className="vylt-dev-head">
-                    <div className="vylt-dev-icons">
-                      <span className="vylt-dev-ico"><Gamepad2 size={14} /></span>
-                      <span className="vylt-emblem">8B</span>
-                    </div>
-                    <div className="vylt-dev-pct">
-                      <strong className="tone-muted">65%</strong>
-                      <span className="tone-muted">{t.standby}</span>
-                    </div>
+                  <div className="hf-tabs-3">
+                    <span><Headphones size={11} aria-hidden="true" /> {t.flyout.outputs} (2)</span>
+                    <span><Mic size={11} aria-hidden="true" /> Mic (2)</span>
+                    <span className="is-on"><SlidersHorizontal size={11} aria-hidden="true" /> Mixer (2)</span>
                   </div>
-                  <div className="vylt-dev-name">8BitDo Ultimate 2.4G</div>
-                  <div className="vylt-dev-sub">{t.standby}</div>
-                  <div className="vylt-bar-track">
-                    <div className="vylt-bar-fill vylt-bar-fill--slate" style={{ width: '65%' }} />
+
+                  <div className="hf-app-bar">
+                    <div><span>Spotify</span><strong>85%</strong></div>
+                    <div className="hf-track"><span className="hf-fill hf-fill--cyan" style={{ width: '85%' }} /></div>
+                  </div>
+                  <div className="hf-app-bar">
+                    <div><span>Discord</span><strong>65%</strong></div>
+                    <div className="hf-track"><span className="hf-fill hf-fill--emerald" style={{ width: '65%' }} /></div>
                   </div>
                 </div>
               </div>
+            )}
 
-              <div className="vylt-flyout-note">{t.notFoundLink}</div>
-              <div className="vylt-flyout-foot">
-                <span>{t.footerHint}</span>
-                <span>{t.quitLabel}</span>
-              </div>
-            </div>
-
-            {/* Floating White Notification Toast */}
-            <div className="hero-floating-toast" role="status">
-              <div className="toast-icon-box">
-                <VyltMark size={20} />
-              </div>
-              <div className="toast-body">
-                <div className="toast-head">
-                  <strong>{t.toastTitle}</strong>
-                  <span>{t.toastTime}</span>
+            {island === 'hardware' && (
+              <div className="hero-flyout" aria-label="Vylt Hardware Flyout">
+                <div className="hf-head">
+                  <div className="hf-brand">
+                    <VyltMark size={20} mood="charging" />
+                    <strong>{t.stageTabs.hardware}</strong>
+                  </div>
+                  <span className="hf-chip">1s · LOCAL</span>
                 </div>
-                <p>{t.toastBody}</p>
+
+                <div className="hf-grid">
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <span className="hf-hw-id"><Cpu size={13} className="c-cyan" aria-hidden="true" /> CPU</span>
+                      <span className="hf-chip">45°C</span>
+                    </div>
+                    <div className="hf-hw-big">9%</div>
+                    <div className="hf-sub">4650 MHz · 16T</div>
+                    <div className="hf-bars hf-bars--sm" aria-hidden="true">
+                      {CPU_BARS.map((h, i) => (
+                        <span key={i} className="hf-bar hf-bar--cyan"><i style={{ height: `${h}%` }} /></span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <span className="hf-hw-id"><MemoryStick size={13} className="c-violet" aria-hidden="true" /> RAM</span>
+                      <span className="hf-chip">DDR5</span>
+                    </div>
+                    <div className="hf-hw-big">55%</div>
+                    <div className="hf-sub">17.4 / 32 GB</div>
+                    <div className="hf-bars hf-bars--sm" aria-hidden="true">
+                      {RAM_BARS.map((h, i) => (
+                        <span key={i} className="hf-bar hf-bar--cyan"><i style={{ height: `${h}%` }} /></span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="hf-card hf-card--wide">
+                  <div className="hf-card-top">
+                    <div>
+                      <div className="hf-name">AMD Radeon RX 7800 XT</div>
+                      <div className="hf-sub">42 W · 1840 MHz · 1120 RPM</div>
+                    </div>
+                    <span className="hf-chip">47°C</span>
+                  </div>
+                  <div className="hf-gpu-split">
+                    <div className="hf-gpu-bars">
+                      <div className="hf-app-bar">
+                        <div><span>GPU</span><strong>3%</strong></div>
+                        <div className="hf-track"><span className="hf-fill hf-fill--cyan" style={{ width: '9%' }} /></div>
+                      </div>
+                      <div className="hf-app-bar">
+                        <div><span>VRAM</span><strong>3.9 / 16 GB</strong></div>
+                        <div className="hf-track"><span className="hf-fill hf-fill--emerald" style={{ width: '26%' }} /></div>
+                      </div>
+                    </div>
+                    <div className="hf-bars hf-bars--sm" aria-hidden="true">
+                      {GPU_BARS.map((h, i) => (
+                        <span key={i} className="hf-bar hf-bar--cyan"><i style={{ height: `${h}%` }} /></span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="hf-card hf-card--wide">
+                  <div className="hf-ssd-line">
+                    <HardDrive size={12} className="c-amber" aria-hidden="true" />
+                    <span className="hf-chip">NVMe</span>
+                    <span className="hf-ssd-name">WD Black SN850X 2TB</span>
+                    <strong>44°C</strong>
+                  </div>
+                  <div className="hf-ssd-line">
+                    <HardDrive size={12} className="c-muted" aria-hidden="true" />
+                    <span className="hf-chip">NVMe</span>
+                    <span className="hf-ssd-name">Samsung 980 PRO 1TB</span>
+                    <strong>39°C</strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Signature Floating Crisp White Windows 11 Notification Toast */}
+            <div key={island} className="hero-toast" role="status">
+              <div className="hero-toast-ico">
+                <VyltMark size={20} mood={island === 'media' ? 'media' : island === 'hardware' ? 'charging' : 'idle'} />
+              </div>
+              <div className="hero-toast-body">
+                <div className="hero-toast-head">
+                  <strong>{toast.title}</strong>
+                  <span>{toast.time}</span>
+                </div>
+                <p>{toast.body}</p>
               </div>
             </div>
           </div>
 
-          {/* Realistic Windows 11 Taskbar Preview showing all 3 Vylt Islands */}
-          <div className="win11-taskbar-bar" aria-label="Windows 11 Taskbar with Vylt Widgets">
-            <div className="win11-media-island">
-              <div className="win11-album-art" aria-hidden="true">
-                <div className="album-sun" />
-              </div>
-              <div className="win11-track-meta">
-                <strong>{t.nowPlaying}</strong>
-                <span>M83 · Spotify</span>
-              </div>
-              <div className="win11-media-btns" aria-hidden="true">
-                <SkipBack size={12} />
-                <Pause size={13} />
-                <SkipForward size={12} />
-              </div>
-              <span className="win11-headset-chip">
-                <Headphones size={10} /> 82%
+          {/* Interactive 3-Island Windows 11 Taskbar at Base of Aurora Stage */}
+          <div className="hero-taskbar" aria-label="Interactive Windows 11 Taskbar">
+            <button
+              type="button"
+              className={`htb-island htb-island--media ${island === 'media' ? 'is-active' : ''}`}
+              onClick={() => setIsland('media')}
+            >
+              <span className="htb-art" aria-hidden="true" />
+              <span className="htb-track">
+                <strong>Midnight City</strong>
+                <em>M83 · Spotify</em>
               </span>
-              <div className="win11-media-progress">
-                <span style={{ width: '44%' }} />
-              </div>
-            </div>
+              <span className="htb-ctrl" aria-hidden="true">
+                <SkipBack size={11} />
+                <Pause size={12} />
+                <SkipForward size={11} />
+              </span>
+              <span className="htb-hs-chip">
+                <Headphones size={10} aria-hidden="true" /> 82%
+              </span>
+            </button>
 
-            <div className="win11-hw-island">
-              <span className="win11-hw-pill">
-                <Cpu size={12} className="tone-cyan" /> 9% <em className="tone-muted">45°C</em>
-              </span>
-              <span className="win11-hw-pill">
-                <MemoryStick size={12} className="tone-violet" /> 55%
-              </span>
-              <span className="win11-hw-pill">
-                <Monitor size={12} className="tone-emerald" /> 47°C
-              </span>
-            </div>
+            <button
+              type="button"
+              className={`htb-island htb-island--hw ${island === 'hardware' ? 'is-active' : ''}`}
+              onClick={() => setIsland('hardware')}
+            >
+              <span><Cpu size={12} className="c-cyan" aria-hidden="true" /> 9% <em>45°C</em></span>
+              <span><MemoryStick size={12} className="c-violet" aria-hidden="true" /> 55%</span>
+              <span><Monitor size={12} className="c-emerald" aria-hidden="true" /> 47°C</span>
+            </button>
 
-            <div className="win11-battery-island">
-              <VyltMark size={16} />
-              <span className="win11-divider" />
-              <span className="win11-pill tone-amber">
-                <Mouse size={13} /> 35%
-              </span>
-              <span className="win11-pill tone-cyan">
-                <Headphones size={13} /> 82% <Zap size={10} />
-              </span>
-              <span className="win11-pill tone-emerald">
-                <Keyboard size={13} /> 100% <Check size={11} />
-              </span>
-            </div>
+            <button
+              type="button"
+              className={`htb-island htb-island--batt ${island === 'battery' ? 'is-active' : ''}`}
+              onClick={() => setIsland('battery')}
+            >
+              <VyltMark size={15} />
+              <span className="htb-sep" aria-hidden="true" />
+              <span className="c-amber"><Mouse size={12} aria-hidden="true" /> 35%</span>
+              <span className="c-cyan"><Headphones size={12} aria-hidden="true" /> 82% <Zap size={9} aria-hidden="true" /></span>
+              <span className="c-emerald"><Keyboard size={12} aria-hidden="true" /> 100% <Check size={10} aria-hidden="true" /></span>
+            </button>
           </div>
         </div>
+        <p className="hero-stage-caption">{t.taskbarHint}</p>
       </div>
     </section>
   );

@@ -2,15 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Lang, translations } from './i18n';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
-import { MediaMixerSection } from './components/MediaMixerSection';
-import { HardwareHotkeysSection } from './components/HardwareHotkeysSection';
-import { PlaygroundSection } from './components/PlaygroundSection';
-import { HowItWorksSection } from './components/HowItWorksSection';
+import { FootprintSection } from './components/FootprintSection';
+import { WorkbenchSection } from './components/WorkbenchSection';
 import { DevicesSection } from './components/DevicesSection';
-import { ManifestoSection } from './components/ManifestoSection';
 import { InstallSection } from './components/InstallSection';
 import { FaqSection } from './components/FaqSection';
-import { DownloadBanner } from './components/DownloadBanner';
 import { Footer } from './components/Footer';
 
 function detectInitialLang(): Lang {
@@ -43,19 +39,15 @@ export const App: React.FC = () => {
   }, [lang, t.meta.title]);
 
   return (
-    <div className="vylt-page">
+    <div className="vylt-shell">
       <Navbar lang={lang} onChangeLang={handleChangeLang} t={t.nav} />
       <main>
         <HeroSection t={t.hero} />
-        <MediaMixerSection t={t.media} />
-        <HardwareHotkeysSection t={t.hardware} />
-        <PlaygroundSection t={t.playground} />
-        <HowItWorksSection t={t.howItWorks} />
+        <FootprintSection t={t.footprint} />
+        <WorkbenchSection t={t.workbench} />
         <DevicesSection t={t.devices} />
-        <ManifestoSection t={t.manifesto} />
         <InstallSection t={t.install} />
         <FaqSection t={t.faq} />
-        <DownloadBanner t={t.banner} />
       </main>
       <Footer lang={lang} onChangeLang={handleChangeLang} t={t.footer} />
     </div>

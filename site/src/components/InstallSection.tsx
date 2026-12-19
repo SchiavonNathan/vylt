@@ -1,122 +1,124 @@
-import React from 'react';
-import { Check, Download, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowDownToLine, Check, Copy, FolderDown, Store, Terminal } from 'lucide-react';
 import { Translation } from '../i18n';
 import { EXE_DOWNLOAD_URL, MSI_DOWNLOAD_URL, RELEASES_URL } from '../data/devices';
-import { PixelMosaic } from './PixelMosaic';
+import { AuroraBackdrop } from './AuroraBackdrop';
 
 interface InstallSectionProps {
   t: Translation['install'];
 }
 
+type CliKey = 'silent' | 'portable' | 'diag';
+
+const CLI_CMD: Record<CliKey, string> = {
+  silent: 'msiexec /i Vylt-Setup.msi /qn',
+  portable: '.\\Vylt.exe --install --quiet',
+  diag: '.\\Vylt.exe --diag-md',
+};
+
 export const InstallSection: React.FC<InstallSectionProps> = ({ t }) => {
+  const [tab, setTab] = useState<CliKey>('silent');
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(CLI_CMD[tab]);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
-    <section id="download" className="section-dark">
-      <div className="container">
-        <div className="section-head">
-          <div className="eyebrow">{t.eyebrow}</div>
-          <h2 className="two-tone-h2">
-            <span className="h2-muted">{t.h2Line1}</span>
-            <span className="h2-bright">{t.h2Line2}</span>
-          </h2>
-          <p className="section-subtitle">{t.subtitle}</p>
-          <div className="install-free-pill">{t.freePill}</div>
-        </div>
+    <section id="download" className="band-dark">
+      <div className="wrap">
+        <div className="aurora-download-card">
+          <AuroraBackdrop variant="banner" />
 
-        {/* 2 Side-by-Side Elevated Edition Cards (FinBot #planos architecture) */}
-        <div className="editions-grid">
-          {/* Card 1: Direct Installer */}
-          <div className="edition-card">
-            <div className="edition-head">
-              <div>
-                <span className="edition-tag">{t.standalone.tag}</span>
-                <h3>{t.standalone.name}</h3>
-              </div>
-              <span className="edition-icon-box">
-                <Download size={18} />
-              </span>
-            </div>
+          <div className="aurora-dl-inner">
+            <div className="aurora-dl-copy">
+              <div className="aurora-dl-eyebrow">{t.kicker}</div>
+              <h2 className="aurora-dl-h2">
+                {t.titleBefore} <em>{t.titleItalic}</em>
+              </h2>
+              <p className="aurora-dl-lead">{t.subtitle}</p>
 
-            <div className="edition-price-row">
-              <strong>{t.standalone.price}</strong>
-              <span>{t.standalone.priceSub}</span>
-            </div>
-
-            <p className="edition-desc">{t.standalone.desc}</p>
-
-            <ul className="edition-list">
-              {t.standalone.features.map((feat, idx) => (
-                <li key={idx}>
-                  <Check size={15} className="edition-check" />
-                  <span>{feat}</span>
-                </li>
-              ))}
-            </ul>
-
-            <div className="edition-actions">
-              <a href={MSI_DOWNLOAD_URL} className="btn-edition-dark">
-                <Download size={16} /> {t.standalone.ctaPrimary}
-              </a>
-              <a href={EXE_DOWNLOAD_URL} className="edition-sub-link">
-                {t.standalone.ctaSecondary} →
-              </a>
-            </div>
-          </div>
-
-          {/* Card 2: Microsoft Store — Elevated + Pixel-Mosaic Top Glow */}
-          <div className="edition-card edition-card--featured">
-            <div className="edition-mosaic-cap">
-              <PixelMosaic variant="card" />
-              <div className="edition-mosaic-overlay">
-                <span className="edition-rec-pill">{t.store.badge}</span>
-                <span className="edition-arch-pill">{t.store.cornerPill}</span>
-              </div>
-            </div>
-
-            <div className="edition-featured-body">
-              <div className="edition-head">
-                <div>
-                  <span className="edition-tag edition-tag--cyan">{t.store.tag}</span>
-                  <h3>{t.store.name}</h3>
-                </div>
-                <span className="edition-icon-box edition-icon-box--cyan">
-                  <ShieldCheck size={18} />
-                </span>
-              </div>
-
-              <div className="edition-price-row">
-                <strong>{t.store.price}</strong>
-                <span>{t.store.priceSub}</span>
-              </div>
-
-              <p className="edition-desc">{t.store.desc}</p>
-
-              <ul className="edition-list">
-                {t.store.features.map((feat, idx) => (
-                  <li key={idx}>
-                    <Check size={15} className="edition-check edition-check--cyan" />
-                    <span>{feat}</span>
-                  </li>
-                ))}
-              </ul>
-
-              <div className="edition-actions">
-                <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn-edition-cyan">
-                  {t.store.ctaPrimary}
+              <div className="aurora-dl-btns">
+                <a href={MSI_DOWNLOAD_URL} className="btn-white">
+                  <ArrowDownToLine size={16} aria-hidden="true" />
+                  <span>{t.btnMsi}</span>
                 </a>
-                <p className="edition-upgrade-note">{t.store.ctaNote}</p>
+                <a href={EXE_DOWNLOAD_URL} className="btn-glass-light">
+                  <FolderDown size={15} aria-hidden="true" />
+                  <span>{t.btnExe}</span>
+                </a>
+                <a
+                  href={RELEASES_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-glass-light"
+                >
+                  <Store size={15} aria-hidden="true" />
+                  <span>{t.btnStore}</span>
+                </a>
               </div>
+
+              {/* Copyable CLI Block inside the Aurora Card */}
+              <div className="cli-block">
+                <div className="cli-bar">
+                  <span className="cli-label">
+                    <Terminal size={13} aria-hidden="true" /> {t.cliTitle}
+                  </span>
+                  <div className="cli-switcher">
+                    {(['silent', 'portable', 'diag'] as CliKey[]).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={tab === key ? 'is-on' : ''}
+                        onClick={() => {
+                          setTab(key);
+                          setCopied(false);
+                        }}
+                      >
+                        {t.cliTabs[key]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="cli-line">
+                  <code>
+                    <span className="cli-sig">PS&gt;</span> {CLI_CMD[tab]}
+                  </code>
+                  <button type="button" className="cli-copy" onClick={handleCopy}>
+                    {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    <span>{copied ? t.copied : t.copy}</span>
+                  </button>
+                </div>
+              </div>
+
+              <p className="aurora-dl-note">{t.storeNote}</p>
+            </div>
+
+            <div className="aurora-dl-visual">
+              <div className="dl-shot-wrap">
+                <img
+                  src="./assets/screenshots/flyout-dark.png"
+                  alt="Vylt Windows 11 Flyout"
+                  className="dl-shot-img"
+                />
+              </div>
+
+              <dl className="dl-spec-list">
+                {t.specs.map((item, idx) => (
+                  <div key={idx} className="dl-spec-row">
+                    <dt>{item.k}</dt>
+                    <dd>{item.v}</dd>
+                  </div>
+                ))}
+              </dl>
             </div>
           </div>
-        </div>
-
-        {/* 3-Column Trust Strip */}
-        <div className="trust-strip-3">
-          {t.trust.map((item, idx) => (
-            <div key={idx} className="trust-strip-item">
-              <strong>{item.title}</strong>
-              <p>{item.desc}</p>
-            </div>
-          ))}
         </div>
       </div>
     </section>

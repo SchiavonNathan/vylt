@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { ArrowDownToLine, Github, Menu, X } from 'lucide-react';
 import { Lang, Translation } from '../i18n';
-import { REPO_URL } from '../data/devices';
+import { MSI_DOWNLOAD_URL, REPO_URL } from '../data/devices';
 import { VyltMark } from './VyltMark';
 
 interface NavbarProps {
@@ -10,73 +10,69 @@ interface NavbarProps {
   t: Translation['nav'];
 }
 
-const SECTION_IDS = ['multimidia', 'hardware', 'playground', 'dispositivos', 'download', 'duvidas'] as const;
+const SECTION_IDS = ['visao-geral', 'bancada', 'marcas', 'download', 'duvidas'] as const;
 
 export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
   const [activeId, setActiveId] = useState<string>('');
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
-    const handleScroll = () => {
-      const scrollY = window.scrollY + 180;
+    const onScroll = () => {
+      const y = window.scrollY + 160;
       let current = '';
       for (const id of SECTION_IDS) {
         const el = document.getElementById(id);
-        if (el && el.offsetTop <= scrollY) {
-          current = id;
-        }
+        if (el && el.offsetTop <= y) current = id;
       }
       setActiveId(current);
     };
-
-    handleScroll();
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const navItems = [
-    { id: 'multimidia', label: t.features },
-    { id: 'hardware', label: t.hardware },
-    { id: 'playground', label: t.playground },
-    { id: 'dispositivos', label: t.devices },
+  const items = [
+    { id: 'visao-geral', label: t.overview },
+    { id: 'bancada', label: t.workbench },
+    { id: 'marcas', label: t.brands },
     { id: 'download', label: t.download },
     { id: 'duvidas', label: t.faq },
   ];
 
   return (
-    <header className="nav-shell">
-      <nav className="nav-pill" aria-label="Main navigation">
-        <a href="#hero" className="nav-brand">
-          <span className="nav-brand-icon">
+    <header className="nav-wrap">
+      <nav className="nav-glass" aria-label="Main navigation">
+        <a href="#hero" className="brand-lockup">
+          <span className="brand-badge">
             <VyltMark size={20} />
           </span>
-          <span className="nav-brand-name">Vylt</span>
+          <span className="brand-word">Vylt</span>
         </a>
 
-        <div className="nav-capsule" role="list">
-          {navItems.map((item) => (
+        <div className="nav-links" role="list">
+          {items.map((item) => (
             <a
               key={item.id}
               href={`#${item.id}`}
-              className={`nav-link ${activeId === item.id ? 'nav-link--active' : ''}`}
+              className={`nav-link ${activeId === item.id ? 'is-active' : ''}`}
             >
               {item.label}
             </a>
           ))}
         </div>
 
-        <div className="nav-actions">
-          <div className="lang-toggle" role="group" aria-label="Language switcher">
+        <div className="nav-right">
+          <div className="lang-pill" role="group" aria-label="Language switcher">
             <button
               type="button"
-              className={`lang-btn ${lang === 'pt' ? 'lang-btn--active' : ''}`}
+              className={lang === 'pt' ? 'is-on' : ''}
               onClick={() => onChangeLang('pt')}
             >
               PT
             </button>
             <button
               type="button"
-              className={`lang-btn ${lang === 'en' ? 'lang-btn--active' : ''}`}
+              className={lang === 'en' ? 'is-on' : ''}
               onClick={() => onChangeLang('en')}
             >
               EN
@@ -87,19 +83,23 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
             href={REPO_URL}
             target="_blank"
             rel="noreferrer"
-            className="nav-ghost-link"
+            className="nav-gh"
+            aria-label={t.github}
+            title="GitHub"
           >
-            {t.github}
+            <Github size={15} />
           </a>
 
-          <a href="#download" className="nav-cta-white">
-            {t.cta}
+          <a href={MSI_DOWNLOAD_URL} className="nav-cta">
+            <ArrowDownToLine size={14} aria-hidden="true" />
+            <span>{t.cta}</span>
           </a>
 
           <button
             type="button"
-            className="nav-mobile-toggle"
-            aria-label="Toggle navigation menu"
+            className="nav-burger"
+            aria-label="Toggle menu"
+            aria-expanded={mobileOpen}
             onClick={() => setMobileOpen((v) => !v)}
           >
             {mobileOpen ? <X size={18} /> : <Menu size={18} />}
@@ -108,36 +108,36 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
       </nav>
 
       {mobileOpen && (
-        <div className="nav-mobile-drawer">
-          {navItems.map((item) => (
+        <div className="nav-drawer">
+          {items.map((item) => (
             <a
               key={item.id}
               href={`#${item.id}`}
-              className={`nav-mobile-link ${activeId === item.id ? 'nav-mobile-link--active' : ''}`}
+              className={`drawer-link ${activeId === item.id ? 'is-active' : ''}`}
               onClick={() => setMobileOpen(false)}
             >
               {item.label}
             </a>
           ))}
-          <div className="nav-mobile-footer">
-            <div className="lang-toggle">
+          <div className="drawer-foot">
+            <div className="lang-pill">
               <button
                 type="button"
-                className={`lang-btn ${lang === 'pt' ? 'lang-btn--active' : ''}`}
+                className={lang === 'pt' ? 'is-on' : ''}
                 onClick={() => onChangeLang('pt')}
               >
                 PT-BR
               </button>
               <button
                 type="button"
-                className={`lang-btn ${lang === 'en' ? 'lang-btn--active' : ''}`}
+                className={lang === 'en' ? 'is-on' : ''}
                 onClick={() => onChangeLang('en')}
               >
                 EN
               </button>
             </div>
-            <a href={REPO_URL} target="_blank" rel="noreferrer" className="nav-ghost-link">
-              GitHub ↗
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="drawer-gh">
+              <Github size={15} /> GitHub ↗
             </a>
           </div>
         </div>

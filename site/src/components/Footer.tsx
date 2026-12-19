@@ -17,73 +17,41 @@ interface FooterProps {
 
 export const Footer: React.FC<FooterProps> = ({ lang, onChangeLang, t }) => {
   return (
-    <footer className="site-footer">
-      <div className="container">
-        <div className="footer-grid">
-          <div className="footer-brand-col">
-            <a href="#hero" className="footer-logo">
+    <footer className="colophon">
+      <div className="wrap">
+        <div className="colophon-top">
+          <div className="colophon-id">
+            <a href="#hero" className="brand-lockup">
               <VyltMark size={22} />
-              <strong>Vylt</strong>
+              <span className="brand-word">Vylt</span>
             </a>
-            <p className="footer-tagline">{t.tagline}</p>
-            <a href={ISSUES_URL} target="_blank" rel="noreferrer" className="footer-support-link">
-              {t.supportLink}
-            </a>
+            <p>{t.tagline}</p>
           </div>
 
-          <div className="footer-col">
-            <h4>{t.colProduct}</h4>
-            <a href="#multimidia">{t.links.features}</a>
-            <a href="#hardware">{t.links.hardware}</a>
-            <a href="#playground">{t.links.playground}</a>
-            <a href="#dispositivos">{t.links.devices}</a>
-            <a href="#download">{t.links.download}</a>
-          </div>
-
-          <div className="footer-col">
-            <h4>{t.colResources}</h4>
+          <div className="colophon-links">
             <a href={RELEASES_URL} target="_blank" rel="noreferrer">{t.links.releases}</a>
-            <a href={ISSUES_URL} target="_blank" rel="noreferrer">{t.links.reportDevice}</a>
-            <a href={REPO_URL} target="_blank" rel="noreferrer">{t.links.sourceCode}</a>
-          </div>
-
-          <div className="footer-col">
-            <h4>{t.colLegal}</h4>
+            <a href={ISSUES_URL} target="_blank" rel="noreferrer">{t.links.report}</a>
+            <a href={REPO_URL} target="_blank" rel="noreferrer">{t.links.source}</a>
             <a href={PRIVACY_URL} target="_blank" rel="noreferrer">{t.links.privacy}</a>
             <a href={LICENSE_URL} target="_blank" rel="noreferrer">{t.links.license}</a>
           </div>
         </div>
 
-        <div className="footer-bottom">
-          <div className="footer-meta-left">
-            <span>{t.copyright}</span>
-          </div>
+        <div className="colophon-bottom">
+          <span>{t.copyright}</span>
 
-          <div className="footer-meta-right">
-            <div className="footer-langs">
-              <button
-                type="button"
-                className={lang === 'pt' ? 'is-active' : ''}
-                onClick={() => onChangeLang('pt')}
-              >
-                Português (BR)
-              </button>
-              <span>·</span>
-              <button
-                type="button"
-                className={lang === 'en' ? 'is-active' : ''}
-                onClick={() => onChangeLang('en')}
-              >
-                English
-              </button>
-            </div>
-            <a href="#hero" className="footer-top-btn">
-              {t.backToTop}
-            </a>
+          <div className="colophon-lang">
+            <button type="button" className={lang === 'pt' ? 'is-on' : ''} onClick={() => onChangeLang('pt')}>
+              Português (BR)
+            </button>
+            <span>/</span>
+            <button type="button" className={lang === 'en' ? 'is-on' : ''} onClick={() => onChangeLang('en')}>
+              English
+            </button>
           </div>
         </div>
 
-        <p className="footer-trademark">{t.trademark}</p>
+        <p className="colophon-tm">{t.trademark}</p>
       </div>
     </footer>
   );

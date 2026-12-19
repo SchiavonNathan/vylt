@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { ChevronDown, ShieldCheck } from 'lucide-react';
+import { Minus, Plus, ShieldCheck } from 'lucide-react';
 import { Translation } from '../i18n';
-import { MSI_DOWNLOAD_URL, PRIVACY_URL } from '../data/devices';
+import { ISSUES_URL, PRIVACY_URL } from '../data/devices';
 
 interface FaqSectionProps {
   t: Translation['faq'];
@@ -9,71 +9,54 @@ interface FaqSectionProps {
 
 export const FaqSection: React.FC<FaqSectionProps> = ({ t }) => {
   const [openIdx, setOpenIdx] = useState<number | null>(0);
-  const [showAll, setShowAll] = useState(false);
-
-  const visibleItems = showAll ? t.items : t.items.slice(0, 5);
 
   return (
-    <section id="duvidas" className="section-dark section-faq">
-      <div className="container container--narrow">
-        <div className="section-head">
-          <h2 className="two-tone-h2">
-            <span className="h2-muted">{t.h2Line1}</span>
-            <span className="h2-bright">{t.h2Line2}</span>
-          </h2>
-        </div>
+    <section id="duvidas" className="band-dark">
+      <div className="wrap">
+        <div className="faq-grid">
+          <div className="faq-aside">
+            <div className="section-eyebrow">{t.kicker}</div>
+            <h2 className="section-h2">{t.title}</h2>
+            <p className="section-lead">{t.subtitle}</p>
 
-        <div className="faq-list">
-          {visibleItems.map((item, idx) => {
-            const isOpen = openIdx === idx;
-            return (
-              <div key={idx} className={`faq-item ${isOpen ? 'faq-item--open' : ''}`}>
-                <button
-                  type="button"
-                  className="faq-trigger"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpenIdx(isOpen ? null : idx)}
-                >
-                  <span>{item.q}</span>
-                  <ChevronDown size={18} className="faq-chevron" />
-                </button>
-                {isOpen && (
-                  <div className="faq-answer">
-                    <p>{item.a}</p>
-                  </div>
-                )}
+            <div className="privacy-box">
+              <div className="privacy-head">
+                <ShieldCheck size={16} aria-hidden="true" />
+                <strong>{t.privacyTitle}</strong>
               </div>
-            );
-          })}
-        </div>
-
-        {t.items.length > 5 && (
-          <div className="faq-more-wrap">
-            <button
-              type="button"
-              className="btn-ghost-pill"
-              onClick={() => setShowAll((v) => !v)}
-            >
-              {showAll ? t.showLess : t.showAll}
-            </button>
-          </div>
-        )}
-
-        {/* Privacy Shield Statement + Glowing Cyan CTA Bar (FinBot pattern) */}
-        <div className="faq-privacy-bar">
-          <div className="faq-privacy-copy">
-            <div className="faq-privacy-line">
-              <ShieldCheck size={18} className="faq-shield-ico" />
-              <span>{t.privacyStatement}</span>
+              <p>{t.privacyBody}</p>
+              <div className="privacy-links">
+                <a href={PRIVACY_URL} target="_blank" rel="noreferrer">{t.privacyLink}</a>
+                <a href={ISSUES_URL} target="_blank" rel="noreferrer">{t.issueLink}</a>
+              </div>
             </div>
-            <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="faq-privacy-link">
-              {t.privacyLink}
-            </a>
           </div>
 
-          <a href={MSI_DOWNLOAD_URL} className="btn-cyan-glow">
-            {t.cta}
-          </a>
+          <div className="faq-list">
+            {t.items.map((item, idx) => {
+              const isOpen = openIdx === idx;
+              return (
+                <div key={idx} className={`faq-entry ${isOpen ? 'is-open' : ''}`}>
+                  <button
+                    type="button"
+                    className="faq-trigger"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpenIdx(isOpen ? null : idx)}
+                  >
+                    <span>{item.q}</span>
+                    <span className="faq-sign" aria-hidden="true">
+                      {isOpen ? <Minus size={16} /> : <Plus size={16} />}
+                    </span>
+                  </button>
+                  {isOpen && (
+                    <div className="faq-answer">
+                      <p>{item.a}</p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
     </section>
