@@ -371,6 +371,7 @@ func TestVisualGoldenMultiDPI(t *testing.T) {
 				defer c.Close()
 
 				tw.renderToCanvasEx(c, devs, th.light, false, sc.scale, false)
+				c.PremultiplyAlpha()
 				img := compositeOverSolid(c, th.bg)
 				assertImageNotBlank(t, "taskbar_battery", img)
 
@@ -397,6 +398,7 @@ func TestVisualGoldenMultiDPI(t *testing.T) {
 				defer c.Close()
 
 				mw.renderToCanvasEx(c, sn, th.light, false, sc.scale, false, "")
+				c.PremultiplyAlpha()
 				img := compositeOverSolid(c, th.bg)
 				assertImageNotBlank(t, "taskbar_media", img)
 
