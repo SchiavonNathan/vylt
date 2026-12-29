@@ -247,5 +247,70 @@
     "expect_ok": true,
     "expect_level": 40,
     "expect_state": "charging"
+  },
+  {
+    "name": "compx_17b_discharging_20_3680mv",
+    "protocol": "compx_17b",
+    "hex": "08 04 00 00 00 00 14 00 0E 60 00 00 00 00 00 00 00",
+    "expect_ok": true,
+    "expect_level": 20,
+    "expect_state": "discharging",
+    "expect_voltage_mv": 3680
+  },
+  {
+    "name": "compx_17b_charging_60_3958mv",
+    "protocol": "compx_17b",
+    "hex": "08 04 00 00 00 00 3C 01 0F 76 00 00 00 00 00 00 00",
+    "expect_ok": true,
+    "expect_level": 60,
+    "expect_state": "charging",
+    "expect_voltage_mv": 3958
+  },
+  {
+    "name": "compx_17b_unpopulated_zero_rejected",
+    "protocol": "compx_17b",
+    "hex": "08 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "expect_ok": false
+  },
+  {
+    "name": "compx_17b_charging_zero_suppresses_level",
+    "protocol": "compx_17b",
+    "hex": "08 04 00 00 00 00 00 01 0E 74 00 00 00 00 00 00 00",
+    "expect_ok": true,
+    "expect_level": -1,
+    "expect_state": "charging",
+    "expect_voltage_mv": 3700
+  },
+  {
+    "name": "mchose_headset_discharging_20",
+    "protocol": "mchose_headset",
+    "hex": "55 65 14 02",
+    "expect_ok": true,
+    "expect_level": 20,
+    "expect_state": "discharging"
+  },
+  {
+    "name": "mchose_headset_standby_zero_preserves_cache",
+    "protocol": "mchose_headset",
+    "hex": "55 65 00 1A",
+    "expect_ok": true,
+    "expect_level": -1,
+    "expect_state": "sleeping"
+  },
+  {
+    "name": "mchose_headset_offline_zero_not_discharging",
+    "protocol": "mchose_headset",
+    "hex": "55 65 00 00",
+    "expect_ok": true,
+    "expect_level": -1,
+    "expect_state": "offline"
+  },
+  {
+    "name": "mchose_headset_charging_zero_suppresses_level",
+    "protocol": "mchose_headset",
+    "hex": "55 65 00 03",
+    "expect_ok": true,
+    "expect_level": -1,
+    "expect_state": "charging"
   }
 ]

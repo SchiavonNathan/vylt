@@ -496,6 +496,13 @@ func (m *Manager) Refresh() []DeviceBattery {
 	var fullAlerts []DeviceBattery
 	stateDirty := false
 
+	liveNow := make(map[string]bool, len(found))
+	for _, fd := range found {
+		if fd.Level >= 0 {
+			liveNow[fd.ID] = true
+		}
+	}
+
 	m.mu.Lock()
 	for _, d := range found {
 		if m.stateFile.recordMeta(d.ID, d.Name, d.Type, d.Connection) {
@@ -514,10 +521,15 @@ func (m *Manager) Refresh() []DeviceBattery {
 			d.Type = iconOv
 		}
 
-		// Stabilize noisy voltage-based readings (e.g., coarse 10%-step headsets) before
-		// persisting history, evaluating alerts, or pushing updates to the UI.
+		// Stabilize noisy voltage-based readings (e.g., coarse 10%-step headsets),
+		// guard against bogus 0% active readings, and compensate for charging ADC jumps
+		// before persisting history, evaluating alerts, or pushing updates to the UI.
 		if !demo && m.stabilizer != nil {
+			m.syncStabilizerHandoverLocked(d, liveNow, now)
 			d.Level = m.stabilizer.Stabilize(d.ID, d.Level, d.State, now)
+			if d.State == StateFull && d.Level >= 0 && d.Level < 100 {
+				d.State = StateCharging
+			}
 			if d.Level >= 0 {
 				d.LastKnown = d.Level
 			}
@@ -663,6 +675,90 @@ func (m *Manager) Refresh() []DeviceBattery {
 		}
 	}
 	return cp
+}
+
+const (
+	preChargeSelfMaxAge = 30 * time.Minute
+	preChargePeerMaxAge = 10 * time.Minute
+)
+
+// syncStabilizerHandoverLocked seeds pre-charge and post-charge context across restarts
+// and across unlinked dongle<->cable PID swaps of the same vendor and device type
+// (e.g., unplugging an 8K 2.4 GHz dongle and plugging the USB cable straight into the mouse).
+// Caller must hold m.mu.
+func (m *Manager) syncStabilizerHandoverLocked(d DeviceBattery, liveNow map[string]bool, now time.Time) {
+	if m == nil || m.stabilizer == nil || d.ID == "" || d.Level < 0 {
+		return
+	}
+
+	peerTypeMatches := func(peerID string) bool {
+		if d.Type == "" || d.Type == TypeOther || m.stateFile == nil {
+			return true
+		}
+		rec, ok := m.stateFile.Devices[peerID]
+		if !ok || rec == nil || rec.Type == "" || rec.Type == TypeOther {
+			return true
+		}
+		return rec.Type == d.Type
+	}
+
+	vidPrefix := ""
+	if d.VID != 0 {
+		p := fmt.Sprintf("hid:%04X:", d.VID)
+		if strings.HasPrefix(d.ID, p) {
+			vidPrefix = p
+		}
+	}
+
+	// 1) Entering charging without an in-memory discharging baseline: seed from persisted
+	// discharge state of the same device or a recently-active inactive same-VID peer.
+	if (d.State == StateCharging || d.State == StateFull) && !m.stabilizer.HasLiveEntry(d.ID) {
+		if m.stateFile != nil {
+			if rec, ok := m.stateFile.Devices[d.ID]; ok && rec != nil && rec.LastKnown > 0 && len(rec.DischargeTrace) > 0 && !rec.LastSeenAt.IsZero() {
+				if age := now.Sub(rec.LastSeenAt); age >= 0 && age <= preChargeSelfMaxAge {
+					m.stabilizer.SeedDischargingBaseline(d.ID, rec.LastKnown, rec.LastSeenAt)
+					return
+				}
+			}
+		}
+		if vidPrefix != "" {
+			bestLvl, bestAt, ok := m.stabilizer.RecentPeerEntry(vidPrefix, d.ID, liveNow, false, now, preChargePeerMaxAge, peerTypeMatches)
+			if m.stateFile != nil {
+				for peerID, rec := range m.stateFile.Devices {
+					if peerID == d.ID || !strings.HasPrefix(peerID, vidPrefix) || liveNow[peerID] {
+						continue
+					}
+					if rec == nil || rec.LastKnown <= 0 || len(rec.DischargeTrace) == 0 || rec.LastSeenAt.IsZero() {
+						continue
+					}
+					if !peerTypeMatches(peerID) {
+						continue
+					}
+					age := now.Sub(rec.LastSeenAt)
+					if age < 0 || age > preChargePeerMaxAge {
+						continue
+					}
+					if !ok || rec.LastSeenAt.After(bestAt) {
+						bestLvl = rec.LastKnown
+						bestAt = rec.LastSeenAt
+						ok = true
+					}
+				}
+			}
+			if ok && bestLvl > 0 {
+				m.stabilizer.SeedDischargingBaseline(d.ID, bestLvl, bestAt)
+			}
+		}
+		return
+	}
+
+	// 2) Returning to discharging on a dongle after charging on a same-VID wired peer:
+	// notify stabilizer so the true post-charge resting OCV is accepted immediately.
+	if d.State == StateDischarging && d.Level > 0 && vidPrefix != "" && m.stabilizer.HasLiveEntry(d.ID) {
+		if peerLvl, peerAt, ok := m.stabilizer.RecentPeerEntry(vidPrefix, d.ID, liveNow, true, now, preChargePeerMaxAge, peerTypeMatches); ok {
+			m.stabilizer.MarkPeerCharged(d.ID, peerLvl, peerAt)
+		}
+	}
 }
 
 func sortRank(d DeviceBattery) int {

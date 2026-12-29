@@ -176,8 +176,172 @@ func TestSanitizeDischargeTraceTrimsLegacyRechargeAndSpikes(t *testing.T) {
 	}
 	wantLevels := []int{40, 40, 30, 30}
 	for i, w := range wantLevels {
-		if got[i].Level != w {
-			t.Fatalf("sample[%d] = %d, want %d (full: %+v)", i, got[i].Level, w, got)
+		if got := got[i].Level; got != w {
+			t.Fatalf("sample[%d] = %d, want %d (full: %+v)", i, got, w, got)
 		}
+	}
+}
+
+func TestLevelStabilizerNeverShowsZeroWhileActive(t *testing.T) {
+	s := NewLevelStabilizer()
+	t0 := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+
+	// Start at 20% discharging
+	if got := s.Stabilize("dev", 20, StateDischarging, t0); got != 20 {
+		t.Fatalf("initial: got %d, want 20", got)
+	}
+
+	// Single and two-poll bogus 0% glitches must NOT bypass debounce
+	if got := s.Stabilize("dev", 0, StateDischarging, t0.Add(15*time.Second)); got != 20 {
+		t.Fatalf("1st 0%% glitch must hold 20, got %d", got)
+	}
+	if got := s.Stabilize("dev", 0, StateDischarging, t0.Add(30*time.Second)); got != 20 {
+		t.Fatalf("2nd 0%% glitch (15s elapsed) must hold 20, got %d", got)
+	}
+	// Recovery back to 20% clears pending drop
+	if got := s.Stabilize("dev", 20, StateDischarging, t0.Add(45*time.Second)); got != 20 {
+		t.Fatalf("recovery back to 20 should hold 20, got %d", got)
+	}
+
+	// Sleeping with raw=0 must NOT overwrite valid cached level
+	if got := s.Stabilize("dev", 0, StateSleeping, t0.Add(60*time.Second)); got != -1 {
+		t.Fatalf("sleeping raw=0 should return -1, got %d", got)
+	}
+
+	// Charging with raw=0 must hold last known discharging level (20%)
+	if got := s.Stabilize("dev", 0, StateCharging, t0.Add(75*time.Second)); got != 20 {
+		t.Fatalf("charging raw=0 must hold 20, got %d", got)
+	}
+
+	// Return to discharging, then sustain 0% across 3 polls (>=25s): floors at 1%, never 0%
+	s.Stabilize("dev", 20, StateDischarging, t0.Add(90*time.Second))
+	if got := s.Stabilize("dev", 0, StateDischarging, t0.Add(105*time.Second)); got != 20 {
+		t.Fatalf("poll 1 of sustained 0%% should hold 20, got %d", got)
+	}
+	if got := s.Stabilize("dev", 0, StateDischarging, t0.Add(120*time.Second)); got != 20 {
+		t.Fatalf("poll 2 of sustained 0%% should hold 20, got %d", got)
+	}
+	if got := s.Stabilize("dev", 0, StateDischarging, t0.Add(135*time.Second)); got != 1 {
+		t.Fatalf("sustained active 0%% must floor at 1%%, got %d", got)
+	}
+
+	// Fresh device reporting 0% while actively discharging must floor at 1%
+	if got := s.Stabilize("fresh_low", 0, StateDischarging, t0); got != 1 {
+		t.Fatalf("first active reading 0%% must floor at 1%%, got %d", got)
+	}
+}
+
+func TestLevelStabilizerCompensatesChargingVoltageJump(t *testing.T) {
+	s := NewLevelStabilizer()
+	t0 := time.Date(2026, 12, 28, 9, 19, 38, 0, time.UTC)
+
+	// Mouse discharging at 20%
+	if got := s.Stabilize("mouse", 20, StateDischarging, t0); got != 20 {
+		t.Fatalf("initial discharging: got %d, want 20", got)
+	}
+
+	// 21 seconds later: cable plugged in, ADC voltage jumps immediately to 55%
+	tPlug := t0.Add(21 * time.Second)
+	if got := s.Stabilize("mouse", 55, StateCharging, tPlug); got != 20 {
+		t.Fatalf("plug-in jump 20%%->55%% must hold 20%%, got %d", got)
+	}
+
+	// 46 seconds after plug-in: initial CC voltage ramp settles at 60% -> still holds 20%
+	if got := s.Stabilize("mouse", 60, StateCharging, tPlug.Add(46*time.Second)); got != 20 {
+		t.Fatalf("initial CC ramp 55%%->60%% must stay 20%%, got %d", got)
+	}
+
+	// 6m30s after plug-in: raw climbs to 65% -> remaps [60..100]->[20..100] = 30%
+	if got := s.Stabilize("mouse", 65, StateCharging, tPlug.Add(6*time.Minute+30*time.Second)); got != 30 {
+		t.Fatalf("at 6m30s raw=65%% expected 30%%, got %d", got)
+	}
+
+	// Brief downward flicker while charging (65% -> 60%) must stay monotonic at 30%
+	if got := s.Stabilize("mouse", 60, StateCharging, tPlug.Add(7*time.Minute)); got != 30 {
+		t.Fatalf("downward flicker while charging must hold 30%%, got %d", got)
+	}
+
+	// 20m after plug-in: raw reaches 80% -> remaps to 60%
+	if got := s.Stabilize("mouse", 80, StateCharging, tPlug.Add(20*time.Minute)); got != 60 {
+		t.Fatalf("at 20m raw=80%% expected 60%%, got %d", got)
+	}
+
+	// 40m after plug-in: hardware reports 100% Full -> confirms 100%
+	if got := s.Stabilize("mouse", 100, StateFull, tPlug.Add(40*time.Minute)); got != 100 {
+		t.Fatalf("at 40m StateFull expected 100%%, got %d", got)
+	}
+}
+
+func TestLevelStabilizerChargingPeggedFullAndUnplugSnap(t *testing.T) {
+	s := NewLevelStabilizer()
+	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+
+	// Device at 25% discharging; plugging in pegs ADC immediately at 100% (StateFull)
+	s.Stabilize("pegged", 25, StateDischarging, t0)
+	if got := s.Stabilize("pegged", 100, StateFull, t0.Add(15*time.Second)); got != 25 {
+		t.Fatalf("immediate pegged 100%% after 25%% must hold 25%%, got %d", got)
+	}
+
+	// Unplugging after 10 minutes with resting OCV 42% snaps immediately to 42%
+	if got := s.Stabilize("pegged", 42, StateDischarging, t0.Add(10*time.Minute)); got != 42 {
+		t.Fatalf("unplug resting OCV 42%% must be accepted immediately, got %d", got)
+	}
+
+	// Genuine offline wall-charger recharge (40m offline, 20% -> 65% charging) passes through
+	s.Stabilize("wall", 20, StateDischarging, t0)
+	s.Stabilize("wall", -1, StateOffline, t0.Add(time.Minute))
+	if got := s.Stabilize("wall", 65, StateCharging, t0.Add(40*time.Minute)); got != 65 {
+		t.Fatalf("genuine 40m offline charge 20%%->65%% should pass through, got %d", got)
+	}
+}
+
+func TestManagerPeerHandoverDongleToCableAndBack(t *testing.T) {
+	m := &Manager{
+		stateFile:  &StateFile{Devices: make(map[string]*PersistedDevice)},
+		stabilizer: NewLevelStabilizer(),
+	}
+	t0 := time.Date(2026, 12, 28, 9, 19, 38, 0, time.UTC)
+
+	// 1) Wireless 8K dongle discharging at 20%
+	dongle := DeviceBattery{ID: "hid:373B:11D9", Type: TypeMouse, VID: 0x373B, PID: 0x11D9, Level: 20, State: StateDischarging}
+	m.stateFile.recordMeta(dongle.ID, "ATK A9 Air Ultimate", dongle.Type, "2.4 GHz")
+	live1 := map[string]bool{dongle.ID: true}
+	m.syncStabilizerHandoverLocked(dongle, live1, t0)
+	if got := m.stabilizer.Stabilize(dongle.ID, dongle.Level, dongle.State, t0); got != 20 {
+		t.Fatalf("dongle discharging: got %d, want 20", got)
+	}
+	m.stateFile.recordSample(dongle.ID, 20, StateDischarging, t0)
+
+	// 2) 21s later: dongle unplugged, USB cable PID 373B:120A appears charging with bogus 55% jump
+	tPlug := t0.Add(21 * time.Second)
+	cable := DeviceBattery{ID: "hid:373B:120A", Type: TypeMouse, VID: 0x373B, PID: 0x120A, Level: 55, State: StateCharging}
+	m.stateFile.recordMeta(cable.ID, "ATK A9 Air", cable.Type, "USB")
+	live2 := map[string]bool{cable.ID: true}
+	m.syncStabilizerHandoverLocked(cable, live2, tPlug)
+	if got := m.stabilizer.Stabilize(cable.ID, cable.Level, cable.State, tPlug); got != 20 {
+		t.Fatalf("cable handover 20%%->55%% must hold 20%%, got %d", got)
+	}
+
+	// Same-VID keyboard must NOT inherit mouse's discharging baseline
+	kb := DeviceBattery{ID: "hid:373B:9999", Type: TypeKeyboard, VID: 0x373B, PID: 0x9999, Level: 80, State: StateCharging}
+	m.stateFile.recordMeta(kb.ID, "ATK Keyboard", kb.Type, "USB")
+	m.syncStabilizerHandoverLocked(kb, map[string]bool{kb.ID: true}, tPlug)
+	if got := m.stabilizer.Stabilize(kb.ID, kb.Level, kb.State, tPlug); got != 80 {
+		t.Fatalf("different device type must not inherit mouse baseline: got %d, want 80", got)
+	}
+
+	// 3) Charge for 6m30s (raw 60% ramp -> 65% -> 30% displayed)
+	m.stabilizer.Stabilize(cable.ID, 60, StateCharging, tPlug.Add(45*time.Second))
+	if got := m.stabilizer.Stabilize(cable.ID, 65, StateCharging, tPlug.Add(6*time.Minute+30*time.Second)); got != 30 {
+		t.Fatalf("cable charging at 6m30s: got %d, want 30", got)
+	}
+
+	// 4) Unplug cable and reconnect 8K dongle with true OCV 30% (rise +10% < 15%):
+	// reverse peer handover ensures 30% is accepted immediately rather than clamped at 20%.
+	tUnplug := tPlug.Add(7 * time.Minute)
+	dongleBack := DeviceBattery{ID: "hid:373B:11D9", Type: TypeMouse, VID: 0x373B, PID: 0x11D9, Level: 30, State: StateDischarging}
+	m.syncStabilizerHandoverLocked(dongleBack, map[string]bool{dongleBack.ID: true}, tUnplug)
+	if got := m.stabilizer.Stabilize(dongleBack.ID, dongleBack.Level, dongleBack.State, tUnplug); got != 30 {
+		t.Fatalf("dongle after cable unplug must accept 30%% immediately, got %d", got)
 	}
 }

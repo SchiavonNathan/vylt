@@ -339,6 +339,10 @@ func TestRecordedHIDPacketFixtures(t *testing.T) {
 				gotOK = ok
 				gotLevel = r.Level
 				gotState = r.State
+			case "compx_17b":
+				gotLevel, gotState, gotMV, _, gotOK = parseCompxBatteryReply(payload)
+			case "mchose_headset":
+				gotLevel, gotState, gotOK = parseMCHOSEHeadsetReply(payload)
 			default:
 				t.Fatalf("unsupported fixture protocol %q", fx.Protocol)
 			}
@@ -365,5 +369,20 @@ func TestRecordedHIDPacketFixtures(t *testing.T) {
 				t.Errorf("voltage_mv=%d, want %d", gotMV, fx.ExpectVoltageMV)
 			}
 		})
+	}
+}
+
+func TestCompxWiredEndpointDetection(t *testing.T) {
+	if isCompxWiredEndpoint(hid.DeviceInfo{Product: "Wireless mouse 8k dongle-L"}, true) {
+		t.Fatal("8K dongle must remain 2.4 GHz even if mouse reports charging")
+	}
+	if !isCompxWiredEndpoint(hid.DeviceInfo{Product: "ATK A9 Air"}, true) {
+		t.Fatal("direct mouse endpoint reporting charging must be detected as USB")
+	}
+	if isCompxWiredEndpoint(hid.DeviceInfo{Product: "ATK A9 Air"}, false) {
+		t.Fatal("non-charging generic product name should default to 2.4 GHz")
+	}
+	if !isCompxWiredEndpoint(hid.DeviceInfo{Product: "ATK F1 Wired Mode"}, false) {
+		t.Fatal("explicit wired product name must be detected as USB")
 	}
 }

@@ -22,6 +22,56 @@ func scanHIDDriversWithClaimed(endpoints []hid.DeviceInfo) ([]DeviceBattery, map
 	return DefaultDriverRegistry().Scan(endpoints)
 }
 
+// isCompxWiredEndpoint detects whether a Compx 17B endpoint is a mouse connected
+// directly over USB cable (e.g., "ATK A9 Air") rather than a 2.4 GHz wireless dongle.
+func isCompxWiredEndpoint(ep hid.DeviceInfo, charging bool) bool {
+	prodLow := strings.ToLower(strings.TrimSpace(ep.Product))
+	if prodLow == "" {
+		return false
+	}
+	if strings.Contains(prodLow, "dongle") || strings.Contains(prodLow, "receiver") || strings.Contains(prodLow, "2.4g") {
+		return false
+	}
+	if strings.Contains(prodLow, "wired") || strings.Contains(prodLow, "cable") || strings.Contains(prodLow, "usb") {
+		return true
+	}
+	return charging
+}
+
+// parseCompxBatteryReply decodes a 17-byte Compx battery response (0x08 0x04).
+// Unpopulated dongle replies (level == 0 and voltage < 2500 mV) are rejected so
+// waking/unlinked mice never flash a bogus 0% reading.
+func parseCompxBatteryReply(resp []byte) (lvl int, state ChargeState, mv uint16, charging bool, ok bool) {
+	if len(resp) < 10 || resp[0] != 0x08 || resp[1] != 0x04 {
+		return -1, StateUnknown, 0, false, false
+	}
+	raw := int(resp[6])
+	if raw < 0 || raw > 100 {
+		return -1, StateUnknown, 0, false, false
+	}
+	charging = resp[7] == 1
+	mv = (uint16(resp[8]) << 8) | uint16(resp[9])
+
+	if raw == 0 && mv < 2500 {
+		return -1, StateSleeping, 0, false, false
+	}
+
+	lvl = raw
+	if charging {
+		if lvl == 0 {
+			lvl = -1
+			state = StateCharging
+		} else if lvl >= 100 {
+			state = StateFull
+		} else {
+			state = StateCharging
+		}
+	} else {
+		state = StateDischarging
+	}
+	return lvl, state, mv, charging, true
+}
+
 // queryCompxMouse queries Compx/Nordic 17-byte HID mice (ATK, VXE, MCHOSE, Zaopin, Incott, etc.).
 func queryCompxMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 	dev, err := hid.Open(ep)
@@ -94,24 +144,18 @@ func queryCompxMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 			if err != nil {
 				break
 			}
-			if len(resp) >= 10 && resp[0] == 0x08 && resp[1] == 0x04 {
-				lvl := int(resp[6])
-				if lvl >= 0 && lvl <= 100 {
-					res.Level = lvl
+			if lvl, state, mv, charging, ok := parseCompxBatteryReply(resp); ok {
+				res.Level = lvl
+				if lvl >= 0 {
 					res.LastKnown = lvl
-					res.VoltageMV = (uint16(resp[8]) << 8) | uint16(resp[9])
-					if resp[7] == 1 {
-						if lvl >= 100 {
-							res.State = StateFull
-						} else {
-							res.State = StateCharging
-						}
-					} else {
-						res.State = StateDischarging
-					}
-					res.DPI, res.PollingRateHz = queryCompxTelemetry(dev)
-					return res, true
 				}
+				res.VoltageMV = mv
+				res.State = state
+				if isCompxWiredEndpoint(ep, charging) {
+					res.Connection = "USB"
+				}
+				res.DPI, res.PollingRateHz = queryCompxTelemetry(dev)
+				return res, true
 			}
 		}
 		time.Sleep(40 * time.Millisecond)
@@ -123,6 +167,46 @@ func queryCompxMouse(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		res.State = StateOffline
 	}
 	return res, true
+}
+
+// parseMCHOSEHeadsetReply decodes an MCHOSE BLK profile reply (`0x55 0x65 <level> <state>`).
+// Standby (0x1A) and offline (0x00) replies return Level=-1 so cached battery is preserved
+// instead of being overwritten with a bogus 0%.
+func parseMCHOSEHeadsetReply(resp []byte) (lvl int, state ChargeState, ok bool) {
+	if len(resp) < 4 || resp[0] != 0x55 || resp[1] != 0x65 {
+		return -1, StateUnknown, false
+	}
+	raw := int(resp[2])
+	st := resp[3]
+	switch st {
+	case 0:
+		return -1, StateOffline, true
+	case 26: // 0x1A standby
+		return -1, StateSleeping, true
+	case 4:
+		if raw > 0 && raw <= 100 {
+			return raw, StateFull, true
+		}
+		return 100, StateFull, true
+	case 3:
+		if raw >= 100 && raw <= 100 {
+			return 100, StateFull, true
+		}
+		if raw > 0 && raw < 100 {
+			return raw, StateCharging, true
+		}
+		return -1, StateCharging, true
+	case 2:
+		if raw >= 0 && raw <= 100 {
+			return raw, StateDischarging, true
+		}
+		return -1, StateDischarging, true
+	default:
+		if raw > 0 && raw <= 100 {
+			return raw, StateDischarging, true
+		}
+		return -1, StateOffline, true
+	}
 }
 
 // queryMCHOSEHeadset queries MCHOSE V9 PRO / S9 PRO / G9 PRO headsets via BLK profile (0x55 0x65 0x01).
@@ -172,30 +256,12 @@ func queryMCHOSEHeadset(ep hid.DeviceInfo) DeviceBattery {
 		if err != nil {
 			break
 		}
-		if len(resp) >= 4 && resp[0] == 0x55 && resp[1] == 0x65 {
-			lvl := int(resp[2])
-			st := resp[3]
-			if lvl >= 0 && lvl <= 100 {
-				res.Level = lvl
+		if lvl, state, ok := parseMCHOSEHeadsetReply(resp); ok {
+			res.Level = lvl
+			if lvl >= 0 {
 				res.LastKnown = lvl
 			}
-			switch st {
-			case 2:
-				res.State = StateDischarging
-			case 3:
-				res.State = StateCharging
-			case 4:
-				res.State = StateFull
-				if res.Level < 0 {
-					res.Level = 100
-				}
-			case 26: // 0x1A standby
-				res.State = StateSleeping
-			default:
-				if res.Level >= 0 {
-					res.State = StateDischarging
-				}
-			}
+			res.State = state
 			break
 		}
 	}
@@ -408,6 +474,15 @@ func queryRazerWireless(ep hid.DeviceInfo) (DeviceBattery, bool) {
 			}
 		}
 	}
+	// Razer 2.4 GHz receivers return rawLevel == 0 when the peripheral is asleep/powered off.
+	lastKnown := lvl
+	if rawLevel == 0 {
+		lvl = -1
+		lastKnown = -1
+		if state == StateDischarging {
+			state = StateSleeping
+		}
+	}
 
 	name := strings.TrimSpace(ep.Product)
 	if name == "" {
@@ -416,7 +491,7 @@ func queryRazerWireless(ep hid.DeviceInfo) (DeviceBattery, bool) {
 
 	devType := guessDeviceType(name)
 	var dpi, rateHz uint16
-	if devType == TypeMouse {
+	if devType == TypeMouse && lvl >= 0 {
 		dpi, rateHz = queryRazerTelemetry(dev)
 	}
 
@@ -427,7 +502,7 @@ func queryRazerWireless(ep hid.DeviceInfo) (DeviceBattery, bool) {
 		Type:          devType,
 		Connection:    "2.4 GHz",
 		Level:         lvl,
-		LastKnown:     lvl,
+		LastKnown:     lastKnown,
 		State:         state,
 		DPI:           dpi,
 		PollingRateHz: rateHz,
@@ -516,10 +591,11 @@ func querySonix20ByteKeyboard(ep hid.DeviceInfo) DeviceBattery {
 	resp, err := dev.Read(300 * time.Millisecond)
 	if err == nil && len(resp) >= 7 && resp[0] == 0x13 && (resp[1]&0x7F) == 0x4A {
 		lvl := int(resp[5])
-		if lvl >= 0 && lvl <= 100 {
+		charging := resp[6] == 0x10
+		if lvl > 0 && lvl <= 100 {
 			res.Level = lvl
 			res.LastKnown = lvl
-			if resp[6] == 0x10 {
+			if charging {
 				if lvl >= 100 {
 					res.State = StateFull
 				} else {
@@ -528,6 +604,8 @@ func querySonix20ByteKeyboard(ep hid.DeviceInfo) DeviceBattery {
 			} else {
 				res.State = StateDischarging
 			}
+		} else if lvl == 0 && charging {
+			res.State = StateCharging
 		}
 	}
 	return res
