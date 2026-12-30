@@ -19,13 +19,16 @@ type Manager struct {
 	onChange    func(Snapshot)
 	reinitPawn  bool
 
-	cpu     *cpuSampler
-	gpu     *gpuSampler
-	cpuTemp *cpuTempReader
+	samplerMu sync.Mutex
+	cpu       *cpuSampler
+	gpu       *gpuSampler
+	cpuTemp   *cpuTempReader
 
-	stopCh  chan struct{}
-	wakeCh  chan struct{}
-	started bool
+	lifecycleMu sync.Mutex
+	wg          sync.WaitGroup
+	stopCh      chan struct{}
+	wakeCh      chan struct{}
+	started     bool
 }
 
 func NewManager() *Manager {
@@ -120,6 +123,7 @@ func (m *Manager) Snapshot() Snapshot {
 func (m *Manager) SampleOnce() Snapshot {
 	m.mu.RLock()
 	demo := m.demoMode
+	firstSample := m.snap.UpdatedAt.IsZero()
 	m.mu.RUnlock()
 	if demo {
 		s := DemoSnapshot()
@@ -129,15 +133,17 @@ func (m *Manager) SampleOnce() Snapshot {
 		return s
 	}
 
-	m.ensureSamplers()
+	m.samplerMu.Lock()
+	m.ensureSamplersLocked()
+	m.samplerMu.Unlock()
 	// If this is the very first one-shot sample, wait a tiny moment so GetSystemTimes & D3DKMT deltas are non-zero
-	if m.snap.UpdatedAt.IsZero() {
+	if firstSample {
 		time.Sleep(180 * time.Millisecond)
 	}
 	return m.pollOnce()
 }
 
-func (m *Manager) ensureSamplers() {
+func (m *Manager) ensureSamplersLocked() {
 	if m.cpu == nil {
 		m.cpu = newCPUSampler()
 	}
@@ -150,33 +156,42 @@ func (m *Manager) ensureSamplers() {
 }
 
 func (m *Manager) Start() {
-	m.mu.Lock()
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	if m.started {
-		m.mu.Unlock()
 		return
 	}
 	m.started = true
-	m.stopCh = make(chan struct{})
-	m.mu.Unlock()
+	stopCh := make(chan struct{})
+	m.stopCh = stopCh
+	m.wg.Add(1)
 
-	go m.loop()
+	go m.loop(stopCh)
 }
 
 func (m *Manager) Stop() {
-	m.mu.Lock()
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	if !m.started {
-		m.mu.Unlock()
 		return
 	}
 	m.started = false
 	ch := m.stopCh
-	m.mu.Unlock()
+	m.stopCh = nil
 	close(ch)
+	m.wg.Wait()
 }
 
-func (m *Manager) loop() {
-	m.ensureSamplers()
+func (m *Manager) loop(stopCh chan struct{}) {
+	defer m.wg.Done()
+
+	m.samplerMu.Lock()
+	m.ensureSamplersLocked()
+	m.samplerMu.Unlock()
 	defer func() {
+		m.samplerMu.Lock()
 		if m.gpu != nil {
 			m.gpu.close()
 			m.gpu = nil
@@ -185,12 +200,13 @@ func (m *Manager) loop() {
 			m.cpuTemp.close()
 			m.cpuTemp = nil
 		}
+		m.samplerMu.Unlock()
 	}()
 
 	// Short warm-up so CPU & GPU deltas have a clean baseline on first display
 	select {
 	case <-time.After(350 * time.Millisecond):
-	case <-m.stopCh:
+	case <-stopCh:
 		return
 	}
 
@@ -215,9 +231,11 @@ func (m *Manager) loop() {
 			m.mu.Lock()
 			m.reinitPawn = false
 			m.mu.Unlock()
+			m.samplerMu.Lock()
 			if m.cpuTemp != nil {
 				m.cpuTemp.ReinitPawnIO()
 			}
+			m.samplerMu.Unlock()
 		}
 
 		var sn Snapshot
@@ -250,7 +268,7 @@ func (m *Manager) loop() {
 		}
 		timer := time.NewTimer(iv)
 		select {
-		case <-m.stopCh:
+		case <-stopCh:
 			timer.Stop()
 			return
 		case <-m.wakeCh:
@@ -269,12 +287,18 @@ func (m *Manager) pollOnce() Snapshot {
 
 func (m *Manager) pollWithStorage(drives []StorageDrive, ssdTemp float64, ssdName string, hasSSD bool) Snapshot {
 	now := time.Now()
+	m.samplerMu.Lock()
+	m.ensureSamplersLocked()
 	cpuPct := m.cpu.sampleUsage()
 	cpuClock := m.cpu.currentClockMHz()
+	cpuName := m.cpu.name
+	cpuVendor := m.cpu.vendor
+	cpuCores := m.cpu.cores
 	cpuTempC, cpuTempSrc, hasCPUTemp := m.cpuTemp.sample()
+	gpuR := m.gpu.sample()
+	m.samplerMu.Unlock()
 
 	ramPct, ramUsed, ramTotal := sampleRAM()
-	gpuR := m.gpu.sample()
 	if !hasCPUTemp && gpuR.HasCPUTemp {
 		cpuTempC = gpuR.CPUTempC
 		cpuTempSrc = "ADL2"
@@ -304,9 +328,9 @@ func (m *Manager) pollWithStorage(drives []StorageDrive, ssdTemp float64, ssdNam
 
 	sn := Snapshot{
 		UpdatedAt:     now,
-		CPUName:       m.cpu.name,
-		CPUVendor:     m.cpu.vendor,
-		CPUCores:      m.cpu.cores,
+		CPUName:       cpuName,
+		CPUVendor:     cpuVendor,
+		CPUCores:      cpuCores,
 		CPUPct:        cpuPct,
 		CPUTempC:      cpuTempC,
 		HasCPUTemp:    hasCPUTemp,

@@ -4,15 +4,15 @@
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package Name="Vylt"
-           Manufacturer="SchiavonNathan"
+           Manufacturer="Nathan Schiavon"
            Version="$(var.ProductVersion)"
            UpgradeCode="C4E8A31F-7B5D-4E2A-9D61-3F8E2B4A1C90"
            Scope="perUser"
            Language="1033"
            Compressed="yes">
 
-    <SummaryInformation Description="Vylt - Minimalist Wireless Peripheral Battery Monitor for Windows 11"
-                        Manufacturer="SchiavonNathan" />
+    <SummaryInformation Description="Vylt - Wireless Peripheral Battery, Media, Hardware Monitor &amp; Pomodoro Study Hub for Windows 11"
+                        Manufacturer="Nathan Schiavon" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of Vylt is already installed."
                   AllowSameVersionUpgrades="yes" />
@@ -24,7 +24,7 @@
     <Property Id="ARPPRODUCTICON" Value="VyltIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/SchiavonNathan/vylt" />
     <Property Id="ARPHELPLINK" Value="https://github.com/SchiavonNathan/vylt/issues" />
-    <Property Id="ARPCOMMENTS" Value="Minimalist wireless peripheral battery monitor for the Windows 11 taskbar." />
+    <Property Id="ARPCOMMENTS" Value="Minimalist wireless peripheral battery, media/audio mixer, hardware monitor, and Pomodoro Study Hub for the Windows 11 taskbar." />
 
     <!-- Gracefully close running Vylt.exe before installing, upgrading, or uninstalling -->
     <util:CloseApplication Id="CloseVylt"
@@ -57,7 +57,7 @@
       <Component Id="StartMenuShortcut" Directory="VyltMenuFolder" Guid="2F9C6A41-8D03-4E7B-A1C9-5E7B3D2F6084">
         <Shortcut Id="VyltStartShortcut"
                   Name="Vylt"
-                  Description="Vylt - Wireless Battery Monitor"
+                  Description="Vylt - Battery, Media, Hardware &amp; Pomodoro Study Hub"
                   Target="[#VyltExe]"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="VyltIcon.ico" />

@@ -37,7 +37,7 @@ var (
 
 	procCreateEventW        = modKernel32.NewProc("CreateEventW")
 	procGetOverlappedResult = modKernel32.NewProc("GetOverlappedResult")
-	procCancelIo            = modKernel32.NewProc("CancelIo")
+	procCancelIoEx          = modKernel32.NewProc("CancelIoEx")
 )
 
 const (
@@ -161,7 +161,7 @@ func EnumerateWithDiagnostics() ([]DeviceInfo, []string, error) {
 			uintptr(unsafe.Pointer(&reqSize)),
 			0,
 		)
-		if reqSize == 0 {
+		if reqSize <= 4 {
 			continue
 		}
 
@@ -185,8 +185,8 @@ func EnumerateWithDiagnostics() ([]DeviceInfo, []string, error) {
 			continue
 		}
 
-		pathUTF16 := (*[4096]uint16)(unsafe.Pointer(&buf[4]))
-		path := syscall.UTF16ToString(pathUTF16[:])
+		pathUTF16 := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[4])), (reqSize-4)/2)
+		path := syscall.UTF16ToString(pathUTF16)
 
 		info, ok := inspectPath(path)
 		if ok {
@@ -537,7 +537,14 @@ func (d *Device) Write(data []byte, timeout time.Duration) (int, error) {
 	}
 	wait, _ := syscall.WaitForSingleObject(syscall.Handle(ev), ms)
 	if wait != waitObject0 {
-		procCancelIo.Call(uintptr(d.handle))
+		procCancelIoEx.Call(uintptr(d.handle), uintptr(unsafe.Pointer(&ov)))
+		var transferred uint32
+		procGetOverlappedResult.Call(
+			uintptr(d.handle),
+			uintptr(unsafe.Pointer(&ov)),
+			uintptr(unsafe.Pointer(&transferred)),
+			1,
+		)
 		return 0, ErrTimeout
 	}
 
@@ -585,7 +592,14 @@ func (d *Device) Read(timeout time.Duration) ([]byte, error) {
 	}
 	wait, _ := syscall.WaitForSingleObject(syscall.Handle(ev), ms)
 	if wait != waitObject0 {
-		procCancelIo.Call(uintptr(d.handle))
+		procCancelIoEx.Call(uintptr(d.handle), uintptr(unsafe.Pointer(&ov)))
+		var transferred uint32
+		procGetOverlappedResult.Call(
+			uintptr(d.handle),
+			uintptr(unsafe.Pointer(&ov)),
+			uintptr(unsafe.Pointer(&transferred)),
+			1,
+		)
 		return nil, ErrTimeout
 	}
 
@@ -608,6 +622,9 @@ func (d *Device) SetFeature(data []byte) error {
 		padded := make([]byte, d.Info.FeatureReportLen)
 		copy(padded, data)
 		buf = padded
+	}
+	if len(buf) == 0 {
+		return nil
 	}
 	r, _, err := procHidDSetFeature.Call(
 		uintptr(d.handle),
@@ -665,6 +682,9 @@ func (d *Device) SetOutputReport(data []byte) error {
 		padded := make([]byte, d.Info.OutputReportLen)
 		copy(padded, data)
 		buf = padded
+	}
+	if len(buf) == 0 {
+		return nil
 	}
 	r, _, err := procHidDSetOutputReport.Call(
 		uintptr(d.handle),

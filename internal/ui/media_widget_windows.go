@@ -338,13 +338,28 @@ func (w *MediaWidget) anyHovered() bool {
 	return false
 }
 
+func (w *MediaWidget) anySlotVisible() bool {
+	if w == nil {
+		return false
+	}
+	if !w.hiddenFS {
+		return true
+	}
+	for _, p := range w.peers {
+		if p.hwnd != 0 && p.taskbarHwnd != 0 && !p.hiddenFS {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *MediaWidget) syncAnimTimer(playing bool) {
 	if w.hwnd == 0 {
 		return
 	}
 	wantMarquee := w.marqueeOverflow && (playing || w.anyHovered())
 	wantVinyl := w.isVinylMode() && w.vinyl.needsAnim(playing)
-	want := w.enabled && !w.hiddenFS && (playing || wantMarquee || wantVinyl)
+	want := w.enabled && w.anySlotVisible() && (playing || wantMarquee || wantVinyl)
 	desiredMs := uintptr(180)
 	if wantMarquee || wantVinyl {
 		desiredMs = 45
@@ -597,12 +612,16 @@ func (w *MediaWidget) HandleTaskbarCreated() {
 // EnsureAboveTaskbar immediately verifies and repairs Z-order relative to the taskbar
 // without redrawing or moving the window unless needed.
 func (w *MediaWidget) EnsureAboveTaskbar() {
-	if w == nil || !w.enabled || w.hiddenFS || w.dragging {
+	if w == nil || !w.enabled || w.anyDragging() {
 		return
 	}
-	ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	if !w.hiddenFS && isWinVisible(w.hwnd) {
+		ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	}
 	for _, p := range w.peers {
-		ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+		if !p.hiddenFS && isWinVisible(p.hwnd) {
+			ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+		}
 	}
 }
 
@@ -786,7 +805,13 @@ func (w *MediaWidget) hitTestBtn(mx, my, cw, ch, s float32, compact bool) string
 	return w.hitTestBtnOriented(mx, my, cw, ch, s, compact, false)
 }
 
-func (w *MediaWidget) hitTestBtnOriented(mx, my, cw, ch, s float32, compact, vertical bool) string {
+func (w *MediaWidget) hitTestBtnOriented(mx, my, cw, ch, s float32, compact, vertical bool, micBadgeR ...rectF) string {
+	if len(micBadgeR) > 0 {
+		mr := micBadgeR[0]
+		if mr.W > 0 && mr.H > 0 && (hitArea{R: mr}).contains(mx, my) {
+			return "mic_mute"
+		}
+	}
 	prevR, playR, nextR := w.buttonRectsOriented(cw, ch, s, compact, vertical)
 	if !compact && prevR.W > 0 && (hitArea{R: prevR}).contains(mx, my) {
 		return "prev"
@@ -1413,7 +1438,7 @@ func (w *MediaWidget) showContextMenu(hwnd uintptr) {
 	appendItem(mfString, cmdMediaResetPos, tr.MenuResetMediaPos)
 	appendItem(mfSeparator, 0, "")
 	appendItem(mfString, cmdMediaSettings, tr.MenuSettings)
-	appendItem(mfString, cmdMediaHide, tr.HideDevice)
+	appendItem(mfString, cmdMediaHide, tr.HideFromTaskbar)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -1503,7 +1528,7 @@ func (w *MediaWidget) handleClick(mx, my float32, cw, ch int32, winX, winY int32
 		}
 		return
 	}
-	btn := w.hitTestBtnOriented(mx, my, float32(cw), float32(ch), s, compact, edge.isVertical())
+	btn := w.hitTestBtnOriented(mx, my, float32(cw), float32(ch), s, compact, edge.isVertical(), micBadgeR)
 	switch btn {
 	case "prev":
 		if w.mediaMgr != nil {
@@ -1615,7 +1640,7 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 					}
 				}
 			} else {
-				btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact() || peer.autoCompact, peer.edge.isVertical())
+				btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact() || peer.autoCompact, peer.edge.isVertical(), peer.micBadgeR)
 				needRedraw := !peer.hovered || peer.hoverBtn != btn
 				peer.hovered = true
 				peer.hoverBtn = btn
@@ -1648,7 +1673,7 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			if w.mediaMgr != nil {
 				sn := w.mediaMgr.Snapshot()
 				if sn.HasMedia() {
-					btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact() || peer.autoCompact, peer.edge.isVertical())
+					btn := w.hitTestBtnOriented(mx, my, float32(peer.curW), float32(peer.curH), peer.scale, w.isCompact() || peer.autoCompact, peer.edge.isVertical(), peer.micBadgeR)
 					if btn == "prev" || btn == "play" || btn == "next" {
 						peer.pressedBtn = btn
 						w.updatePeerSurface(peer, sn)
@@ -1759,7 +1784,7 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				}
 			}
 		} else {
-			btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact() || w.autoCompact, w.edge.isVertical())
+			btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact() || w.autoCompact, w.edge.isVertical(), w.micBadgeR)
 			needRedraw := !w.hovered || w.hoverBtn != btn
 			w.hovered = true
 			w.hoverBtn = btn
@@ -1792,7 +1817,7 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		if w.mediaMgr != nil {
 			sn := w.mediaMgr.Snapshot()
 			if sn.HasMedia() {
-				btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact() || w.autoCompact, w.edge.isVertical())
+				btn := w.hitTestBtnOriented(mx, my, float32(w.curW), float32(w.curH), w.scale, w.isCompact() || w.autoCompact, w.edge.isVertical(), w.micBadgeR)
 				if btn == "prev" || btn == "play" || btn == "next" {
 					w.pressedBtn = btn
 					w.updateLayeredSurface(sn)
@@ -1874,9 +1899,13 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				if w.isVinylMode() {
 					w.vinyl.step(playing, time.Now())
 				}
-				w.updateLayeredSurface(sn)
+				if isWinVisible(w.hwnd) {
+					w.updateLayeredSurface(sn)
+				}
 				for _, p := range w.peers {
-					w.updatePeerSurface(p, sn)
+					if isWinVisible(p.hwnd) {
+						w.updatePeerSurface(p, sn)
+					}
 				}
 				w.syncAnimTimer(playing)
 			}

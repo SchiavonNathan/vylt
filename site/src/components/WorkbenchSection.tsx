@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BellOff,
   BellRing,
   Check,
   Cpu,
   Disc3,
+  Flame,
   Gamepad2,
   HardDrive,
   Headphones,
@@ -19,12 +20,15 @@ import {
   Music2,
   Pause,
   Play,
+  Plus,
+  RotateCcw,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Speaker,
   Sun,
   Thermometer,
+  Timer,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -35,10 +39,40 @@ interface WorkbenchSectionProps {
   t: Translation['workbench'];
 }
 
-type DeckMode = 'battery' | 'media' | 'hardware';
+type DeckMode = 'battery' | 'media' | 'hardware' | 'study';
 type AudioPane = 'outputs' | 'inputs' | 'mixer';
 type MetricKey = 'cpu' | 'ram' | 'gpu' | 'vram' | 'ssd';
 type OsdKind = 'mic_muted' | 'mic_live' | 'output' | 'input' | 'media';
+type StudyPresetId = 'classic' | 'deep' | 'sprint';
+type StudyPhase = 'focus' | 'short_break' | 'long_break';
+
+interface StudyTask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+const STUDY_PRESETS: Record<StudyPresetId, { focusMin: number; shortMin: number; longMin: number }> = {
+  classic: { focusMin: 25, shortMin: 5, longMin: 15 },
+  deep: { focusMin: 50, shortMin: 10, longMin: 20 },
+  sprint: { focusMin: 15, shortMin: 3, longMin: 10 },
+};
+
+const WEEK_HISTORY = [
+  { day: 'S', mins: 50 },
+  { day: 'T', mins: 75 },
+  { day: 'Q', mins: 45 },
+  { day: 'Q', mins: 100 },
+  { day: 'S', mins: 60 },
+  { day: 'S', mins: 85 },
+];
+
+function formatTimer(totalSec: number): string {
+  const safe = Math.max(0, totalSec);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 const SESSIONS = [
   { id: 'spotify' as const, label: 'Spotify', track: 'Midnight City', artist: "M83 · Hurry Up, We're Dreaming", cur: '1:42', dur: '4:03' },
@@ -106,12 +140,125 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
   const [metrics, setMetrics] = useState<Record<MetricKey, boolean>>({
     cpu: true, ram: true, gpu: true, vram: true, ssd: true,
   });
-  const [osd, setOsd] = useState<{ kind: OsdKind; seq: number }>({ kind: 'mic_muted', seq: 0 });
-  const [osdOutIdx, setOsdOutIdx] = useState(0);
-  const [osdInIdx, setOsdInIdx] = useState(0);
+  const [osd, setOsd] = useState<{ kind: OsdKind; seq: number }>({ kind: 'mic_live', seq: 0 });
+
+  // Pomodoro & Study Hub state
+  const [studyPreset, setStudyPreset] = useState<StudyPresetId>('classic');
+  const [studyPhase, setStudyPhase] = useState<StudyPhase>('focus');
+  const [studyRunning, setStudyRunning] = useState(false);
+  const [studyTotalSec, setStudyTotalSec] = useState(25 * 60);
+  const [studyRemainingSec, setStudyRemainingSec] = useState(25 * 60);
+  const [studyCycle, setStudyCycle] = useState(3);
+  const [completedBlocks, setCompletedBlocks] = useState(3);
+  const [todayFocusMin, setTodayFocusMin] = useState(75);
+  const [studyDnd, setStudyDnd] = useState(true);
+  const [studyTasks, setStudyTasks] = useState<StudyTask[]>(() => [
+    { id: 't1', title: t.study.defaultTasks[0], done: false },
+    { id: 't2', title: t.study.defaultTasks[1], done: false },
+    { id: 't3', title: t.study.defaultTasks[2], done: true },
+  ]);
+  const [activeTaskId, setActiveTaskId] = useState('t1');
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+
+  useEffect(() => {
+    setStudyTasks((prev) =>
+      prev.map((item) => {
+        if (item.id === 't1') return { ...item, title: t.study.defaultTasks[0] };
+        if (item.id === 't2') return { ...item, title: t.study.defaultTasks[1] };
+        if (item.id === 't3') return { ...item, title: t.study.defaultTasks[2] };
+        return item;
+      }),
+    );
+  }, [t.study.defaultTasks]);
+
+  const advanceStudyPhase = (countedAsDone: boolean) => {
+    const presetCfg = STUDY_PRESETS[studyPreset];
+    if (studyPhase === 'focus') {
+      if (countedAsDone) {
+        setCompletedBlocks((b) => b + 1);
+        setTodayFocusMin((m) => m + presetCfg.focusMin);
+      }
+      const nextPhase: StudyPhase = studyCycle >= 4 ? 'long_break' : 'short_break';
+      const nextSecs = (nextPhase === 'long_break' ? presetCfg.longMin : presetCfg.shortMin) * 60;
+      setStudyPhase(nextPhase);
+      setStudyTotalSec(nextSecs);
+      setStudyRemainingSec(nextSecs);
+    } else {
+      const nextSecs = presetCfg.focusMin * 60;
+      setStudyPhase('focus');
+      setStudyCycle((c) => (c >= 4 ? 1 : c + 1));
+      setStudyTotalSec(nextSecs);
+      setStudyRemainingSec(nextSecs);
+    }
+  };
+
+  useEffect(() => {
+    if (!studyRunning) return;
+    const id = window.setInterval(() => {
+      setStudyRemainingSec((prev) => {
+        if (prev <= 1) {
+          advanceStudyPhase(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [studyRunning, studyPhase, studyPreset, studyCycle]);
+
+  const selectStudyPreset = (preset: StudyPresetId) => {
+    const secs = STUDY_PRESETS[preset].focusMin * 60;
+    setStudyPreset(preset);
+    setStudyPhase('focus');
+    setStudyRunning(false);
+    setStudyTotalSec(secs);
+    setStudyRemainingSec(secs);
+  };
+
+  const resetStudyTimer = () => {
+    const cfg = STUDY_PRESETS[studyPreset];
+    const secs =
+      (studyPhase === 'focus'
+        ? cfg.focusMin
+        : studyPhase === 'short_break'
+          ? cfg.shortMin
+          : cfg.longMin) * 60;
+    setStudyRunning(false);
+    setStudyTotalSec(secs);
+    setStudyRemainingSec(secs);
+  };
+
+  const extendStudyTimer = () => {
+    setStudyTotalSec((prev) => prev + 5 * 60);
+    setStudyRemainingSec((prev) => prev + 5 * 60);
+  };
+
+  const addStudyTask = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newTaskTitle.trim();
+    if (!trimmed) return;
+    const id = `t-${Date.now()}`;
+    setStudyTasks((prev) => [{ id, title: trimmed, done: false }, ...prev]);
+    setActiveTaskId(id);
+    setNewTaskTitle('');
+  };
+
+  const toggleStudyTask = (id: string) => {
+    setStudyTasks((prev) => prev.map((task) => (task.id === id ? { ...task, done: !task.done } : task)));
+  };
+
+  const activeTask = studyTasks.find((task) => task.id === activeTaskId) ?? studyTasks[0];
+  const studyPhaseLabel =
+    studyPhase === 'focus'
+      ? t.study.phaseFocus
+      : studyPhase === 'short_break'
+        ? t.study.phaseShortBreak
+        : t.study.phaseLongBreak;
+  const studyProgress = studyTotalSec > 0 ? Math.min(1, Math.max(0, 1 - studyRemainingSec / studyTotalSec)) : 0;
+  const goalPct = Math.min(100, Math.round((completedBlocks / 4) * 100));
 
   // Derived battery values
-  const mood: Exclude<BentoBotMood, 'media'> = gameMode
+  const mood: Exclude<BentoBotMood, 'media' | 'focus'> = gameMode
     ? 'game'
     : isCharging
       ? 'charging'
@@ -162,10 +309,10 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
       setMicMuted(next);
       setOsd((p) => ({ kind: next ? 'mic_muted' : 'mic_live', seq: p.seq + 1 }));
     } else if (id === 'cycle_output') {
-      setOsdOutIdx((p) => (p + 1) % OUTPUTS.length);
+      setOutIdx((p) => (p + 1) % OUTPUTS.length);
       setOsd((p) => ({ kind: 'output', seq: p.seq + 1 }));
     } else if (id === 'cycle_input') {
-      setOsdInIdx((p) => (p + 1) % INPUTS.length);
+      setInIdx((p) => (p + 1) % INPUTS.length);
       setOsd((p) => ({ kind: 'input', seq: p.seq + 1 }));
     } else {
       setOsd((p) => ({ kind: 'media', seq: p.seq + 1 }));
@@ -173,19 +320,22 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
   };
 
   const osdView = (() => {
+    const ActiveOutIcon = OUTPUTS[outIdx].icon;
     switch (osd.kind) {
       case 'mic_muted':
-        return { title: t.hardware.osdMicMuted, sub: INPUTS[osdInIdx].name, badge: 'Ctrl+Alt+M', icon: <MicOff size={15} /> };
+        return { title: t.hardware.osdMicMuted, sub: INPUTS[inIdx].name, badge: 'Ctrl+Alt+M', icon: <MicOff size={15} /> };
       case 'mic_live':
-        return { title: t.hardware.osdMicLive, sub: INPUTS[osdInIdx].name, badge: 'Ctrl+Alt+M', icon: <Mic size={15} /> };
+        return { title: t.hardware.osdMicLive, sub: INPUTS[inIdx].name, badge: 'Ctrl+Alt+M', icon: <Mic size={15} /> };
       case 'output':
-        return { title: OUTPUTS[osdOutIdx].name, sub: t.hardware.osdOutput, badge: OUTPUTS[osdOutIdx].batt ?? 'Line Out', icon: <Headphones size={15} /> };
+        return { title: OUTPUTS[outIdx].name, sub: t.hardware.osdOutput, badge: OUTPUTS[outIdx].batt ?? 'Line Out', icon: <ActiveOutIcon size={15} /> };
       case 'input':
-        return { title: INPUTS[osdInIdx].name, sub: t.hardware.osdInput, badge: 'Input', icon: <Mic size={15} /> };
+        return { title: INPUTS[inIdx].name, sub: t.hardware.osdInput, badge: 'Input', icon: <Mic size={15} /> };
       case 'media':
         return { title: t.hardware.osdMedia, sub: t.hardware.osdMediaSub, badge: 'Ctrl+Alt+P', icon: <Music2 size={15} /> };
     }
   })();
+
+  const compactHasPrimary = metrics.cpu || metrics.ram || metrics.gpu;
 
   return (
     <section id="bancada" className="band-dark">
@@ -200,8 +350,8 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
           </div>
 
           {/* Physical-feeling Mode Selector */}
-          <div className="deck-switcher" role="tablist" aria-label="Interactive modules">
-            {(['battery', 'media', 'hardware'] as DeckMode[]).map((mode, idx) => (
+          <div className="deck-switcher" role="tablist" aria-label={t.ariaModules}>
+            {(['battery', 'media', 'hardware', 'study'] as DeckMode[]).map((mode, idx) => (
               <button
                 key={mode}
                 type="button"
@@ -442,7 +592,7 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                     <button
                       type="button"
                       className="tr-btn"
-                      aria-label="Previous"
+                      aria-label={t.media.ariaPrevious}
                       onClick={() => setSessionId(sessionId === 'spotify' ? 'chrome' : 'spotify')}
                     >
                       <SkipBack size={16} />
@@ -450,7 +600,7 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                     <button
                       type="button"
                       className="tr-play"
-                      aria-label={playing ? 'Pause' : 'Play'}
+                      aria-label={playing ? t.media.ariaPause : t.media.ariaPlay}
                       onClick={() => setPlaying((p) => !p)}
                     >
                       {playing ? <Pause size={17} /> : <Play size={17} />}
@@ -458,7 +608,7 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                     <button
                       type="button"
                       className="tr-btn"
-                      aria-label="Next"
+                      aria-label={t.media.ariaNext}
                       onClick={() => setSessionId(sessionId === 'spotify' ? 'chrome' : 'spotify')}
                     >
                       <SkipForward size={16} />
@@ -497,7 +647,7 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                       max={100}
                       value={masterVol}
                       onChange={(e) => setMasterVol(Number(e.target.value))}
-                      className="tactile-slider tactile-slider--dark"
+                      className="tactile-slider"
                       aria-label={t.media.masterVol}
                     />
                     <span>{masterVol}%</span>
@@ -535,7 +685,7 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                               const v = Number(e.target.value);
                               setAppVols((prev) => prev.map((a) => (a.id === app.id ? { ...a, val: v } : a)));
                             }}
-                            className="tactile-slider tactile-slider--dark"
+                            className="tactile-slider"
                             aria-label={`${app.name} volume`}
                           />
                         </div>
@@ -578,7 +728,7 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                             setMicMuted(false);
                             setMicGain(Number(e.target.value));
                           }}
-                          className="tactile-slider tactile-slider--dark"
+                          className="tactile-slider"
                           aria-label={t.media.micGain}
                         />
                       </div>
@@ -663,8 +813,8 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                       {showTemps && <b>{hw.gpuTemp}°C</b>}
                     </div>
                     <div className="hw-gpu-line">
-                      <span>GPU <strong>{hw.gpuPct}%</strong></span>
-                      <span>VRAM <strong>{hw.vramSub}</strong></span>
+                      <span className={!metrics.gpu ? 'is-dim' : ''}>GPU <strong>{hw.gpuPct}%</strong></span>
+                      <span className={!metrics.vram ? 'is-dim' : ''}>VRAM <strong>{hw.vramSub}</strong></span>
                       <em>{hw.gpuMeta}</em>
                     </div>
                   </div>
@@ -693,8 +843,8 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                       <Monitor size={12} aria-hidden="true" /> {hw.gpuPct}% {showTemps && `${hw.gpuTemp}°C`}
                     </span>
                   )}
-                  {!hwCompact && metrics.vram && <span className="tb-val">VRAM {hw.vramPct}%</span>}
-                  {!hwCompact && metrics.ssd && <span className="tb-val tb-val--amber">SSD {hw.ssd1}°C</span>}
+                  {(!hwCompact || !compactHasPrimary) && metrics.vram && <span className="tb-val">VRAM {hw.vramPct}%</span>}
+                  {(!hwCompact || !compactHasPrimary) && metrics.ssd && <span className="tb-val tb-val--amber">SSD {hw.ssd1}°C</span>}
                 </div>
               </div>
 
@@ -732,6 +882,213 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                       <span className="osd-chip-tag">{osdView.badge}</span>
                     </div>
                     <p className="osd-foot">{t.hardware.sensorNote}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {deck === 'study' && (
+            <div className="deck-body deck-body--split">
+              {/* Left: Pomodoro Controls, Presets, Study Checklist & DND */}
+              <div className="deck-controls">
+                <div className="ctrl-row-head">
+                  <span>{t.study.presetLabel}</span>
+                  <span className="oled-pill oled-pill--violet">{studyPhaseLabel} · #{studyCycle}/4</span>
+                </div>
+
+                <div className="preset-strip">
+                  {(['classic', 'deep', 'sprint'] as StudyPresetId[]).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={studyPreset === preset ? 'is-on' : ''}
+                      onClick={() => selectStudyPreset(preset)}
+                    >
+                      {t.study.presets[preset]}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="study-timer-panel">
+                  <div className="study-clock-big">{formatTimer(studyRemainingSec)}</div>
+                  <div className="study-actions">
+                    <button
+                      type="button"
+                      className="study-btn-primary"
+                      onClick={() => setStudyRunning((r) => !r)}
+                    >
+                      {studyRunning ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
+                      <span>{studyRunning ? t.study.pause : t.study.play}</span>
+                    </button>
+                    <button type="button" className="study-btn" onClick={resetStudyTimer} title={t.study.reset}>
+                      <RotateCcw size={14} aria-hidden="true" />
+                      <span>{t.study.reset}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="study-btn"
+                      onClick={() => advanceStudyPhase(false)}
+                      title={t.study.skip}
+                    >
+                      <SkipForward size={14} aria-hidden="true" />
+                      <span>{t.study.skip}</span>
+                    </button>
+                    <button type="button" className="study-btn" onClick={extendStudyTimer}>
+                      <span>{t.study.plusFive}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="study-tasks-box">
+                  <div className="ctrl-row-head">
+                    <span>{t.study.tasksTitle}</span>
+                    <strong>{studyTasks.filter((task) => task.done).length}/{studyTasks.length}</strong>
+                  </div>
+
+                  <form className="study-add-form" onSubmit={addStudyTask}>
+                    <input
+                      type="text"
+                      value={newTaskTitle}
+                      onChange={(e) => setNewTaskTitle(e.target.value)}
+                      placeholder={t.study.taskPlaceholder}
+                      aria-label={t.study.taskPlaceholder}
+                    />
+                    <button type="submit" aria-label={t.study.addTask}>
+                      <Plus size={14} aria-hidden="true" />
+                      <span>{t.study.addTask}</span>
+                    </button>
+                  </form>
+
+                  <div className="study-task-list">
+                    {studyTasks.map((task) => {
+                      const isActive = task.id === activeTaskId;
+                      return (
+                        <div
+                          key={task.id}
+                          className={`study-task-item ${isActive ? 'is-active' : ''} ${task.done ? 'is-done' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className={`study-check ${task.done ? 'is-checked' : ''}`}
+                            aria-pressed={task.done}
+                            aria-label={task.title}
+                            onClick={() => toggleStudyTask(task.id)}
+                          >
+                            {task.done && <Check size={11} aria-hidden="true" />}
+                          </button>
+                          <button
+                            type="button"
+                            className="study-task-select"
+                            onClick={() => setActiveTaskId(task.id)}
+                          >
+                            <span>{task.title}</span>
+                            {isActive && <em className="study-active-pill">{t.study.activeBadge}</em>}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="study-dnd-row">
+                  <div>
+                    <strong>{t.study.dndLabel}</strong>
+                    <p>{t.study.dndHint}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`game-switch ${studyDnd ? 'is-on' : ''}`}
+                    aria-pressed={studyDnd}
+                    onClick={() => setStudyDnd((v) => !v)}
+                  >
+                    <BellOff size={12} aria-hidden="true" />
+                    <span>{studyDnd ? t.study.dndOn : t.study.dndOff}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: Live Study Flyout Preview + Pomodoro Taskbar Island */}
+              <div className="deck-stage">
+                <div className="mini-flyout mini-flyout--study">
+                  <div className="mf-head">
+                    <span className="mf-brand">
+                      <VyltMark size={20} mood="focus" /> {t.study.flyoutTitle}
+                    </span>
+                    <span className="mf-chip">{studyDnd ? 'DND ON' : 'DND OFF'}</span>
+                  </div>
+
+                  <div className="study-flyout-ring">
+                    <div className="hf-ring-wrap" aria-hidden="true">
+                      <svg viewBox="0 0 88 88" width="88" height="88" className="hf-ring-svg">
+                        <circle cx="44" cy="44" r="37" className="hf-ring-bg" />
+                        <circle
+                          cx="44"
+                          cy="44"
+                          r="37"
+                          className="hf-ring-fg"
+                          strokeDasharray={232.48}
+                          strokeDashoffset={232.48 * (1 - studyProgress)}
+                        />
+                      </svg>
+                      <span className="hf-ring-time">{formatTimer(studyRemainingSec)}</span>
+                    </div>
+                    <div className="study-flyout-meta">
+                      <span className="hf-study-phase">{studyPhaseLabel}</span>
+                      <strong>{activeTask ? activeTask.title : t.study.defaultTasks[0]}</strong>
+                      <div className="study-flyout-stats">
+                        <span><Flame size={12} className="c-amber" aria-hidden="true" /> 5d {t.study.streakLabel}</span>
+                        <span>{completedBlocks}/4 {t.study.goalLabel}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="study-goal-bar">
+                    <div className="study-goal-head">
+                      <span>{t.study.goalLabel}</span>
+                      <strong>{goalPct}%</strong>
+                    </div>
+                    <div className="mf-bar">
+                      <span className="mf-fill mf-fill--violet" style={{ width: `${goalPct}%` }} />
+                    </div>
+                  </div>
+
+                  <div className="study-week-box">
+                    <div className="study-goal-head">
+                      <span>{t.study.weekLabel}</span>
+                      <strong>{todayFocusMin} min</strong>
+                    </div>
+                    <div className="study-week-bars" aria-hidden="true">
+                      {[...WEEK_HISTORY, { day: 'D', mins: todayFocusMin }].map((entry, idx, arr) => {
+                        const pct = Math.min(100, Math.max(12, Math.round((entry.mins / 120) * 100)));
+                        const isToday = idx === arr.length - 1;
+                        return (
+                          <div key={idx} className={`sw-col ${isToday ? 'is-today' : ''}`}>
+                            <span className="sw-track">
+                              <i style={{ height: `${pct}%` }} />
+                            </span>
+                            <em>{entry.day}</em>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="deck-tb-wrap">
+                  <span className="deck-tb-cap">{t.study.taskbarLabel}</span>
+                  <div className="deck-tb">
+                    <VyltMark size={15} mood="focus" />
+                    <span className="tb-sep" aria-hidden="true" />
+                    <span className="tb-val tb-val--violet">
+                      <Timer size={12} aria-hidden="true" /> {formatTimer(studyRemainingSec)}
+                    </span>
+                    <span className="tb-val">{studyPhaseLabel}</span>
+                    {studyDnd && (
+                      <span className="tb-val tb-val--violet">
+                        <BellOff size={11} aria-hidden="true" /> DND
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

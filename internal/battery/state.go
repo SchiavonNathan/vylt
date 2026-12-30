@@ -89,15 +89,61 @@ func sanitizeDischargeTrace(in []Sample) []Sample {
 	return out
 }
 
+func marshalStateFile(sf *StateFile) ([]byte, error) {
+	if sf == nil {
+		return nil, nil
+	}
+	return json.MarshalIndent(sf, "", "  ")
+}
+
+func writeStateFileAtomic(dir string, data []byte) error {
+	if dir == "" || len(data) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "state.json.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	dst := filepath.Join(dir, "state.json")
+	var renameErr error
+	for i := 0; i < 4; i++ {
+		renameErr = os.Rename(tmp, dst)
+		if renameErr == nil {
+			return nil
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	return renameErr
+}
+
 func saveStateFile(dir string, sf *StateFile) {
 	if dir == "" || sf == nil {
 		return
 	}
-	data, err := json.MarshalIndent(sf, "", "  ")
+	data, err := marshalStateFile(sf)
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(dir, "state.json"), data, 0o644)
+	_ = writeStateFileAtomic(dir, data)
 }
 
 type sampleResult struct {

@@ -30,6 +30,7 @@ var (
 
 var (
 	modAdvapi32          = syscall.NewLazyDLL("advapi32.dll")
+	procRegCreateKeyExW  = modAdvapi32.NewProc("RegCreateKeyExW")
 	procRegOpenKeyExW    = modAdvapi32.NewProc("RegOpenKeyExW")
 	procRegQueryValueExW = modAdvapi32.NewProc("RegQueryValueExW")
 	procRegSetValueExW   = modAdvapi32.NewProc("RegSetValueExW")
@@ -130,7 +131,25 @@ func SetEnabledForPath(exePath string, enable bool) error {
 	valName, _ := syscall.UTF16PtrFromString(valueName)
 
 	var hKey uintptr
-	r, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey)))
+	var r uintptr
+	if enable {
+		r, _, _ = procRegCreateKeyExW.Call(
+			hkeyCurrentUser,
+			uintptr(unsafe.Pointer(subKey)),
+			0,
+			0,
+			0,
+			keySetValue,
+			0,
+			uintptr(unsafe.Pointer(&hKey)),
+			0,
+		)
+	} else {
+		r, _, _ = procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey)))
+		if r == 2 { // ERROR_FILE_NOT_FOUND
+			return nil
+		}
+	}
 	if r != 0 {
 		return syscall.Errno(r)
 	}
@@ -146,7 +165,10 @@ func SetEnabledForPath(exePath string, enable bool) error {
 	}
 
 	cmd := `"` + exePath + `"`
-	data, _ := syscall.UTF16FromString(cmd)
+	data, err := syscall.UTF16FromString(cmd)
+	if err != nil {
+		return err
+	}
 	r, _, _ = procRegSetValueExW.Call(
 		hKey,
 		uintptr(unsafe.Pointer(valName)),

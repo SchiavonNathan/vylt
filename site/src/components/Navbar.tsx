@@ -31,6 +31,15 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen]);
+
   const items = [
     { id: 'visao-geral', label: t.overview },
     { id: 'bancada', label: t.workbench },
@@ -41,7 +50,7 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
 
   return (
     <header className="nav-wrap">
-      <nav className="nav-glass" aria-label="Main navigation">
+      <nav className="nav-glass" aria-label={t.ariaNav}>
         <a href="#hero" className="brand-lockup">
           <span className="brand-badge">
             <VyltMark size={20} />
@@ -51,21 +60,23 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
 
         <div className="nav-links" role="list">
           {items.map((item) => (
-            <a
-              key={item.id}
-              href={`#${item.id}`}
-              className={`nav-link ${activeId === item.id ? 'is-active' : ''}`}
-            >
-              {item.label}
-            </a>
+            <span key={item.id} role="listitem">
+              <a
+                href={`#${item.id}`}
+                className={`nav-link ${activeId === item.id ? 'is-active' : ''}`}
+              >
+                {item.label}
+              </a>
+            </span>
           ))}
         </div>
 
         <div className="nav-right">
-          <div className="lang-pill" role="group" aria-label="Language switcher">
+          <div className="lang-pill" role="group" aria-label={t.ariaLang}>
             <button
               type="button"
               className={lang === 'pt' ? 'is-on' : ''}
+              aria-pressed={lang === 'pt'}
               onClick={() => onChangeLang('pt')}
             >
               PT
@@ -73,6 +84,7 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
             <button
               type="button"
               className={lang === 'en' ? 'is-on' : ''}
+              aria-pressed={lang === 'en'}
               onClick={() => onChangeLang('en')}
             >
               EN
@@ -98,8 +110,9 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
           <button
             type="button"
             className="nav-burger"
-            aria-label="Toggle menu"
+            aria-label={t.ariaToggleMenu}
             aria-expanded={mobileOpen}
+            aria-controls="mobile-nav-drawer"
             onClick={() => setMobileOpen((v) => !v)}
           >
             {mobileOpen ? <X size={18} /> : <Menu size={18} />}
@@ -108,7 +121,7 @@ export const Navbar: React.FC<NavbarProps> = ({ lang, onChangeLang, t }) => {
       </nav>
 
       {mobileOpen && (
-        <div className="nav-drawer">
+        <div id="mobile-nav-drawer" className="nav-drawer">
           {items.map((item) => (
             <a
               key={item.id}

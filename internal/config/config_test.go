@@ -166,3 +166,127 @@ func TestStoreWidgetLayoutHelpersAndDeviceLinks(t *testing.T) {
 		t.Fatalf("expected unlinked bt-a, got %q", got)
 	}
 }
+
+func TestLoadFromDirNonExistentVsReadError(t *testing.T) {
+	// Fresh dir: config.json does not exist -> firstRun=true and file is created
+	freshDir := t.TempDir()
+	freshStore := LoadFromDir(freshDir)
+	if !freshStore.IsFirstRun() {
+		t.Fatal("expected IsFirstRun=true when config.json does not exist")
+	}
+	if _, err := os.Stat(filepath.Join(freshDir, "config.json")); err != nil {
+		t.Fatalf("expected config.json to be created on first run: %v", err)
+	}
+
+	// Non-NotExist read error (e.g. config.json path is a directory) must NOT mark firstRun or overwrite it
+	errDir := t.TempDir()
+	cfgPath := filepath.Join(errDir, "config.json")
+	if err := os.Mkdir(cfgPath, 0o755); err != nil {
+		t.Fatalf("mkdir config.json: %v", err)
+	}
+	sentinel := filepath.Join(cfgPath, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	errStore := LoadFromDir(errDir)
+	if errStore.IsFirstRun() {
+		t.Fatal("expected IsFirstRun=false on non-ErrNotExist read error")
+	}
+	if !errStore.Get().OnboardingDone {
+		t.Fatal("expected OnboardingDone to remain default true on non-ErrNotExist read error")
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("expected existing path not to be overwritten: %v", err)
+	}
+}
+
+func TestStoreStudyConfigAndLayout(t *testing.T) {
+	dir := t.TempDir()
+	store := LoadFromDir(dir)
+
+	// Verify defaults
+	cfg := store.Get()
+	if !cfg.StudyWidget || cfg.StudyCompact || cfg.StudyPreset != "classic" ||
+		cfg.StudyFocusMin != 25 || cfg.StudyShortBreakMin != 5 || cfg.StudyLongBreakMin != 15 ||
+		cfg.StudyCycles != 4 || cfg.StudyDailyGoal != 4 || cfg.StudyAutoStart ||
+		!cfg.StudySound || !cfg.StudyDND || cfg.StudyMuteMic || cfg.StudyWidgetX != -1 {
+		t.Fatalf("unexpected Study defaults: %+v", cfg)
+	}
+	if store.HasCustomStudyPos() {
+		t.Fatal("expected HasCustomStudyPos false by default")
+	}
+
+	// Mutators & clamping
+	_ = store.SetStudyWidget(false)
+	_ = store.SetStudyCompact(true)
+	_ = store.SetStudyPreset("deep", 200, 0, 99, 1)
+	_ = store.SetStudyDailyGoal(99)
+	_ = store.SetStudyAutoStart(true)
+	_ = store.SetStudySound(false)
+	_ = store.SetStudyDND(false)
+	_ = store.SetStudyMuteMic(true)
+	_ = store.SetHotkeyPomodoro("Ctrl+Alt+P")
+	_ = store.SetHotkeyOpenStudy("Ctrl+Alt+S")
+	_ = store.SetHotkeyStudyDND("Ctrl+Alt+D")
+
+	got := store.Get()
+	if got.StudyWidget || !got.StudyCompact || got.StudyPreset != "deep" ||
+		got.StudyFocusMin != 120 || got.StudyShortBreakMin != 1 || got.StudyLongBreakMin != 60 ||
+		got.StudyCycles != 2 || got.StudyDailyGoal != 16 || !got.StudyAutoStart ||
+		got.StudySound || got.StudyDND || !got.StudyMuteMic {
+		t.Fatalf("unexpected clamped/updated Study config: %+v", got)
+	}
+	if store.HotkeyFor("pomodoro") != "Ctrl+Alt+P" ||
+		store.HotkeyFor("open_study") != "Ctrl+Alt+S" ||
+		store.HotkeyFor("study_dnd") != "Ctrl+Alt+D" {
+		t.Fatalf("unexpected study hotkeys: %q %q %q",
+			store.HotkeyFor("pomodoro"), store.HotkeyFor("open_study"), store.HotkeyFor("study_dnd"))
+	}
+
+	// Layout helpers + deep-clone isolation
+	if store.StudyPeerX(2) != -1 {
+		t.Fatalf("expected unset StudyPeerX=-1, got %d", store.StudyPeerX(2))
+	}
+	_ = store.SetStudyPeerX(2, 420)
+	if store.StudyPeerX(2) != 420 {
+		t.Fatalf("expected StudyPeerX(2)=420, got %d", store.StudyPeerX(2))
+	}
+	_ = store.SetStudyAnchor(2, WidgetAnchor{Side: "left", OffsetLog: 64})
+	if a, ok := store.StudyAnchor(2); !ok || a.Side != "left" || a.OffsetLog != 64 {
+		t.Fatalf("unexpected StudyAnchor(2): %+v ok=%v", a, ok)
+	}
+	if !store.HasCustomStudyPos() {
+		t.Fatal("expected HasCustomStudyPos true")
+	}
+
+	// Verify deep clone isolation for StudyPeerX and StudyAnchors
+	snap := store.Get()
+	snap.StudyPeerX[2] = 9999
+	snap.StudyAnchors[2] = WidgetAnchor{Side: "right", OffsetLog: 999}
+	if store.StudyPeerX(2) != 420 {
+		t.Fatalf("StudyPeerX leaked mutation: %d", store.StudyPeerX(2))
+	}
+	if a, ok := store.StudyAnchor(2); !ok || a.Side != "left" || a.OffsetLog != 64 {
+		t.Fatalf("StudyAnchors leaked mutation: %+v ok=%v", a, ok)
+	}
+
+	_ = store.SetStudyPosPreset("right")
+	if store.Get().StudyPosPreset != "right" {
+		t.Fatalf("expected StudyPosPreset right, got %q", store.Get().StudyPosPreset)
+	}
+	_ = store.ResetStudyWidgetPos()
+	if store.HasCustomStudyPos() {
+		t.Fatal("expected ResetStudyWidgetPos to clear custom position")
+	}
+
+	// Reload from disk and verify persistence & sanitization
+	reloaded := LoadFromDir(dir)
+	if reloaded.IsFirstRun() {
+		t.Fatal("expected reloaded store not to be firstRun")
+	}
+	rc := reloaded.Get()
+	if rc.StudyPreset != "deep" || rc.StudyFocusMin != 120 || rc.StudyDailyGoal != 16 || rc.HotkeyPomodoro != "Ctrl+Alt+P" {
+		t.Fatalf("unexpected reloaded Study config: %+v", rc)
+	}
+}

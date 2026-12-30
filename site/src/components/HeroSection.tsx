@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpRight,
+  BellOff,
   Check,
   Cpu,
+  Flame,
   Gamepad2,
   HardDrive,
   Headphones,
@@ -21,6 +23,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Timer,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -33,7 +36,7 @@ interface HeroSectionProps {
   t: Translation['hero'];
 }
 
-type ActiveIsland = 'battery' | 'media' | 'hardware';
+type ActiveIsland = 'battery' | 'media' | 'hardware' | 'study';
 
 const BATTERY_BARS = [74, 70, 68, 65, 62, 58, 54, 49, 44, 39, 35];
 const CPU_BARS = [14, 16, 12, 18, 16, 14, 22, 18, 15, 16, 18, 14, 16, 14];
@@ -79,13 +82,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
         <div className="hero-meta-strip">
           <span>35+ {t.metaBrands}</span>
           <i aria-hidden="true" />
-          <span>~9 MB · Go puro</span>
+          <span>{t.metaFootprint}</span>
           <i aria-hidden="true" />
           <span>{t.metaLocal}</span>
         </div>
       </div>
 
-      {/* Signature Overlapping Nordic Aurora Stage + Interactive Flyout + Floating White Toast + 3-Island Taskbar */}
+      {/* Signature Overlapping Nordic Aurora Stage + Interactive Flyout + Floating White Toast + 4-Island Taskbar */}
       <div className="wrap hero-stage-outer">
         <div className="hero-stage">
           <div className="hero-aurora-frame">
@@ -95,7 +98,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
           <div className="hero-cluster">
             {/* Overlapping Vylt Flyout popping ABOVE the Aurora backdrop */}
             {island === 'battery' && (
-              <div className="hero-flyout" aria-label="Vylt Battery Flyout">
+              <div className="hero-flyout" aria-label={t.aria.batteryFlyout}>
                 <div className="hf-head">
                   <div className="hf-brand">
                     <VyltMark size={20} mood="idle" />
@@ -111,7 +114,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
                 <div className="hf-lowest">
                   <div className="hf-lowest-top">
                     <span className="hf-lowest-tag">
-                      <Mouse size={12} className="c-amber" aria-hidden="true" /> {t.flyout.lowest}
+                      <Mouse size={12} className="c-cyan" aria-hidden="true" /> {t.flyout.lowest}
                     </span>
                     <span className="hf-chip">⚡ ATK</span>
                   </div>
@@ -124,14 +127,14 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
                     </div>
                     <div className="hf-bars" aria-hidden="true">
                       {BATTERY_BARS.map((h, i) => (
-                        <span key={i} className="hf-bar hf-bar--amber">
+                        <span key={i} className="hf-bar hf-bar--cyan">
                           <i style={{ height: `${h}%` }} />
                         </span>
                       ))}
                     </div>
                   </div>
                   <div className="hf-track">
-                    <span className="hf-fill hf-fill--amber" style={{ width: '35%' }} />
+                    <span className="hf-fill hf-fill--cyan" style={{ width: '35%' }} />
                   </div>
                 </div>
 
@@ -220,7 +223,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
             )}
 
             {island === 'media' && (
-              <div className="hero-flyout" aria-label="Vylt Multimedia Flyout">
+              <div className="hero-flyout" aria-label={t.aria.mediaFlyout}>
                 <div className="hf-head">
                   <div className="hf-brand">
                     <VyltMark size={20} mood="media" />
@@ -233,7 +236,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
                   <div className="hf-media-top">
                     <div className="hf-cover" aria-hidden="true" />
                     <div className="hf-media-meta">
-                      <span className="hf-now-tag">NOW PLAYING</span>
+                      <span className="hf-now-tag">{t.flyout.nowPlaying}</span>
                       <strong>Midnight City</strong>
                       <span>M83 · Hurry Up, We&apos;re Dreaming</span>
                     </div>
@@ -251,7 +254,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
                     <button
                       type="button"
                       className="hf-play-btn"
-                      aria-label={playing ? 'Pause' : 'Play'}
+                      aria-label={playing ? t.aria.pause : t.aria.play}
                       onClick={() => setPlaying((v) => !v)}
                     >
                       {playing ? <Pause size={15} /> : <Play size={15} />}
@@ -297,7 +300,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
             )}
 
             {island === 'hardware' && (
-              <div className="hero-flyout" aria-label="Vylt Hardware Flyout">
+              <div className="hero-flyout" aria-label={t.aria.hardwareFlyout}>
                 <div className="hf-head">
                   <div className="hf-brand">
                     <VyltMark size={20} mood="charging" />
@@ -380,10 +383,81 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
               </div>
             )}
 
+            {island === 'study' && (
+              <div className="hero-flyout" aria-label={t.aria.studyFlyout}>
+                <div className="hf-head">
+                  <div className="hf-brand">
+                    <VyltMark size={20} mood="focus" />
+                    <strong>{t.stageTabs.study}</strong>
+                  </div>
+                  <span className="hf-chip">{t.flyout.studyCycle}</span>
+                </div>
+
+                <div className="hf-study-hero">
+                  <div className="hf-ring-wrap" aria-hidden="true">
+                    <svg viewBox="0 0 88 88" width="84" height="84" className="hf-ring-svg">
+                      <circle cx="44" cy="44" r="37" className="hf-ring-bg" />
+                      <circle
+                        cx="44"
+                        cy="44"
+                        r="37"
+                        className="hf-ring-fg"
+                        strokeDasharray={232.48}
+                        strokeDashoffset={58.12}
+                      />
+                    </svg>
+                    <span className="hf-ring-time">25:00</span>
+                  </div>
+                  <div className="hf-study-meta">
+                    <span className="hf-study-phase">{t.flyout.studyPhase}</span>
+                    <strong>{t.flyout.studyTask}</strong>
+                    <span>{t.flyout.studyGoal}</span>
+                  </div>
+                </div>
+
+                <div className="hf-grid">
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <span className="hf-hw-id"><Flame size={13} className="c-amber" aria-hidden="true" /> Streak</span>
+                      <span className="hf-chip">7d</span>
+                    </div>
+                    <div className="hf-name">{t.flyout.studyStreak}</div>
+                    <div className="hf-sub">100% local · study.json</div>
+                  </div>
+                  <div className="hf-card">
+                    <div className="hf-card-top">
+                      <span className="hf-hw-id"><BellOff size={13} className="c-violet" aria-hidden="true" /> DND</span>
+                      <span className="hf-chip">ON</span>
+                    </div>
+                    <div className="hf-name">{t.flyout.studyMode}</div>
+                    <div className="hf-sub">{t.flyout.studyModeOn}</div>
+                  </div>
+                </div>
+
+                <div className="hf-card hf-card--wide">
+                  <div className="hf-app-bar" style={{ marginTop: 0 }}>
+                    <div><span>{t.flyout.studyGoal}</span><strong>75%</strong></div>
+                    <div className="hf-track"><span className="hf-fill hf-fill--violet" style={{ width: '75%' }} /></div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Signature Floating Crisp White Windows 11 Notification Toast */}
             <div key={island} className="hero-toast" role="status">
               <div className="hero-toast-ico">
-                <VyltMark size={20} mood={island === 'media' ? 'media' : island === 'hardware' ? 'charging' : 'idle'} />
+                <VyltMark
+                  size={20}
+                  mood={
+                    island === 'study'
+                      ? 'focus'
+                      : island === 'media'
+                        ? 'media'
+                        : island === 'hardware'
+                          ? 'charging'
+                          : 'idle'
+                  }
+                />
               </div>
               <div className="hero-toast-body">
                 <div className="hero-toast-head">
@@ -395,11 +469,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
             </div>
           </div>
 
-          {/* Interactive 3-Island Windows 11 Taskbar at Base of Aurora Stage */}
-          <div className="hero-taskbar" aria-label="Interactive Windows 11 Taskbar">
+          {/* Interactive 4-Island Windows 11 Taskbar at Base of Aurora Stage */}
+          <div className="hero-taskbar" role="group" aria-label={t.aria.taskbar}>
             <button
               type="button"
               className={`htb-island htb-island--media ${island === 'media' ? 'is-active' : ''}`}
+              aria-pressed={island === 'media'}
               onClick={() => setIsland('media')}
             >
               <span className="htb-art" aria-hidden="true" />
@@ -409,7 +484,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
               </span>
               <span className="htb-ctrl" aria-hidden="true">
                 <SkipBack size={11} />
-                <Pause size={12} />
+                {playing ? <Pause size={12} /> : <Play size={12} />}
                 <SkipForward size={11} />
               </span>
               <span className="htb-hs-chip">
@@ -420,6 +495,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
             <button
               type="button"
               className={`htb-island htb-island--hw ${island === 'hardware' ? 'is-active' : ''}`}
+              aria-pressed={island === 'hardware'}
               onClick={() => setIsland('hardware')}
             >
               <span><Cpu size={12} className="c-cyan" aria-hidden="true" /> 9% <em>45°C</em></span>
@@ -429,12 +505,24 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
 
             <button
               type="button"
+              className={`htb-island htb-island--study ${island === 'study' ? 'is-active' : ''}`}
+              aria-pressed={island === 'study'}
+              onClick={() => setIsland('study')}
+            >
+              <Timer size={12} className="c-violet" aria-hidden="true" />
+              <span>25:00</span>
+              <em className="htb-study-tag">{t.stageTabs.study}</em>
+            </button>
+
+            <button
+              type="button"
               className={`htb-island htb-island--batt ${island === 'battery' ? 'is-active' : ''}`}
+              aria-pressed={island === 'battery'}
               onClick={() => setIsland('battery')}
             >
               <VyltMark size={15} />
               <span className="htb-sep" aria-hidden="true" />
-              <span className="c-amber"><Mouse size={12} aria-hidden="true" /> 35%</span>
+              <span className="c-cyan"><Mouse size={12} aria-hidden="true" /> 35%</span>
               <span className="c-cyan"><Headphones size={12} aria-hidden="true" /> 82% <Zap size={9} aria-hidden="true" /></span>
               <span className="c-emerald"><Keyboard size={12} aria-hidden="true" /> 100% <Check size={10} aria-hidden="true" /></span>
             </button>

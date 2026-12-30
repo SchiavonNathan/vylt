@@ -5,6 +5,7 @@ package media
 import (
 	"math"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -94,6 +95,13 @@ func callSimpleAudioSetMasterVolume(simpleVol uintptr, level float32) bool {
 	argPtrs := [2]*oleVariant{&vLevel, &vNullGUID}
 	var result oleVariant
 
+	var pinner runtime.Pinner
+	pinner.Pin(&vLevel)
+	pinner.Pin(&vNullGUID)
+	pinner.Pin(&argPtrs[0])
+	pinner.Pin(&argTypes[0])
+	defer pinner.Unpin()
+
 	oVft := uintptr(3) * unsafe.Sizeof(uintptr(0)) // ISimpleAudioVolume::SetMasterVolume
 	hr, _, _ := procDispCallFunc.Call(
 		simpleVol,
@@ -105,6 +113,11 @@ func callSimpleAudioSetMasterVolume(simpleVol uintptr, level float32) bool {
 		uintptr(unsafe.Pointer(&argPtrs[0])),
 		uintptr(unsafe.Pointer(&result)),
 	)
+	runtime.KeepAlive(&argTypes)
+	runtime.KeepAlive(&argPtrs)
+	runtime.KeepAlive(&vLevel)
+	runtime.KeepAlive(&vNullGUID)
+	runtime.KeepAlive(&result)
 	if hr != 0 {
 		return false
 	}

@@ -36,7 +36,7 @@
 
       <uap:VisualElements
         DisplayName="Vylt"
-        Description="Minimalist wireless peripheral battery monitor and media widget for Windows 11."
+        Description="Minimalist wireless peripheral battery monitor, media &amp; audio mixer, hardware monitor, and Pomodoro Study Hub for Windows 11."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

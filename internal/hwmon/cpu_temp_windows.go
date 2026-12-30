@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -116,7 +117,11 @@ func sampleHWiNFOCPUTemp() (float64, bool) {
 	hMutex, _, _ = procOpenMutexW.Call(synchronizeAccess, 0, uintptr(unsafe.Pointer(mutexName)))
 	if hMutex != 0 {
 		defer procCloseHandle.Call(hMutex)
-		if w, _, _ := procWaitForSingleObject.Call(hMutex, 15); w == 0 {
+		const (
+			waitObject0   = 0x00000000
+			waitAbandoned = 0x00000080
+		)
+		if w, _, _ := procWaitForSingleObject.Call(hMutex, 15); w == waitObject0 || w == waitAbandoned {
 			defer procReleaseMutex.Call(hMutex)
 		}
 	}
@@ -324,6 +329,8 @@ func openPawnIODevice() (uintptr, uint32) {
 		shareAll,
 		0,
 	)
+	runtime.KeepAlive(devUTF16)
+	runtime.KeepAlive(&us)
 	return h, uint32(st)
 }
 

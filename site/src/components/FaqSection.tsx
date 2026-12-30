@@ -35,12 +35,16 @@ export const FaqSection: React.FC<FaqSectionProps> = ({ t }) => {
           <div className="faq-list">
             {t.items.map((item, idx) => {
               const isOpen = openIdx === idx;
+              const btnId = `faq-trigger-${idx}`;
+              const panelId = `faq-panel-${idx}`;
               return (
                 <div key={idx} className={`faq-entry ${isOpen ? 'is-open' : ''}`}>
                   <button
+                    id={btnId}
                     type="button"
                     className="faq-trigger"
                     aria-expanded={isOpen}
+                    aria-controls={panelId}
                     onClick={() => setOpenIdx(isOpen ? null : idx)}
                   >
                     <span>{item.q}</span>
@@ -49,7 +53,7 @@ export const FaqSection: React.FC<FaqSectionProps> = ({ t }) => {
                     </span>
                   </button>
                   {isOpen && (
-                    <div className="faq-answer">
+                    <div id={panelId} className="faq-answer" role="region" aria-labelledby={btnId}>
                       <p>{item.a}</p>
                     </div>
                   )}

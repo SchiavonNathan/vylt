@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.7.1",
+    [string]$Version = "1.8.0",
     [switch]$SkipExeBuild,
     [string]$OutFile = ""
 )
@@ -25,11 +25,20 @@ try {
         Write-Host "Building Vylt.exe ($cleanVer)..." -ForegroundColor Cyan
         $env:CGO_ENABLED = "0"
         go run ./cmd/genicon
-        if (Get-Command windres -ErrorAction SilentlyContinue) {
+        if ($LASTEXITCODE -ne 0) { throw "cmd/genicon failed with exit code $LASTEXITCODE" }
+        $windres = Get-Command windres -ErrorAction SilentlyContinue
+        if (-not $windres -and (Test-Path "C:\msys64\mingw64\bin\windres.exe")) {
+            $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+            $windres = Get-Command windres -ErrorAction SilentlyContinue
+        }
+        if ($windres) {
             windres --preprocessor="gcc -E -xc-header -DRC_INVOKED" -i vylt.rc -O coff -o rsrc_windows_amd64.syso
+            if ($LASTEXITCODE -ne 0) { throw "windres failed with exit code $LASTEXITCODE" }
         }
         go build -trimpath -ldflags="-H=windowsgui -s -w -X vylt/internal/updater.CurrentVersion=$cleanVer" -o $exePath .
-        if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+        if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
+        $exeHash = (Get-FileHash -Algorithm SHA256 $exePath).Hash.ToLower()
+        "$exeHash  Vylt.exe" | Set-Content -Encoding ASCII "$exePath.sha256"
     }
 
     $wixVer = "6.0.2"
@@ -53,8 +62,16 @@ try {
 
     $wixCmd = Get-Command wix -ErrorAction SilentlyContinue
     $useLocalWix = $false
-    if (-not $wixCmd) {
+    if ($wixCmd) {
+        $globalWixVer = (& wix --version 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $globalWixVer -notmatch '^6\.') {
+            Write-Host "Global wix ('$globalWixVer') is not v6; using portable WiX $wixVer..." -ForegroundColor Yellow
+            $useLocalWix = $true
+        }
+    } else {
         $useLocalWix = $true
+    }
+    if ($useLocalWix) {
         Download-NuGetPkg -PkgId "wix" -PkgVer $wixVer -DestDir (Join-Path $toolsDir "cli")
     }
     Download-NuGetPkg -PkgId "WixToolset.UI.wixext" -PkgVer $wixVer -DestDir (Join-Path $toolsDir "ui")

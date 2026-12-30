@@ -214,11 +214,13 @@ type Flyout struct {
 	onWidgetRefresh func()
 	onMediaRefresh  func()
 	onHwRefresh     func()
+	onStudyRefresh  func()
 	onInstallPawnIO func()
 	onHide          func()
 	onCheckUpdate   func()
 	onApplyUpdate   func()
 	onThemeChanged  func()
+	onLangChanged   func()
 	hwMgr           *hwmon.Manager
 	pawnInstalling  bool
 	pawnNotice      string
@@ -918,10 +920,7 @@ func bentoTileBadge(d battery.DeviceBattery, pal uiPalette, tr i18n.Strings) (st
 	case battery.StateCharging:
 		return tr.Charging, pal.accent
 	case battery.StateFull:
-		if i18n.Current() == i18n.LangPT {
-			return "Cheio", pal.success
-		}
-		return "Full", pal.success
+		return tr.FullShort, pal.success
 	case battery.StateSleeping:
 		return tr.Standby, pal.muted
 	case battery.StateOffline:
@@ -1456,28 +1455,12 @@ func buildFleetSummaryLine(devices []battery.DeviceBattery, tr i18n.Strings) str
 		return ""
 	}
 	avg := (sum + cnt/2) / cnt
-	isPT := strings.HasPrefix(strings.ToLower(tr.Charging), "carreg")
-	parts := []string{}
-	if isPT {
-		parts = append(parts, fmt.Sprintf("Média %d%%", avg))
-		if charging > 0 {
-			parts = append(parts, fmt.Sprintf("%d carregando", charging))
-		}
-		if full > 0 {
-			if full == 1 {
-				parts = append(parts, "1 cheio")
-			} else {
-				parts = append(parts, fmt.Sprintf("%d cheios", full))
-			}
-		}
-	} else {
-		parts = append(parts, fmt.Sprintf("Avg %d%%", avg))
-		if charging > 0 {
-			parts = append(parts, fmt.Sprintf("%d charging", charging))
-		}
-		if full > 0 {
-			parts = append(parts, fmt.Sprintf("%d full", full))
-		}
+	parts := []string{fmt.Sprintf(tr.FleetAvgFmt, avg)}
+	if charging > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", charging, strings.ToLower(tr.Charging)))
+	}
+	if full > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", full, strings.ToLower(tr.FullShort)))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -1488,10 +1471,7 @@ func formatObservedBatteryTrend(samples []battery.Sample, tr i18n.Strings) strin
 	}
 	delta := samples[len(samples)-1].Level - samples[0].Level
 	if delta == 0 {
-		if strings.HasPrefix(strings.ToLower(tr.Charging), "carreg") {
-			return "Estável"
-		}
-		return "Stable"
+		return tr.TrendStable
 	}
 	if delta > 0 {
 		return fmt.Sprintf("+%d%%", delta)
@@ -1894,11 +1874,7 @@ func (f *Flyout) renderDeviceDetailScreen(c *canvas, idx int, dev battery.Device
 		c.DrawUIText(value, cx+11*s, curY+26*s, tColW-18*s, 18*s, 11.4*s, fwBold, pal.fg, dtLeft)
 	}
 
-	trendLbl := "Trend"
-	if strings.HasPrefix(strings.ToLower(tr.Charging), "carreg") {
-		trendLbl = "Variação"
-	}
-	drawStatCell(0, trendLbl, formatObservedBatteryTrend(dev.DischargeTrace, tr))
+	drawStatCell(0, tr.TrendLabel, formatObservedBatteryTrend(dev.DischargeTrace, tr))
 
 	sinceTxt := battery.FormatSinceCharge(dev.LastChargedAt, refNow)
 	if strings.HasPrefix(sinceTxt, "Carga ") {
@@ -2667,13 +2643,14 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		rowCmdBrandBase = 6010
 	)
 
-	appendTo := func(m uintptr, flags, id uintptr, text string) {
+	appendTo := func(m uintptr, flags, id uintptr, text string) bool {
 		if text == "" {
-			procAppendMenuW.Call(m, flags, id, 0)
-			return
+			r, _, _ := procAppendMenuW.Call(m, flags, id, 0)
+			return r != 0
 		}
 		ptr, _ := syscall.UTF16PtrFromString(text)
-		procAppendMenuW.Call(m, flags, id, uintptr(unsafe.Pointer(ptr)))
+		r, _, _ := procAppendMenuW.Call(m, flags, id, uintptr(unsafe.Pointer(ptr)))
+		return r != 0
 	}
 
 	tr := i18n.T()
@@ -2699,7 +2676,9 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		}
 		appendTo(alertSub, mfSeparator, 0, "")
 		appendTo(alertSub, flagFor(hasOv && ov < 0), rowCmdAlertMut, tr.MuteAlerts)
-		appendTo(menu, mfPopup, alertSub, tr.AlertMenu)
+		if !appendTo(menu, mfPopup, alertSub, tr.AlertMenu) {
+			procDestroyMenu.Call(alertSub)
+		}
 	}
 
 	// Submenu: Custom icon category
@@ -2718,7 +2697,9 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		for i, dt := range types {
 			appendTo(iconSub, flagFor(curOv == string(dt)), uintptr(rowCmdIconBase+i), deviceTypeLabel(dt))
 		}
-		appendTo(menu, mfPopup, iconSub, tr.ChangeIcon)
+		if !appendTo(menu, mfPopup, iconSub, tr.ChangeIcon) {
+			procDestroyMenu.Call(iconSub)
+		}
 	}
 
 	// Submenu: Manual brand logo override (35 official brands)
@@ -2738,7 +2719,9 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 		for i, b := range brands {
 			appendTo(brandSub, flagFor(curBrandOv == string(b.ID)), uintptr(rowCmdBrandBase+i), b.Label)
 		}
-		appendTo(menu, mfPopup, brandSub, tr.ChangeBrand)
+		if !appendTo(menu, mfPopup, brandSub, tr.ChangeBrand) {
+			procDestroyMenu.Call(brandSub)
+		}
 	}
 
 	// Dual-mode linking submenu (or Unlink if already linked), filtered to compatible device pairs
@@ -2758,7 +2741,9 @@ func (f *Flyout) showDeviceRowMenu(idx int) {
 					appendTo(linkSub, mfString, uintptr(rowCmdLinkBase+i), fmt.Sprintf("%s (%s)", other.Name, other.Connection))
 				}
 			}
-			appendTo(menu, mfPopup, linkSub, tr.LinkWith)
+			if !appendTo(menu, mfPopup, linkSub, tr.LinkWith) {
+				procDestroyMenu.Call(linkSub)
+			}
 		}
 	}
 

@@ -19,6 +19,7 @@ import (
 	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/media"
+	"vylt/internal/study"
 	"vylt/internal/updater"
 	"vylt/internal/wincom"
 )
@@ -54,6 +55,8 @@ const (
 	wmAppShowFlyout     = wmApp + 9
 	wmAppRefreshHw      = wmApp + 10
 	wmAppPawnIOStatus   = wmApp + 11
+	wmAppRefreshStudy   = wmApp + 12
+	wmAppStudyComplete  = wmApp + 13
 	wmSettingChange     = 0x001A
 	wmPowerBroadcast    = 0x0218
 	wmDwmColorChanged   = 0x0320
@@ -110,6 +113,14 @@ const (
 	cmdHwPosLeftT     = 1032
 	cmdHwPosRightT    = 1033
 	cmdHwTempsT       = 1034
+	cmdStudyOpenT     = 1040
+	cmdStudyToggleT   = 1041
+	cmdStudyWidgetT   = 1042
+	cmdStudyCompactT  = 1043
+	cmdStudyPosAutoT  = 1044
+	cmdStudyPosLeftT  = 1045
+	cmdStudyPosRightT = 1046
+	cmdResetStudyPosT = 1047
 	cmdLockBarPos     = 1017
 	cmdWinTaskbarCfg  = 1006
 	cmdAutostart      = 1007
@@ -178,6 +189,9 @@ type App struct {
 	hwMgr            *hwmon.Manager
 	hwWidget         *HardwareWidget
 	hwFlyout         *HardwareFlyout
+	studyMgr         *study.Manager
+	studyWidget      *StudyWidget
+	studyFlyout      *StudyFlyout
 	hotkeys          *HotkeyManager
 	osd              *HotkeyOSD
 	mgr              *battery.Manager
@@ -194,8 +208,11 @@ type App struct {
 	lowAlertQueue   []battery.LowAlertEvent
 	fullAlertQueue  []battery.DeviceBattery
 	deferredLow     []battery.LowAlertEvent
-	deferredFull    []battery.DeviceBattery
-	toastActionQ     []toastActionMsg
+	deferredFull      []battery.DeviceBattery
+	toastActionQ      []toastActionMsg
+	studyCompleteQ    []study.PhaseCompleteEvent
+	studyAutoMutedMic bool
+	lastStudyFocusRun bool
 	updPhase         string
 	updPct           int
 	updShouldQuit    bool
@@ -262,6 +279,10 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.hwWidget != nil {
 			app.hwWidget.SyncAndShow()
 		}
+		if app.studyWidget != nil {
+			app.studyWidget.SyncAndShow()
+		}
+		coordinateTaskbarWidgets("")
 	})
 	if err != nil {
 		return err
@@ -285,6 +306,29 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.hwFlyout != nil {
 			app.hwFlyout.RefreshTheme()
 		}
+		if app.studyWidget != nil {
+			app.studyWidget.RefreshTheme()
+		}
+		if app.studyFlyout != nil {
+			app.studyFlyout.RefreshTheme()
+		}
+	}
+	flyout.onLangChanged = func() {
+		app.updateTrayFromSnapshot()
+		if app.hwWidget != nil {
+			app.hwWidget.lastSig = ""
+			app.hwWidget.SyncAndShow()
+		}
+		if app.hwFlyout != nil {
+			app.hwFlyout.RefreshUI()
+		}
+		if app.studyWidget != nil {
+			app.studyWidget.lastSig = ""
+			app.studyWidget.SyncAndShow()
+		}
+		if app.studyFlyout != nil {
+			app.studyFlyout.RefreshUI()
+		}
 	}
 	flyout.onMediaRefresh = func() {
 		if app.mediaWidget != nil {
@@ -293,6 +337,7 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.mediaFlyout != nil {
 			app.mediaFlyout.RefreshUI()
 		}
+		coordinateTaskbarWidgets("")
 	}
 	flyout.onHwRefresh = func() {
 		c := cfg.Get()
@@ -308,6 +353,20 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			app.hwFlyout.RefreshUI()
 		}
 		app.syncHardwarePause()
+		coordinateTaskbarWidgets("")
+	}
+	flyout.onStudyRefresh = func() {
+		app.syncStudySettingsFromConfig()
+		if app.studyWidget != nil {
+			app.studyWidget.RefreshFromConfig()
+		}
+		if app.studyFlyout != nil {
+			app.studyFlyout.RefreshUI()
+		}
+		if !app.isStudyDNDActive() {
+			app.flushDeferredAlerts()
+		}
+		coordinateTaskbarWidgets("")
 	}
 	flyout.onInstallPawnIO = app.triggerPawnIOInstall
 	app.hotkeys = newHotkeyManager()
@@ -333,6 +392,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			if app.hwFlyout != nil {
 				app.hwFlyout.Hide()
 			}
+			if app.studyFlyout != nil {
+				app.studyFlyout.Hide()
+			}
 			app.flyout.ToggleAt(anchorX, anchorY, monH)
 		}
 		widget.onOpenDeviceAt = func(anchorX, anchorY int32, monH uintptr, devID string) {
@@ -341,6 +403,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			}
 			if app.hwFlyout != nil {
 				app.hwFlyout.Hide()
+			}
+			if app.studyFlyout != nil {
+				app.studyFlyout.Hide()
 			}
 			app.flyout.ShowDeviceAt(anchorX, anchorY, monH, devID)
 		}
@@ -392,6 +457,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			}
 			if app.hwFlyout != nil {
 				app.hwFlyout.Hide()
+			}
+			if app.studyFlyout != nil {
+				app.studyFlyout.Hide()
 			}
 			if app.mediaFlyout != nil {
 				app.mediaFlyout.ToggleAt(anchorX, anchorY, monH)
@@ -465,6 +533,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			if app.mediaFlyout != nil {
 				app.mediaFlyout.Hide()
 			}
+			if app.studyFlyout != nil {
+				app.studyFlyout.Hide()
+			}
 			if app.hwFlyout != nil {
 				app.hwFlyout.ToggleAt(anchorX, anchorY, monH)
 				app.syncHardwarePause()
@@ -488,6 +559,78 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	app.syncHardwarePause()
 	hwMgr.Start()
 	defer hwMgr.Stop()
+
+	// Study / Pomodoro manager, 4th independent taskbar island, hover tooltip & flyout
+	studyDir := ""
+	if cfg != nil {
+		studyDir = cfg.Dir()
+	}
+	studyMgr := study.NewManager(studyDir)
+	app.studyMgr = studyMgr
+	app.syncStudySettingsFromConfig()
+	if mgr != nil && mgr.IsDemoMode() {
+		studyMgr.SetDemoMode(true)
+	}
+
+	if sf, err := newStudyFlyout(hInstance, studyMgr, cfg); err == nil {
+		sf.onHide = app.scheduleMemoryTrim
+		sf.onToggleStart = app.toggleStudyStartPauseWithOSD
+		sf.onToggleDND = app.toggleStudyDNDWithOSD
+		sf.onConfigSync = func() {
+			if app.studyWidget != nil {
+				app.studyWidget.RefreshUI()
+			}
+			if app.flyout != nil {
+				app.flyout.RefreshUI()
+			}
+		}
+		sf.onOpenSettings = func() {
+			if sf.anchorMonH != 0 || sf.anchorX != 0 || sf.anchorY != 0 {
+				app.flyout.ShowSettingsAt(sf.anchorX, sf.anchorY, sf.anchorMonH)
+				return
+			}
+			app.flyout.ShowSettings()
+		}
+		app.studyFlyout = sf
+	}
+
+	if sw, err := newStudyWidget(hInstance, studyMgr, cfg); err == nil {
+		if tip, err := newStudyTooltip(hInstance, cfg, studyMgr); err == nil {
+			sw.tooltip = tip
+		}
+		sw.onToggleFlyout = func(anchorX, anchorY int32, monH uintptr) {
+			if app.flyout != nil {
+				app.flyout.Hide()
+			}
+			if app.mediaFlyout != nil {
+				app.mediaFlyout.Hide()
+			}
+			if app.hwFlyout != nil {
+				app.hwFlyout.Hide()
+			}
+			if app.studyFlyout != nil {
+				app.studyFlyout.ToggleAt(anchorX, anchorY, monH)
+			}
+		}
+		sw.onToggleStartPause = app.toggleStudyStartPauseWithOSD
+		app.studyWidget = sw
+	}
+
+	studyMgr.SetOnChange(func() {
+		if app.hwnd != 0 {
+			procPostMessageW.Call(app.hwnd, wmAppRefreshStudy, 0, 0)
+		}
+	})
+	studyMgr.SetOnPhaseComplete(func(ev study.PhaseCompleteEvent) {
+		app.alertMu.Lock()
+		app.studyCompleteQ = append(app.studyCompleteQ, ev)
+		app.alertMu.Unlock()
+		if app.hwnd != 0 {
+			procPostMessageW.Call(app.hwnd, wmAppStudyComplete, 0, 0)
+		}
+	})
+	studyMgr.Start()
+	defer studyMgr.Stop()
 
 	// Register display power notifications so hardware polling pauses automatically when screen turns off
 	if procRegisterPowerSettingNotification.Find() == nil {
@@ -602,6 +745,10 @@ func (a *App) handleForegroundChanged(fgHwnd uintptr) {
 	if a.hwWidget != nil && a.hwWidget.enabled && !a.hwWidget.anyDragging() {
 		a.hwWidget.sync(false)
 		a.hwWidget.EnsureAboveTaskbar()
+	}
+	if a.studyWidget != nil && a.studyWidget.enabled && !a.studyWidget.anyDragging() {
+		a.studyWidget.sync(false)
+		a.studyWidget.EnsureAboveTaskbar()
 	}
 	if isTaskbarWindow(fgHwnd) && a.hwnd != 0 {
 		procSetTimer.Call(a.hwnd, timerZOrderSettle, 60, 0)
@@ -728,6 +875,9 @@ func (a *App) handleGlobalHotkey(id uintptr) {
 		if a.hwFlyout != nil {
 			a.hwFlyout.Hide()
 		}
+		if a.studyFlyout != nil {
+			a.studyFlyout.Hide()
+		}
 		if a.mediaWidget != nil && a.mediaWidget.curW > 0 {
 			ax, ay := widgetAnchorPoint(a.mediaWidget.curX, a.mediaWidget.curY, a.mediaWidget.curW, a.mediaWidget.curH, a.mediaWidget.edge)
 			a.mediaFlyout.ToggleAt(ax, ay, a.mediaWidget.monitorH)
@@ -736,7 +886,178 @@ func (a *App) handleGlobalHotkey(id uintptr) {
 		var wa rect
 		procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
 		a.mediaFlyout.ToggleAt(wa.Left+200, wa.Bottom, 0)
+	case hotkeySlotPomodoro:
+		a.toggleStudyStartPauseWithOSD()
+	case hotkeySlotOpenStudy:
+		a.toggleStudyFlyout()
+	case hotkeySlotStudyDND:
+		a.toggleStudyDNDWithOSD()
 	}
+}
+
+func (a *App) syncStudySettingsFromConfig() {
+	if a == nil || a.studyMgr == nil || a.cfg == nil {
+		return
+	}
+	c := a.cfg.Get()
+	a.studyMgr.ApplySettings(study.Settings{
+		Preset:         c.StudyPreset,
+		FocusMin:       c.StudyFocusMin,
+		ShortBreakMin:  c.StudyShortBreakMin,
+		LongBreakMin:   c.StudyLongBreakMin,
+		Cycles:         c.StudyCycles,
+		DailyGoal:      c.StudyDailyGoal,
+		AutoStartNext:  c.StudyAutoStart,
+		SoundEnabled:   c.StudySound,
+		DNDEnabled:     c.StudyDND,
+		MuteMicOnFocus: c.StudyMuteMic,
+	})
+}
+
+func (a *App) isStudyDNDActive() bool {
+	return a != nil && a.studyMgr != nil && a.studyMgr.IsDNDActive()
+}
+
+func (a *App) syncStudyFocusSideEffects(sn study.Snapshot) {
+	if a == nil {
+		return
+	}
+	focusRunning := sn.Phase == study.PhaseFocus && sn.Running
+	if focusRunning && !a.lastStudyFocusRun {
+		if a.cfg != nil && a.cfg.Get().StudyMuteMic && a.mediaMgr != nil {
+			if !a.mediaMgr.Snapshot().MicMuted {
+				a.mediaMgr.ToggleMicMute()
+				a.studyAutoMutedMic = true
+				if a.mediaWidget != nil {
+					a.mediaWidget.RefreshUI()
+				}
+				if a.mediaFlyout != nil {
+					a.mediaFlyout.RefreshUI()
+				}
+			}
+		}
+	} else if !focusRunning && a.lastStudyFocusRun {
+		if a.studyAutoMutedMic && a.mediaMgr != nil {
+			if a.mediaMgr.Snapshot().MicMuted {
+				a.mediaMgr.ToggleMicMute()
+				if a.mediaWidget != nil {
+					a.mediaWidget.RefreshUI()
+				}
+				if a.mediaFlyout != nil {
+					a.mediaFlyout.RefreshUI()
+				}
+			}
+			a.studyAutoMutedMic = false
+		}
+		if !a.isStudyDNDActive() {
+			a.flushDeferredAlerts()
+		}
+	}
+	a.lastStudyFocusRun = focusRunning
+}
+
+func (a *App) toggleStudyFlyout() {
+	if a == nil || a.studyFlyout == nil {
+		return
+	}
+	if a.flyout != nil {
+		a.flyout.Hide()
+	}
+	if a.mediaFlyout != nil {
+		a.mediaFlyout.Hide()
+	}
+	if a.hwFlyout != nil {
+		a.hwFlyout.Hide()
+	}
+	if a.studyWidget != nil && a.studyWidget.curW > 0 {
+		ax, ay := widgetAnchorPoint(a.studyWidget.curX, a.studyWidget.curY, a.studyWidget.curW, a.studyWidget.curH, a.studyWidget.edge)
+		a.studyFlyout.ToggleAt(ax, ay, a.studyWidget.monitorH)
+		return
+	}
+	var wa rect
+	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
+	a.studyFlyout.ToggleAt(wa.Left+260, wa.Bottom, 0)
+}
+
+func (a *App) toggleStudyStartPauseWithOSD() {
+	if a == nil || a.studyMgr == nil {
+		return
+	}
+	a.studyMgr.ToggleStartPause()
+	sn := a.studyMgr.Snapshot()
+	a.syncStudyFocusSideEffects(sn)
+	if a.studyWidget != nil {
+		a.studyWidget.SetSnapshot(sn)
+	}
+	if a.studyFlyout != nil {
+		a.studyFlyout.RefreshUI()
+	}
+	if a.osd != nil {
+		tr := i18n.T()
+		kind := osdIconPomodoro
+		if sn.Phase == study.PhaseShortBreak || sn.Phase == study.PhaseLongBreak {
+			kind = osdIconBreak
+		}
+		a.osd.Show(kind, "", studyPhaseFullLabel(sn, tr), sn.ActiveTaskTitle, sn.FormattedTime())
+	}
+}
+
+func (a *App) toggleStudyDNDWithOSD() {
+	if a == nil || a.studyMgr == nil {
+		return
+	}
+	next := !a.studyMgr.Snapshot().DNDEnabled
+	if a.cfg != nil {
+		_ = a.cfg.SetStudyDND(next)
+	}
+	a.studyMgr.SetDND(next)
+	sn := a.studyMgr.Snapshot()
+	if !a.isStudyDNDActive() {
+		a.flushDeferredAlerts()
+	}
+	if a.studyWidget != nil {
+		a.studyWidget.SetSnapshot(sn)
+	}
+	if a.studyFlyout != nil {
+		a.studyFlyout.RefreshUI()
+	}
+	if a.flyout != nil {
+		a.flyout.RefreshUI()
+	}
+	if a.osd != nil {
+		tr := i18n.T()
+		sub := tr.DisabledShort
+		if next {
+			sub = tr.StudyDNDDesc
+		}
+		a.osd.Show(osdIconStudyDND, "", tr.StudyDNDLabel, sub, "")
+	}
+}
+
+func (a *App) showStudyCompleteToast(ev study.PhaseCompleteEvent) {
+	tr := i18n.T()
+	if ev.CompletedPhase == study.PhaseFocus {
+		title := tr.StudyToastFocusDoneTitle
+		body := tr.StudyToastFocusDoneBody
+		if ev.ActiveTaskTitle != "" {
+			body = ev.ActiveTaskTitle + " — " + body
+		}
+		buttons := []toastButton{
+			{Label: tr.StudyToastStartBreak, Arguments: "study_break:start"},
+			{Label: tr.StudyToastPlus5, Arguments: "study_extend:5"},
+		}
+		showNativeWin11Toast("study_focus_done", title, body, buttons)
+		if !a.isStudyDNDActive() {
+			a.flushDeferredAlerts()
+		}
+		return
+	}
+	title := tr.StudyToastBreakDoneTitle
+	body := tr.StudyToastBreakDoneBody
+	buttons := []toastButton{
+		{Label: tr.StudyToastStartFocus, Arguments: "study_focus:start"},
+	}
+	showNativeWin11Toast("study_break_done", title, body, buttons)
 }
 
 func (a *App) toggleTaskbarWidget() {
@@ -1003,7 +1324,7 @@ func SendShowToRunningInstance() bool {
 }
 
 func (a *App) showLowBatteryNotification(ev battery.LowAlertEvent) {
-	if a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode() {
+	if (a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode()) || a.isStudyDNDActive() {
 		a.deferLowAlert(ev)
 		return
 	}
@@ -1045,7 +1366,7 @@ func (a *App) deferFullAlert(dev battery.DeviceBattery) {
 }
 
 func (a *App) flushDeferredAlerts() {
-	if a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode() {
+	if (a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode()) || a.isStudyDNDActive() {
 		return
 	}
 	a.alertMu.Lock()
@@ -1127,7 +1448,7 @@ func (a *App) deliverLowBatteryNotification(ev battery.LowAlertEvent) {
 }
 
 func (a *App) showFullChargeNotification(dev battery.DeviceBattery) {
-	if a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode() {
+	if (a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode()) || a.isStudyDNDActive() {
 		a.deferFullAlert(dev)
 		return
 	}
@@ -1183,6 +1504,22 @@ func (a *App) handleToastActions() {
 		case "open":
 			if a.flyout != nil {
 				a.flyout.Show()
+			}
+		case "study_break":
+			if a.studyMgr != nil {
+				if a.studyMgr.Snapshot().Phase == study.PhaseLongBreak {
+					a.studyMgr.StartLongBreak()
+				} else {
+					a.studyMgr.StartShortBreak()
+				}
+			}
+		case "study_extend":
+			if a.studyMgr != nil {
+				a.studyMgr.ExtendFocus(5)
+			}
+		case "study_focus":
+			if a.studyMgr != nil {
+				a.studyMgr.StartFocus()
 			}
 		}
 	}
@@ -1279,6 +1616,35 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 		}
 		appendTo(hwSub, mfString, cmdResetHwPosT, tr.MenuResetHwPos)
 		appendTo(menu, mfPopup|mfString, hwSub, tr.MenuSubHardware)
+	}
+
+	// Submenu: Study / Pomodoro Bar
+	if studySub, _, _ := procCreatePopupMenu.Call(); studySub != 0 {
+		defer procDestroyMenu.Call(studySub)
+		appendTo(studySub, mfString, cmdStudyOpenT, tr.MenuOpenPanel)
+		studyToggleLbl := tr.StudyStart
+		if a.studyMgr != nil {
+			sn := a.studyMgr.Snapshot()
+			if sn.Running {
+				studyToggleLbl = tr.StudyPause
+			} else if sn.Phase != study.PhaseIdle {
+				studyToggleLbl = tr.StudyResume
+			}
+		}
+		appendTo(studySub, mfString, cmdStudyToggleT, studyToggleLbl)
+		appendTo(studySub, mfSeparator, 0, "")
+		appendTo(studySub, chk(c.StudyWidget), cmdStudyWidgetT, tr.StudyWidgetLabel)
+		appendTo(studySub, chk(c.StudyCompact), cmdStudyCompactT, tr.StudyCompactLabel)
+		appendTo(studySub, mfSeparator, 0, "")
+		if posSub, _, _ := procCreatePopupMenu.Call(); posSub != 0 {
+			defer procDestroyMenu.Call(posSub)
+			appendTo(posSub, chk(c.StudyPosPreset == "" && !a.cfg.HasCustomStudyPos()), cmdStudyPosAutoT, tr.MenuPosAuto)
+			appendTo(posSub, chk(c.StudyPosPreset == "left"), cmdStudyPosLeftT, tr.MenuPosLeft)
+			appendTo(posSub, chk(c.StudyPosPreset == "right"), cmdStudyPosRightT, tr.MenuPosRight)
+			appendTo(studySub, mfPopup|mfString, posSub, tr.MenuSubPosition)
+		}
+		appendTo(studySub, mfString, cmdResetStudyPosT, tr.StudyResetPos)
+		appendTo(menu, mfPopup|mfString, studySub, tr.TrayStudySubmenu)
 	}
 
 	appendTo(menu, chk(c.TaskbarLocked), cmdLockBarPos, tr.MenuLockBarPos)
@@ -1452,6 +1818,40 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 			a.hwWidget.ResetPosition()
 		}
 		a.flyout.RefreshUI()
+	case cmdStudyOpenT:
+		a.toggleStudyFlyout()
+	case cmdStudyToggleT:
+		a.toggleStudyStartPauseWithOSD()
+	case cmdStudyWidgetT:
+		if a.studyWidget != nil {
+			a.studyWidget.SetEnabled(!a.cfg.Get().StudyWidget)
+		}
+		a.flyout.RefreshUI()
+	case cmdStudyCompactT:
+		if a.studyWidget != nil {
+			a.studyWidget.ToggleCompact()
+		}
+		a.flyout.RefreshUI()
+	case cmdStudyPosAutoT:
+		if a.studyWidget != nil {
+			a.studyWidget.SetPositionPreset("")
+		}
+		a.flyout.RefreshUI()
+	case cmdStudyPosLeftT:
+		if a.studyWidget != nil {
+			a.studyWidget.SetPositionPreset("left")
+		}
+		a.flyout.RefreshUI()
+	case cmdStudyPosRightT:
+		if a.studyWidget != nil {
+			a.studyWidget.SetPositionPreset("right")
+		}
+		a.flyout.RefreshUI()
+	case cmdResetStudyPosT:
+		if a.studyWidget != nil {
+			a.studyWidget.ResetPosition()
+		}
+		a.flyout.RefreshUI()
 	case cmdLockBarPos:
 		_ = a.cfg.SetTaskbarLocked(!a.cfg.Get().TaskbarLocked)
 		a.flyout.RefreshUI()
@@ -1519,6 +1919,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if a.hwWidget != nil {
 			a.hwWidget.HandleTaskbarCreated()
 		}
+		if a.studyWidget != nil {
+			a.studyWidget.HandleTaskbarCreated()
+		}
 		return 0
 	}
 
@@ -1531,6 +1934,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			if a.hwFlyout != nil {
 				a.hwFlyout.Hide()
+			}
+			if a.studyFlyout != nil {
+				a.studyFlyout.Hide()
 			}
 			a.flyout.Toggle()
 		case wmRButtonUp:
@@ -1555,6 +1961,37 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.hwFlyout != nil {
 			a.hwFlyout.RefreshUI()
+		}
+		return 0
+	case wmAppRefreshStudy:
+		if a.studyMgr != nil {
+			sn := a.studyMgr.Snapshot()
+			a.syncStudyFocusSideEffects(sn)
+			if a.studyWidget != nil {
+				a.studyWidget.SetSnapshot(sn)
+			}
+		}
+		if a.studyFlyout != nil {
+			a.studyFlyout.RefreshUI()
+		}
+		return 0
+	case wmAppStudyComplete:
+		a.alertMu.Lock()
+		evs := a.studyCompleteQ
+		a.studyCompleteQ = nil
+		a.alertMu.Unlock()
+		for _, ev := range evs {
+			a.showStudyCompleteToast(ev)
+		}
+		if a.studyMgr != nil {
+			sn := a.studyMgr.Snapshot()
+			a.syncStudyFocusSideEffects(sn)
+			if a.studyWidget != nil {
+				a.studyWidget.SetSnapshot(sn)
+			}
+		}
+		if a.studyFlyout != nil {
+			a.studyFlyout.RefreshUI()
 		}
 		return 0
 	case wmAppPawnIOStatus:
@@ -1632,6 +2069,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if a.hwFlyout != nil {
 			a.hwFlyout.Hide()
 		}
+		if a.studyFlyout != nil {
+			a.studyFlyout.Hide()
+		}
 		if a.widget != nil {
 			a.widget.SyncAndShow()
 		}
@@ -1640,6 +2080,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.hwWidget != nil {
 			a.hwWidget.SyncAndShow()
+		}
+		if a.studyWidget != nil {
+			a.studyWidget.SyncAndShow()
 		}
 		return 0
 	case wmSettingChange, wmDwmColorChanged:
@@ -1661,6 +2104,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.hwFlyout != nil {
 			a.hwFlyout.RefreshTheme()
+		}
+		if a.studyWidget != nil {
+			a.studyWidget.RefreshTheme()
+		}
+		if a.studyFlyout != nil {
+			a.studyFlyout.RefreshTheme()
 		}
 		return 0
 	case wmPowerBroadcast:
@@ -1719,6 +2168,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			if a.hwWidget != nil {
 				a.hwWidget.EnsureAboveTaskbar()
+			}
+			if a.studyWidget != nil {
+				a.studyWidget.EnsureAboveTaskbar()
 			}
 		case timerFirstRunShow:
 			procKillTimer.Call(hwnd, timerFirstRunShow)

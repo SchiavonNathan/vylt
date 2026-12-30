@@ -25,6 +25,9 @@ const (
 	osdIconMicMuted
 	osdIconOutput
 	osdIconInput
+	osdIconPomodoro
+	osdIconBreak
+	osdIconStudyDND
 )
 
 // HotkeyOSD displays a lightweight, click-through, non-activating floating pill near the bottom
@@ -178,6 +181,24 @@ func (o *HotkeyOSD) render(c *canvas, lightTheme bool) {
 	case osdIconMicActive:
 		icAccent = pal.success
 		bdr = rgbaCol(pal.success.R, pal.success.G, pal.success.B, 95)
+	case osdIconPomodoro:
+		icAccent = rgb(129, 140, 248)
+		if lightTheme {
+			icAccent = rgb(99, 102, 241)
+		}
+		bdr = rgbaCol(icAccent.R, icAccent.G, icAccent.B, 110)
+	case osdIconBreak:
+		icAccent = rgb(52, 211, 153)
+		if lightTheme {
+			icAccent = rgb(16, 185, 129)
+		}
+		bdr = rgbaCol(icAccent.R, icAccent.G, icAccent.B, 110)
+	case osdIconStudyDND:
+		icAccent = rgb(167, 139, 250)
+		if lightTheme {
+			icAccent = rgb(124, 58, 237)
+		}
+		bdr = rgbaCol(icAccent.R, icAccent.G, icAccent.B, 110)
 	}
 
 	c.FillRoundedRect(1, 1, w-2, h-2, r, bg)
@@ -194,6 +215,25 @@ func (o *HotkeyOSD) render(c *canvas, lightTheme bool) {
 		c.DrawMediaMicIcon(icX+(icBox-icSz)/2, icY+(icBox-icSz)/2, icSz, true, icAccent)
 	case osdIconMicActive, osdIconInput:
 		c.DrawMediaMicIcon(icX+(icBox-icSz)/2, icY+(icBox-icSz)/2, icSz, false, icAccent)
+	case osdIconPomodoro:
+		cx := icX + icBox/2
+		cy := icY + icBox/2
+		c.DrawCircularProgressRing(cx, cy, icSz*0.42, 1.9*s, 0.72, rgbaCol(icAccent.R, icAccent.G, icAccent.B, 65), icAccent)
+		c.DrawLine(cx, cy, cx, cy-icSz*0.24, 1.5*s, icAccent)
+		c.DrawLine(cx, cy, cx+icSz*0.18, cy+icSz*0.10, 1.5*s, icAccent)
+	case osdIconBreak:
+		cx := icX + icBox/2
+		cy := icY + icBox/2
+		c.DrawCircularProgressRing(cx, cy, icSz*0.42, 1.9*s, 1.0, rgbaCol(icAccent.R, icAccent.G, icAccent.B, 60), icAccent)
+		c.DrawLine(cx-icSz*0.18, cy+icSz*0.02, cx-icSz*0.04, cy+icSz*0.16, 1.6*s, icAccent)
+		c.DrawLine(cx-icSz*0.04, cy+icSz*0.16, cx+icSz*0.20, cy-icSz*0.14, 1.6*s, icAccent)
+	case osdIconStudyDND:
+		cx := icX + icBox/2
+		cy := icY + icBox/2
+		mr := icSz * 0.40
+		c.FillCircle(cx, cy, mr, icAccent)
+		badgeTint := blendRGB(bg, icAccent, 0.14)
+		c.FillCircle(cx+mr*0.42, cy-mr*0.24, mr*0.76, badgeTint)
 	default:
 		dt := o.devType
 		if dt == "" {

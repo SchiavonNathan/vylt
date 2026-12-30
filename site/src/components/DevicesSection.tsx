@@ -58,13 +58,12 @@ export const DevicesSection: React.FC<DevicesSectionProps> = ({ t }) => {
         </div>
 
         <div className="catalog-controls">
-          <div className="catalog-cats" role="tablist" aria-label="Peripheral categories">
+          <div className="catalog-cats" role="group" aria-label={t.ariaCategories}>
             {categories.map((cat) => (
               <button
                 key={cat}
                 type="button"
-                role="tab"
-                aria-selected={category === cat}
+                aria-pressed={category === cat}
                 className={`cat-btn ${category === cat ? 'is-on' : ''}`}
                 onClick={() => setCategory(cat)}
               >

@@ -42,6 +42,9 @@ const (
 	hotkeySlotCycleOutput = "cycle_output"
 	hotkeySlotCycleInput  = "cycle_input"
 	hotkeySlotOpenMedia   = "open_media"
+	hotkeySlotPomodoro    = "pomodoro"
+	hotkeySlotOpenStudy   = "open_study"
+	hotkeySlotStudyDND    = "study_dnd"
 )
 
 type hotkeySlotDef struct {
@@ -54,6 +57,9 @@ var hotkeySlotDefs = []hotkeySlotDef{
 	{ID: 2, Slot: hotkeySlotCycleOutput},
 	{ID: 3, Slot: hotkeySlotCycleInput},
 	{ID: 4, Slot: hotkeySlotOpenMedia},
+	{ID: 5, Slot: hotkeySlotPomodoro},
+	{ID: 6, Slot: hotkeySlotOpenStudy},
+	{ID: 7, Slot: hotkeySlotStudyDND},
 }
 
 type hotkeyKeyEntry struct {
@@ -360,6 +366,9 @@ func (hm *HotkeyManager) Sync(hwnd uintptr, cfg config.Config) {
 		hotkeySlotCycleOutput: cfg.HotkeyCycleOutput,
 		hotkeySlotCycleInput:  cfg.HotkeyCycleInput,
 		hotkeySlotOpenMedia:   cfg.HotkeyOpenMedia,
+		hotkeySlotPomodoro:    cfg.HotkeyPomodoro,
+		hotkeySlotOpenStudy:   cfg.HotkeyOpenStudy,
+		hotkeySlotStudyDND:    cfg.HotkeyStudyDND,
 	}
 
 	seenCombos := make(map[string]bool)

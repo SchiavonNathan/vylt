@@ -661,7 +661,7 @@ func resolveAnchoredPos(preset string, anchor config.WidgetAnchor, hasAnchor boo
 }
 
 // coordinateTaskbarWidgets runs a deterministic layout pass across all active taskbar widgets
-// (Battery -> Hardware -> Media) whenever a widget moves, resizes, toggles, or changes preset.
+// (Battery -> Hardware -> Media -> Study) whenever a widget moves, resizes, toggles, or changes preset.
 func coordinateTaskbarWidgets(exclude string) {
 	if exclude != "battery" && activeWidget != nil && activeWidget.enabled && !activeWidget.anyDragging() {
 		activeWidget.sync(false)
@@ -672,10 +672,13 @@ func coordinateTaskbarWidgets(exclude string) {
 	if exclude != "media" && activeMediaWidget != nil && activeMediaWidget.enabled && !activeMediaWidget.anyDragging() {
 		activeMediaWidget.sync(false)
 	}
+	if exclude != "study" && activeStudyWidget != nil && activeStudyWidget.enabled && !activeStudyWidget.anyDragging() {
+		activeStudyWidget.sync(false)
+	}
 }
 
 // siblingSpansForTaskbar returns the primary-axis spans of all OTHER active Vylt taskbar widgets
-// on the given taskbar HWND. exclude must be "battery", "media", or "hardware".
+// on the given taskbar HWND. exclude must be "battery", "media", "hardware", or "study".
 func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) []horizSpan {
 	if taskbarHwnd == 0 {
 		return nil
@@ -694,14 +697,14 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 	}
 	var out []horizSpan
 	if exclude != "battery" {
-		if w := activeWidget; w != nil && w.enabled && !w.hiddenFS {
-			if w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
+		if w := activeWidget; w != nil && w.enabled {
+			if !w.hiddenFS && w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
 				if sp := spanOf(w.curX, w.curY, w.curW, w.curH); sp.valid() {
 					out = append(out, sp)
 				}
 			}
 			for _, p := range w.peers {
-				if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
 					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
 						out = append(out, sp)
 					}
@@ -710,14 +713,14 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 		}
 	}
 	if exclude != "media" {
-		if mw := activeMediaWidget; mw != nil && mw.enabled && !mw.hiddenFS {
-			if mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
+		if mw := activeMediaWidget; mw != nil && mw.enabled {
+			if !mw.hiddenFS && mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
 				if sp := spanOf(mw.curX, mw.curY, mw.curW, mw.curH); sp.valid() {
 					out = append(out, sp)
 				}
 			}
 			for _, p := range mw.peers {
-				if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
 					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
 						out = append(out, sp)
 					}
@@ -726,14 +729,30 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 		}
 	}
 	if exclude != "hardware" {
-		if hw := activeHwWidget; hw != nil && hw.enabled && !hw.hiddenFS {
-			if hw.taskbarHwnd == taskbarHwnd && isWinVisible(hw.hwnd) {
+		if hw := activeHwWidget; hw != nil && hw.enabled {
+			if !hw.hiddenFS && hw.taskbarHwnd == taskbarHwnd && isWinVisible(hw.hwnd) {
 				if sp := spanOf(hw.curX, hw.curY, hw.curW, hw.curH); sp.valid() {
 					out = append(out, sp)
 				}
 			}
 			for _, p := range hw.peers {
-				if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
+						out = append(out, sp)
+					}
+				}
+			}
+		}
+	}
+	if exclude != "study" {
+		if sw := activeStudyWidget; sw != nil && sw.enabled {
+			if !sw.hiddenFS && sw.taskbarHwnd == taskbarHwnd && isWinVisible(sw.hwnd) {
+				if sp := spanOf(sw.curX, sw.curY, sw.curW, sw.curH); sp.valid() {
+					out = append(out, sp)
+				}
+			}
+			for _, p := range sw.peers {
+				if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
 					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
 						out = append(out, sp)
 					}
@@ -770,14 +789,14 @@ func siblingAxisSpanForTaskbar(forMedia bool, taskbarHwnd uintptr, vertical bool
 	}
 	if forMedia {
 		w := activeWidget
-		if w == nil || !w.enabled || w.hiddenFS {
+		if w == nil || !w.enabled {
 			return horizSpan{}
 		}
-		if w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
+		if !w.hiddenFS && w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
 			return spanOf(w.curX, w.curY, w.curW, w.curH)
 		}
 		for _, p := range w.peers {
-			if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+			if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
 				return spanOf(p.curX, p.curY, p.curW, p.curH)
 			}
 		}
@@ -785,15 +804,24 @@ func siblingAxisSpanForTaskbar(forMedia bool, taskbarHwnd uintptr, vertical bool
 	}
 
 	mw := activeMediaWidget
-	if mw == nil || !mw.enabled || mw.hiddenFS {
-		return horizSpan{}
+	if mw != nil && mw.enabled {
+		if !mw.hiddenFS && mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
+			return spanOf(mw.curX, mw.curY, mw.curW, mw.curH)
+		}
+		for _, p := range mw.peers {
+			if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				return spanOf(p.curX, p.curY, p.curW, p.curH)
+			}
+		}
 	}
-	if mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
-		return spanOf(mw.curX, mw.curY, mw.curW, mw.curH)
-	}
-	for _, p := range mw.peers {
-		if p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
-			return spanOf(p.curX, p.curY, p.curW, p.curH)
+	if sw := activeStudyWidget; sw != nil && sw.enabled {
+		if !sw.hiddenFS && sw.taskbarHwnd == taskbarHwnd && isWinVisible(sw.hwnd) {
+			return spanOf(sw.curX, sw.curY, sw.curW, sw.curH)
+		}
+		for _, p := range sw.peers {
+			if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				return spanOf(p.curX, p.curY, p.curW, p.curH)
+			}
 		}
 	}
 	return horizSpan{}

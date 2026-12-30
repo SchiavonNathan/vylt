@@ -48,7 +48,7 @@ export const FootprintSection: React.FC<FootprintSectionProps> = ({ t }) => {
 
               <div className="compare-row compare-row--bloat">
                 <div className="compare-top">
-                  <span className="compare-tag compare-tag--muted">VENDOR SUITES</span>
+                  <span className="compare-tag compare-tag--muted">{t.bloatTag}</span>
                   <strong className="compare-big c-muted">{t.bloatBig}</strong>
                 </div>
                 <p>{t.bloatCaption}</p>

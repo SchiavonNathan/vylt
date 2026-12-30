@@ -25,6 +25,19 @@ func TestLanguageSwitching(t *testing.T) {
 	Apply("auto")
 }
 
+func TestLangDisplayAcceptsUnderscoreCodes(t *testing.T) {
+	for _, code := range []string{"pt", "pt-br", "pt_br", "PT_BR"} {
+		if got := LangDisplay(code); got != "PT-BR" {
+			t.Errorf("LangDisplay(%q) = %q, want PT-BR", code, got)
+		}
+	}
+	for _, code := range []string{"en", "en-us", "en_us", "EN_US"} {
+		if got := LangDisplay(code); got != "EN" {
+			t.Errorf("LangDisplay(%q) = %q, want EN", code, got)
+		}
+	}
+}
+
 func TestAllStringsStartUppercase(t *testing.T) {
 	bundles := map[string]Strings{
 		"pt": ptStrings,
@@ -37,6 +50,7 @@ func TestAllStringsStartUppercase(t *testing.T) {
 			s := v.Field(i).String()
 			runes := []rune(s)
 			if len(runes) == 0 {
+				t.Errorf("[%s] field %s must not be empty", name, typ.Field(i).Name)
 				continue
 			}
 			if unicode.IsLetter(runes[0]) && !unicode.IsUpper(runes[0]) {

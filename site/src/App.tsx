@@ -36,7 +36,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.lang = lang === 'pt' ? 'pt-BR' : 'en';
     document.title = t.meta.title;
-  }, [lang, t.meta.title]);
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) {
+      metaDesc.setAttribute('content', t.meta.description);
+    }
+  }, [lang, t.meta.title, t.meta.description]);
 
   return (
     <div className="vylt-shell">

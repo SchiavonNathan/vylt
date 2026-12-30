@@ -35,13 +35,15 @@ jobs:
         shell: pwsh
         run: |
           go run ./cmd/genicon
+          if ($LASTEXITCODE -ne 0) { throw "cmd/genicon failed with exit code $LASTEXITCODE" }
           $windres = Get-Command windres -ErrorAction SilentlyContinue
           if (-not $windres -and (Test-Path "C:\msys64\mingw64\bin\windres.exe")) {
             $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
             $windres = Get-Command windres -ErrorAction SilentlyContinue
           }
           if ($windres) {
-            windres -i vylt.rc -O coff -o rsrc_windows_amd64.syso
+            windres --preprocessor="gcc -E -xc-header -DRC_INVOKED" -i vylt.rc -O coff -o rsrc_windows_amd64.syso
+            if ($LASTEXITCODE -ne 0) { throw "windres failed with exit code $LASTEXITCODE" }
           } else {
             Write-Warning "windres not found; building without embedded icon resource"
           }
@@ -53,8 +55,9 @@ jobs:
           GOOS: windows
           GOARCH: amd64
         run: |
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.7.1" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.8.0" }
           go build -trimpath -ldflags="-H=windowsgui -s -w -X vylt/internal/updater.CurrentVersion=$ver" -o Vylt.exe .
+          if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
           $hash = (Get-FileHash -Algorithm SHA256 .\Vylt.exe).Hash.ToLower()
           "$hash  Vylt.exe" | Set-Content -Encoding ASCII Vylt.exe.sha256
           Get-Item Vylt.exe, Vylt.exe.sha256 | Select-Object Name, Length
@@ -62,8 +65,9 @@ jobs:
       - name: Build Windows MSI Installer (Vylt-Setup.msi)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.7.1" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.8.0" }
           .\installer\build-msi.ps1 -Version $ver -SkipExeBuild
+          if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed with exit code $LASTEXITCODE" }
           Get-Item Vylt-Setup.msi, Vylt-Setup.msi.sha256 | Select-Object Name, Length
 
       - name: Upload build artifact

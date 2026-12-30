@@ -289,6 +289,12 @@ func toastMoodFromTag(tag string) brand.Mood {
 	if strings.HasPrefix(tag, "low_") {
 		return brand.MoodLow
 	}
+	if strings.HasPrefix(tag, "full_") {
+		return brand.MoodCelebrate
+	}
+	if strings.HasPrefix(tag, "study_") {
+		return brand.MoodFocus
+	}
 	return brand.MoodDefault
 }
 
@@ -309,10 +315,15 @@ func ensureToastMoodIcon(mood brand.Mood) string {
 	dir := filepath.Join(base, "Vylt")
 	_ = os.MkdirAll(dir, 0o755)
 	filename := "vylt-toast-happy.png"
-	if mood == brand.MoodLow {
+	switch mood {
+	case brand.MoodLow:
 		filename = "vylt-toast-low.png"
-	} else if mood == brand.MoodCharging {
+	case brand.MoodCharging:
 		filename = "vylt-toast-charging.png"
+	case brand.MoodCelebrate:
+		filename = "vylt-toast-celebrate.png"
+	case brand.MoodFocus:
+		filename = "vylt-toast-focus.png"
 	}
 	p := filepath.Join(dir, filename)
 	if f, err := os.Create(p); err == nil {

@@ -17,6 +17,7 @@ import (
 	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/installer"
+	"vylt/internal/study"
 	"vylt/internal/ui"
 	"vylt/internal/updater"
 )
@@ -44,6 +45,7 @@ func acquireSingleInstance() (syscall.Handle, bool) {
 func main() {
 	scanMode := flag.Bool("scan", false, "Executa uma leitura única no terminal e encerra")
 	hwMode := flag.Bool("hw", false, "Imprime telemetria de hardware (CPU, RAM, GPU, VRAM, SSD) e encerra")
+	studyMode := flag.Bool("study", false, "Imprime status do Pomodoro / Estudos e encerra")
 	jsonMode := flag.Bool("json", false, "Imprime o status dos dispositivos em JSON e encerra")
 	textMode := flag.Bool("text", false, "Imprime resumo em uma linha (para barras externas) e encerra")
 	demoMode := flag.Bool("demo", false, "Executa com dispositivos de exemplo (testes e screenshots)")
@@ -135,6 +137,35 @@ func main() {
 			return
 		}
 		fmt.Println(hwmon.FormatOneLine(sn))
+		return
+	}
+
+	if *studyMode {
+		sm := study.NewManager(cfg.Dir())
+		c := cfg.Get()
+		sm.ApplySettings(study.Settings{
+			Preset:         c.StudyPreset,
+			FocusMin:       c.StudyFocusMin,
+			ShortBreakMin:  c.StudyShortBreakMin,
+			LongBreakMin:   c.StudyLongBreakMin,
+			Cycles:         c.StudyCycles,
+			DailyGoal:      c.StudyDailyGoal,
+			AutoStartNext:  c.StudyAutoStart,
+			SoundEnabled:   c.StudySound,
+			DNDEnabled:     c.StudyDND,
+			MuteMicOnFocus: c.StudyMuteMic,
+		})
+		if *demoMode {
+			sm.SetDemoMode(true)
+		}
+		sn := sm.Snapshot()
+		if *jsonMode {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(sn)
+			return
+		}
+		fmt.Println(study.FormatOneLine(sn))
 		return
 	}
 

@@ -148,7 +148,7 @@ func (sn Snapshot) HasMedia() bool {
 func FriendlyAppName(aumid string) string {
 	raw := strings.TrimSpace(aumid)
 	if raw == "" {
-		return "Mídia"
+		return "Media"
 	}
 	low := strings.ToLower(raw)
 	switch {

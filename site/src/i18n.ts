@@ -8,6 +8,7 @@ export interface FaqItem {
 export interface Translation {
   meta: {
     title: string;
+    description: string;
   };
   nav: {
     overview: string;
@@ -17,6 +18,9 @@ export interface Translation {
     faq: string;
     github: string;
     cta: string;
+    ariaNav: string;
+    ariaLang: string;
+    ariaToggleMenu: string;
   };
   hero: {
     specLine: string;
@@ -27,11 +31,13 @@ export interface Translation {
     ctaPrimary: string;
     ctaGithub: string;
     metaBrands: string;
+    metaFootprint: string;
     metaLocal: string;
     stageTabs: {
       battery: string;
       media: string;
       hardware: string;
+      study: string;
     };
     flyout: {
       activeCount: string;
@@ -45,11 +51,29 @@ export interface Translation {
       clickHint: string;
       quit: string;
       outputs: string;
+      nowPlaying: string;
+      studyPhase: string;
+      studyTask: string;
+      studyStreak: string;
+      studyGoal: string;
+      studyMode: string;
+      studyModeOn: string;
+      studyCycle: string;
     };
     toasts: {
       battery: { title: string; time: string; body: string };
       media: { title: string; time: string; body: string };
       hardware: { title: string; time: string; body: string };
+      study: { title: string; time: string; body: string };
+    };
+    aria: {
+      taskbar: string;
+      batteryFlyout: string;
+      mediaFlyout: string;
+      hardwareFlyout: string;
+      studyFlyout: string;
+      play: string;
+      pause: string;
     };
     taskbarHint: string;
   };
@@ -60,6 +84,7 @@ export interface Translation {
     titleAfter: string;
     vyltBig: string;
     vyltCaption: string;
+    bloatTag: string;
     bloatBig: string;
     bloatCaption: string;
     bloatList: string;
@@ -78,10 +103,12 @@ export interface Translation {
     titleBefore: string;
     titleItalic: string;
     subtitle: string;
+    ariaModules: string;
     tabs: {
       battery: string;
       media: string;
       hardware: string;
+      study: string;
     };
     battery: {
       botLabel: string;
@@ -134,6 +161,10 @@ export interface Translation {
       micMuted: string;
       micLive: string;
       masterVol: string;
+      ariaPrevious: string;
+      ariaNext: string;
+      ariaPlay: string;
+      ariaPause: string;
     };
     hardware: {
       workloadLabel: string;
@@ -159,12 +190,43 @@ export interface Translation {
         { id: 'open_media'; label: string; combo: string },
       ];
     };
+    study: {
+      presetLabel: string;
+      presets: {
+        classic: string;
+        deep: string;
+        sprint: string;
+      };
+      phaseFocus: string;
+      phaseShortBreak: string;
+      phaseLongBreak: string;
+      play: string;
+      pause: string;
+      reset: string;
+      skip: string;
+      plusFive: string;
+      tasksTitle: string;
+      taskPlaceholder: string;
+      addTask: string;
+      activeBadge: string;
+      dndLabel: string;
+      dndOn: string;
+      dndOff: string;
+      dndHint: string;
+      flyoutTitle: string;
+      goalLabel: string;
+      streakLabel: string;
+      weekLabel: string;
+      taskbarLabel: string;
+      defaultTasks: [string, string, string];
+    };
   };
   devices: {
     kicker: string;
     titleBefore: string;
     titleItalic: string;
     subtitle: string;
+    ariaCategories: string;
     searchPlaceholder: string;
     countSingular: string;
     countPlural: string;
@@ -227,7 +289,9 @@ export interface Translation {
 export const translations: Record<Lang, Translation> = {
   pt: {
     meta: {
-      title: 'Vylt — Bateria de periféricos, mídia e hardware na barra do Windows 11',
+      title: 'Vylt — Bateria, mídia, hardware e Pomodoro na barra do Windows 11',
+      description:
+        'Monitor nativo de bateria de periféricos sem fio, controle multimídia com mixer e microfone, telemetria de hardware (CPU, RAM, GPU, VRAM, SSD) e Hub de Estudos Pomodoro para a barra de tarefas do Windows 11. Em Go puro, 100% local e código aberto.',
     },
     nav: {
       overview: 'O App',
@@ -237,22 +301,27 @@ export const translations: Record<Lang, Translation> = {
       faq: 'Dúvidas',
       github: 'GitHub',
       cta: 'Baixar .msi',
+      ariaNav: 'Navegação principal',
+      ariaLang: 'Seletor de idioma',
+      ariaToggleMenu: 'Abrir ou fechar menu',
     },
     hero: {
-      specLine: 'Gratuito · 3 ilhas na barra · 100% local',
-      h1Before: 'Bateria, áudio e hardware,',
+      specLine: 'Gratuito · 4 ilhas na barra · 100% local',
+      h1Before: 'Bateria, áudio, hardware e foco,',
       h1Italic: 'vivos',
       h1After: 'direto na sua barra de tarefas.',
       subtitle:
-        'Acompanhe a carga real de mouses, headsets, teclados e fones sem fio, controle mídia com mixer por app e monitore CPU, GPU e SSD no Windows 11 — sem deixar quatro programas pesados rodando no fundo.',
+        'Acompanhe a carga real de periféricos sem fio, controle mídia com mixer por app, monitore CPU, GPU e SSD e estude com Pomodoro nativo no Windows 11 — tudo em um único binário leve.',
       ctaPrimary: 'Baixar Vylt-Setup.msi',
       ctaGithub: 'Código no GitHub',
       metaBrands: 'marcas nativas',
+      metaFootprint: '~9 MB · Go puro',
       metaLocal: 'Zero telemetria',
       stageTabs: {
         battery: 'Bateria',
         media: 'Multimídia',
         hardware: 'Hardware',
+        study: 'Estudos',
       },
       flyout: {
         activeCount: '4/5 ativos',
@@ -266,6 +335,14 @@ export const translations: Record<Lang, Translation> = {
         clickHint: 'Clique num card p/ ações',
         quit: 'Sair',
         outputs: 'Saídas',
+        nowPlaying: 'TOCANDO AGORA',
+        studyPhase: 'FOCO · 25/5',
+        studyTask: 'Revisar Cálculo II — Derivadas',
+        studyStreak: '5 dias seguidos',
+        studyGoal: '3 / 4 blocos hoje',
+        studyMode: 'Modo Estudo (DND)',
+        studyModeOn: 'Alertas retidos',
+        studyCycle: 'Ciclo 3 de 4',
       },
       toasts: {
         battery: {
@@ -283,8 +360,22 @@ export const translations: Record<Lang, Translation> = {
           time: '1s · local',
           body: 'CPU 9% (45°C) · GPU 3% (47°C) · NVMe SN850X 44°C — leitura local sem permissão de admin.',
         },
+        study: {
+          title: 'Vylt Estudos',
+          time: 'Pomodoro',
+          body: 'Bloco de 25 min iniciado · Modo Estudo (DND) ativo · Ofensiva de 5 dias salva localmente.',
+        },
       },
-      taskbarHint: 'Clique nas 3 ilhas da barra de tarefas acima para alternar entre Bateria, Multimídia e Hardware',
+      aria: {
+        taskbar: 'Barra de tarefas interativa do Windows 11',
+        batteryFlyout: 'Painel de Bateria do Vylt',
+        mediaFlyout: 'Painel Multimídia do Vylt',
+        hardwareFlyout: 'Painel de Hardware do Vylt',
+        studyFlyout: 'Painel Pomodoro e Estudos do Vylt',
+        play: 'Reproduzir',
+        pause: 'Pausar',
+      },
+      taskbarHint: 'Clique nas 4 ilhas da barra de tarefas acima para alternar entre Bateria, Multimídia, Hardware e Estudos',
     },
     footprint: {
       kicker: 'ENGENHARIA & TELAS REAIS',
@@ -293,6 +384,7 @@ export const translations: Record<Lang, Translation> = {
       titleAfter: 'na inicialização.',
       vyltBig: '~10 MB',
       vyltCaption: 'RAM em idle · Vylt.exe (Go puro + Win32 nativo · 0 telemetria)',
+      bloatTag: 'SUÍTES DAS MARCAS',
       bloatBig: '~1.2 GB',
       bloatCaption: 'RAM somada · 14+ processos em segundo plano · contas obrigatórias',
       bloatList: 'G HUB + Razer Synapse + Corsair iCUE + Armoury Crate',
@@ -308,7 +400,7 @@ export const translations: Record<Lang, Translation> = {
         {
           label: '01 · BARRA INTELIGENTE',
           title: 'Alinhamento via UI Automation do Windows 11',
-          desc: 'Consulta os limites reais dos botões da barra (Iniciar, Busca, apps fixados) para estacionar as 3 ilhas no espaço livre — com âncoras por monitor e trava de posição.',
+          desc: 'Consulta os limites reais dos botões da barra (Iniciar, Busca, apps fixados) para estacionar as 4 ilhas (Bateria, Mídia, Hardware e Estudos) no espaço livre — com âncoras por monitor e trava de posição.',
         },
         {
           label: '02 · SENSORES SEM ADMIN',
@@ -316,9 +408,9 @@ export const translations: Record<Lang, Translation> = {
           desc: 'GPU/VRAM (DXGI, NVIDIA NVML, AMD ADL) e temperaturas de SSD NVMe/SATA rodam sem administrador. Em desktops, a CPU lê HWiNFO64, ACPI ou PawnIO assinado.',
         },
         {
-          label: '03 · POWER USERS',
-          title: 'JSON atômico local e linha de comando',
-          desc: 'Escreve %LocalAppData%\\Vylt\\status.json continuamente para YASB, Rainmeter ou scripts, além de --scan, --hw --json e --diag-md.',
+          label: '03 · POWER USERS & ESTUDOS',
+          title: 'JSON atômico local, Pomodoro offline e CLI',
+          desc: 'Escreve %LocalAppData%\\Vylt\\status.json continuamente para YASB/Rainmeter, salva sessões Pomodoro em %AppData%\\Vylt\\study.json e expõe --scan, --hw --json, --study --json e --diag-md.',
         },
       ],
     },
@@ -327,11 +419,13 @@ export const translations: Record<Lang, Translation> = {
       titleBefore: 'Teste os controles',
       titleItalic: 'antes de baixar.',
       subtitle:
-        'Alterne entre as três ilhas para experimentar o Bento-Bot reativo, o Modo Vinil com mixer por app e os atalhos globais com OSD flutuante.',
+        'Alterne entre os quatro módulos para experimentar o Bento-Bot reativo, o Modo Vinil com mixer por app, os atalhos globais com OSD e o Hub de Estudos Pomodoro.',
+      ariaModules: 'Módulos interativos da bancada',
       tabs: {
         battery: 'Bateria & Bento-Bot',
         media: 'Mídia, Vinil & Mixer',
         hardware: 'Hardware & OSD',
+        study: 'Pomodoro & Estudos',
       },
       battery: {
         botLabel: 'BENTO-BOT · ESTADO AO VIVO',
@@ -384,6 +478,10 @@ export const translations: Record<Lang, Translation> = {
         micMuted: 'Microfone mutado',
         micLive: 'Microfone ativo',
         masterVol: 'Volume geral',
+        ariaPrevious: 'Faixa anterior',
+        ariaNext: 'Próxima faixa',
+        ariaPlay: 'Reproduzir',
+        ariaPause: 'Pausar',
       },
       hardware: {
         workloadLabel: 'Carga',
@@ -409,6 +507,40 @@ export const translations: Record<Lang, Translation> = {
           { id: 'open_media', label: 'Abrir painel Multimídia', combo: 'Ctrl+Alt+P' },
         ],
       },
+      study: {
+        presetLabel: 'Ritmo Pomodoro',
+        presets: {
+          classic: '25/5 Clássico',
+          deep: '50/10 Profundo',
+          sprint: '15/3 Sprint',
+        },
+        phaseFocus: 'Foco',
+        phaseShortBreak: 'Pausa curta',
+        phaseLongBreak: 'Pausa longa',
+        play: 'Iniciar',
+        pause: 'Pausar',
+        reset: 'Reiniciar',
+        skip: 'Pular fase',
+        plusFive: '+5m',
+        tasksTitle: 'Checklist de estudo',
+        taskPlaceholder: 'Nova tarefa de estudo...',
+        addTask: 'Adicionar',
+        activeBadge: 'Ativa',
+        dndLabel: 'Modo Estudo (DND)',
+        dndOn: 'Ligado',
+        dndOff: 'Desligado',
+        dndHint: 'Segura alertas de bateria durante o foco e mantém seu estudo sem distrações.',
+        flyoutTitle: 'Hub de Estudos',
+        goalLabel: 'Meta diária',
+        streakLabel: 'Ofensiva',
+        weekLabel: 'Últimos 7 dias (min)',
+        taskbarLabel: 'ILHA POMODORO NA BARRA',
+        defaultTasks: [
+          'Revisar Cálculo II — Derivadas',
+          'Resumo de Biologia Celular',
+          'Lista de exercícios de Física',
+        ],
+      },
     },
     devices: {
       kicker: 'ECOSSISTEMA · 35 MARCAS',
@@ -416,6 +548,7 @@ export const translations: Record<Lang, Translation> = {
       titleItalic: 'e leitura nativa.',
       subtitle:
         'Filtre por categoria ou pesquise seu periférico. O Vylt conversa direto com dongles 2.4 GHz, HID++ 2.0, USB HID, Bluetooth LE, Fast Pair e Apple Continuity.',
+      ariaCategories: 'Categorias de periféricos',
       searchPlaceholder: 'Buscar marca (Logitech, ATK...)',
       countSingular: 'marca',
       countPlural: 'marcas',
@@ -441,7 +574,7 @@ export const translations: Record<Lang, Translation> = {
         '100% gratuito e open source (GPL v3). Escolha o instalador Windows sem admin, o executável portátil único ou o pacote da Microsoft Store.',
       btnMsi: 'Baixar Vylt-Setup.msi',
       btnExe: 'Portátil (Vylt.exe)',
-      btnStore: 'Microsoft Store / Releases',
+      btnStore: 'Ver Releases no GitHub',
       specs: [
         { k: 'SISTEMA', v: 'Windows 11 (x64 / ARM64 na Store)' },
         { k: 'TAMANHO', v: '~9 MB · Binário Go puro' },
@@ -490,6 +623,10 @@ export const translations: Record<Lang, Translation> = {
           a: 'Clique em Gerar .md dentro do app (ou rode .\\Vylt.exe --diag-md) para gerar um diagnóstico sanitizado pronto para abrir uma Issue no GitHub.',
         },
         {
+          q: 'O modo Estudos / Pomodoro precisa de conta ou salva dados na nuvem?',
+          a: 'Não. Todas as sessões Pomodoro, tarefas de estudo, metas diárias e estatísticas dos últimos 7 dias ficam 100% locais em %AppData%\\Vylt\\study.json — sem login, sem nuvem e sem telemetria.',
+        },
+        {
           q: 'Qual a diferença entre o instalador avulso e a Microsoft Store?',
           a: 'Os recursos são idênticos. A versão da Microsoft Store atualiza pelo Windows e faz zero requisições de rede; o instalador avulso (.msi/.exe) inclui auto-update verificado por SHA-256 e setup em 1 clique do PawnIO.',
         },
@@ -511,7 +648,9 @@ export const translations: Record<Lang, Translation> = {
   },
   en: {
     meta: {
-      title: 'Vylt — Wireless peripheral battery, media & hardware monitor for Windows 11',
+      title: 'Vylt — Wireless battery, media, hardware & Pomodoro for Windows 11',
+      description:
+        'Native wireless peripheral battery monitor, multimedia & per-app audio mixer, hardware telemetry (CPU, RAM, GPU, VRAM, SSD), and Pomodoro Study Hub for the Windows 11 taskbar. Pure Go, 100% local, open source.',
     },
     nav: {
       overview: 'Overview',
@@ -521,22 +660,27 @@ export const translations: Record<Lang, Translation> = {
       faq: 'FAQ',
       github: 'GitHub',
       cta: 'Get .msi',
+      ariaNav: 'Main navigation',
+      ariaLang: 'Language switcher',
+      ariaToggleMenu: 'Toggle navigation menu',
     },
     hero: {
-      specLine: 'Free · 3 taskbar islands · 100% local',
-      h1Before: 'Battery, audio & hardware,',
+      specLine: 'Free · 4 taskbar islands · 100% local',
+      h1Before: 'Battery, audio, hardware & focus,',
       h1Italic: 'alive',
       h1After: 'right on your taskbar.',
       subtitle:
-        'Track real wireless battery levels for mice, headsets, keyboards & earbuds, control media & per-app audio, and watch CPU, GPU & SSD temps on Windows 11 — without four bloated suites running in the background.',
+        'Track real wireless battery levels, control media & per-app audio, monitor CPU, GPU & SSD temps, and study with a native Pomodoro hub on Windows 11 — all in one tiny binary.',
       ctaPrimary: 'Download Vylt-Setup.msi',
       ctaGithub: 'Source on GitHub',
       metaBrands: 'native brands',
+      metaFootprint: '~9 MB · Pure Go',
       metaLocal: 'Zero telemetry',
       stageTabs: {
         battery: 'Battery',
         media: 'Multimedia',
         hardware: 'Hardware',
+        study: 'Study',
       },
       flyout: {
         activeCount: '4/5 active',
@@ -550,6 +694,14 @@ export const translations: Record<Lang, Translation> = {
         clickHint: 'Click a card for actions',
         quit: 'Quit',
         outputs: 'Outputs',
+        nowPlaying: 'NOW PLAYING',
+        studyPhase: 'FOCUS · 25/5',
+        studyTask: 'Review Calculus II — Derivatives',
+        studyStreak: '5-day streak',
+        studyGoal: '3 / 4 blocks today',
+        studyMode: 'Study Mode (DND)',
+        studyModeOn: 'Alerts deferred',
+        studyCycle: 'Cycle 3 of 4',
       },
       toasts: {
         battery: {
@@ -567,8 +719,22 @@ export const translations: Record<Lang, Translation> = {
           time: '1s · local',
           body: 'CPU 9% (45°C) · GPU 3% (47°C) · NVMe SN850X 44°C — zero-admin local telemetry.',
         },
+        study: {
+          title: 'Vylt Study Hub',
+          time: 'Pomodoro',
+          body: '25-min focus block started · Study Mode (DND) active · 5-day streak saved locally.',
+        },
       },
-      taskbarHint: 'Click any of the 3 taskbar islands above to switch between Battery, Multimedia & Hardware',
+      aria: {
+        taskbar: 'Interactive Windows 11 Taskbar',
+        batteryFlyout: 'Vylt Battery Flyout',
+        mediaFlyout: 'Vylt Multimedia Flyout',
+        hardwareFlyout: 'Vylt Hardware Flyout',
+        studyFlyout: 'Vylt Pomodoro Study Flyout',
+        play: 'Play',
+        pause: 'Pause',
+      },
+      taskbarHint: 'Click any of the 4 taskbar islands above to switch between Battery, Multimedia, Hardware & Study',
     },
     footprint: {
       kicker: 'ENGINEERING & REAL CAPTURES',
@@ -577,6 +743,7 @@ export const translations: Record<Lang, Translation> = {
       titleAfter: 'at startup.',
       vyltBig: '~10 MB',
       vyltCaption: 'Idle RAM · Vylt.exe (Pure Go + native Win32 · 0 telemetry)',
+      bloatTag: 'VENDOR SUITES',
       bloatBig: '~1.2 GB',
       bloatCaption: 'Combined RAM · 14+ background processes · mandatory logins',
       bloatList: 'G HUB + Razer Synapse + Corsair iCUE + Armoury Crate',
@@ -592,7 +759,7 @@ export const translations: Record<Lang, Translation> = {
         {
           label: '01 · SMART TASKBAR',
           title: 'Windows 11 UI Automation alignment',
-          desc: 'Reads real Windows 11 taskbar button bounds (Start, Search, pinned apps) to park all 3 islands in open space — with per-monitor anchors and position lock.',
+          desc: 'Reads real Windows 11 taskbar button bounds (Start, Search, pinned apps) to park all 4 islands (Battery, Media, Hardware & Study) in open space — with per-monitor anchors and position lock.',
         },
         {
           label: '02 · ZERO-ADMIN SENSORS',
@@ -600,9 +767,9 @@ export const translations: Record<Lang, Translation> = {
           desc: 'GPU/VRAM (DXGI, NVIDIA NVML, AMD ADL) and NVMe/SATA SSD temps run without admin. Desktop CPU reads HWiNFO64, ACPI, or optional signed PawnIO.',
         },
         {
-          label: '03 · POWER USERS',
-          title: 'Atomic local JSON & CLI tooling',
-          desc: 'Continuously writes %LocalAppData%\\Vylt\\status.json for YASB, Rainmeter, or scripts, plus --scan, --hw --json, and --diag-md flags.',
+          label: '03 · POWER USERS & STUDY',
+          title: 'Atomic local JSON, offline Pomodoro & CLI',
+          desc: 'Continuously writes %LocalAppData%\\Vylt\\status.json for YASB/Rainmeter, stores Pomodoro logs locally in %AppData%\\Vylt\\study.json, and exposes --scan, --hw --json, --study --json, and --diag-md.',
         },
       ],
     },
@@ -611,11 +778,13 @@ export const translations: Record<Lang, Translation> = {
       titleBefore: 'Try the controls',
       titleItalic: 'before you install.',
       subtitle:
-        'Switch between the three modules to test the reactive Bento-Bot, Vinyl Spin Mode with per-app mixer, and global hotkeys with floating OSD.',
+        'Switch between the four modules to test the reactive Bento-Bot, Vinyl Spin Mode with per-app mixer, global hotkeys with OSD, and the Pomodoro Study Hub.',
+      ariaModules: 'Interactive workbench modules',
       tabs: {
         battery: 'Battery & Bento-Bot',
         media: 'Media, Vinyl & Mixer',
         hardware: 'Hardware & OSD',
+        study: 'Pomodoro & Study',
       },
       battery: {
         botLabel: 'BENTO-BOT · LIVE STATE',
@@ -668,6 +837,10 @@ export const translations: Record<Lang, Translation> = {
         micMuted: 'Microphone muted',
         micLive: 'Microphone live',
         masterVol: 'Master volume',
+        ariaPrevious: 'Previous track',
+        ariaNext: 'Next track',
+        ariaPlay: 'Play',
+        ariaPause: 'Pause',
       },
       hardware: {
         workloadLabel: 'Load',
@@ -693,6 +866,40 @@ export const translations: Record<Lang, Translation> = {
           { id: 'open_media', label: 'Open media panel', combo: 'Ctrl+Alt+P' },
         ],
       },
+      study: {
+        presetLabel: 'Pomodoro Rhythm',
+        presets: {
+          classic: '25/5 Classic',
+          deep: '50/10 Deep',
+          sprint: '15/3 Sprint',
+        },
+        phaseFocus: 'Focus',
+        phaseShortBreak: 'Short Break',
+        phaseLongBreak: 'Long Break',
+        play: 'Start',
+        pause: 'Pause',
+        reset: 'Reset',
+        skip: 'Skip phase',
+        plusFive: '+5m',
+        tasksTitle: 'Study checklist',
+        taskPlaceholder: 'Add a study task...',
+        addTask: 'Add',
+        activeBadge: 'Active',
+        dndLabel: 'Study Mode (DND)',
+        dndOn: 'ON',
+        dndOff: 'OFF',
+        dndHint: 'Defers battery alerts during focus blocks so your study flow stays uninterrupted.',
+        flyoutTitle: 'Study Hub',
+        goalLabel: 'Daily goal',
+        streakLabel: 'Streak',
+        weekLabel: 'Last 7 days (min)',
+        taskbarLabel: 'TASKBAR POMODORO ISLAND',
+        defaultTasks: [
+          'Review Calculus II — Derivatives',
+          'Cell Biology chapter summary',
+          'Physics problem set',
+        ],
+      },
     },
     devices: {
       kicker: 'ECOSYSTEM · 35 BRANDS',
@@ -700,6 +907,7 @@ export const translations: Record<Lang, Translation> = {
       titleItalic: 'and native reading.',
       subtitle:
         'Filter by peripheral category or search your brand. Vylt talks directly to 2.4 GHz dongles, HID++ 2.0, USB HID, Bluetooth LE, Fast Pair, and Apple Continuity.',
+      ariaCategories: 'Peripheral categories',
       searchPlaceholder: 'Search brand (Logitech, ATK...)',
       countSingular: 'brand',
       countPlural: 'brands',
@@ -725,7 +933,7 @@ export const translations: Record<Lang, Translation> = {
         '100% free and open source (GPL v3). Pick the zero-admin Windows installer, the portable single executable, or the Microsoft Store edition.',
       btnMsi: 'Download Vylt-Setup.msi',
       btnExe: 'Portable (Vylt.exe)',
-      btnStore: 'Microsoft Store / Releases',
+      btnStore: 'View GitHub Releases',
       specs: [
         { k: 'PLATFORM', v: 'Windows 11 (x64 / ARM64 on Store)' },
         { k: 'FOOTPRINT', v: '~9 MB · Pure Go binary' },
@@ -772,6 +980,10 @@ export const translations: Record<Lang, Translation> = {
         {
           q: 'My peripheral was not detected — how do I request support?',
           a: 'Click Export .md inside Settings (or run .\\Vylt.exe --diag-md) to generate a sanitized diagnostics file ready for a GitHub Issue.',
+        },
+        {
+          q: 'Does Pomodoro / Study Mode require an account or cloud sync?',
+          a: 'No. Every Pomodoro session, study task, daily goal, and 7-day focus chart is stored 100% locally in %AppData%\\Vylt\\study.json — zero accounts, zero cloud, zero telemetry.',
         },
         {
           q: 'What is the difference between standalone and Microsoft Store?',

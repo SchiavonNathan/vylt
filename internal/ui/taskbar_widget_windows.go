@@ -276,24 +276,30 @@ var activeWidget *TaskbarWidget
 // AnchorForMonitor returns the edge-facing anchor point of the taskbar widget on monH
 // (or the primary widget when monH == 0 or not found), if enabled and visible.
 func (w *TaskbarWidget) AnchorForMonitor(monH uintptr) (int32, int32, uintptr, bool) {
-	if w == nil || !w.enabled || w.hiddenFS {
+	if w == nil || !w.enabled {
 		return 0, 0, 0, false
 	}
 	if monH != 0 {
-		if w.hwnd != 0 && w.monitorH == monH && w.curW > 0 {
+		if !w.hiddenFS && w.hwnd != 0 && w.monitorH == monH && w.curW > 0 {
 			ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
 			return ax, ay, w.monitorH, true
 		}
 		for _, p := range w.peers {
-			if p.hwnd != 0 && p.monitorH == monH && p.curW > 0 {
+			if !p.hiddenFS && p.hwnd != 0 && p.monitorH == monH && p.curW > 0 {
 				ax, ay := widgetAnchorPoint(p.curX, p.curY, p.curW, p.curH, p.edge)
 				return ax, ay, p.monitorH, true
 			}
 		}
 	}
-	if w.hwnd != 0 && w.curW > 0 {
+	if !w.hiddenFS && w.hwnd != 0 && w.curW > 0 {
 		ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
 		return ax, ay, w.monitorH, true
+	}
+	for _, p := range w.peers {
+		if !p.hiddenFS && p.hwnd != 0 && p.curW > 0 {
+			ax, ay := widgetAnchorPoint(p.curX, p.curY, p.curW, p.curH, p.edge)
+			return ax, ay, p.monitorH, true
+		}
 	}
 	return 0, 0, 0, false
 }
@@ -480,6 +486,21 @@ func (w *TaskbarWidget) hitTestMascotZone(mx, my, s float32, vertical bool) bool
 	return mx <= (taskbarPadXLog+taskbarLogoSzLog+taskbarSepPreLog)*s
 }
 
+func (w *TaskbarWidget) anySlotVisible() bool {
+	if w == nil {
+		return false
+	}
+	if !w.hiddenFS {
+		return true
+	}
+	for _, p := range w.peers {
+		if p.hwnd != 0 && p.taskbarHwnd != 0 && !p.hiddenFS {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *TaskbarWidget) syncAnimTimer() {
 	if w.hwnd == 0 {
 		return
@@ -487,7 +508,7 @@ func (w *TaskbarWidget) syncAnimTimer() {
 	animOK := systemAnimationsEnabled()
 	celebrating := animOK && w.celebrateProgress(time.Now()) >= 0
 	hoverAnim := animOK && w.anyLogoHovered() && w.showVyltLogo()
-	want := w.enabled && !w.hiddenFS && (celebrating || hoverAnim)
+	want := w.enabled && w.anySlotVisible() && (celebrating || hoverAnim)
 	if want && !w.animRunning {
 		procSetTimer.Call(w.hwnd, timerWidgetAnim, 90, 0)
 		w.animRunning = true
@@ -1206,12 +1227,16 @@ func (w *TaskbarWidget) HandleTaskbarCreated() {
 // EnsureAboveTaskbar immediately verifies and repairs Z-order relative to the taskbar
 // without redrawing or moving the window unless needed.
 func (w *TaskbarWidget) EnsureAboveTaskbar() {
-	if w == nil || !w.enabled || w.hiddenFS || w.anyDragging() {
+	if w == nil || !w.enabled || w.anyDragging() {
 		return
 	}
-	ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	if !w.hiddenFS && isWinVisible(w.hwnd) {
+		ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	}
 	for _, p := range w.peers {
-		ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+		if !p.hiddenFS && isWinVisible(p.hwnd) {
+			ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+		}
 	}
 }
 
@@ -1326,7 +1351,7 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 func (w *TaskbarWidget) updatePeerSurfaces() {
 	devices, _ := w.mgr.Snapshot()
 	for _, p := range w.peers {
-		if p.hwnd != 0 && p.curW > 0 && p.curH > 0 {
+		if p.hwnd != 0 && isWinVisible(p.hwnd) && p.curW > 0 && p.curH > 0 {
 			w.updatePeerSurface(p, devices)
 		}
 	}
@@ -1939,7 +1964,9 @@ func widgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			w.fireHoverTooltip()
 		} else if wParam == timerWidgetAnim && !w.anyDragging() {
 			w.animTick++
-			w.updateLayeredSurface()
+			if isWinVisible(w.hwnd) {
+				w.updateLayeredSurface()
+			}
 			w.updatePeerSurfaces()
 			if w.celebrateProgress(time.Now()) < 0 && !w.anyLogoHovered() {
 				w.syncAnimTimer()

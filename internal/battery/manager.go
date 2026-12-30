@@ -47,6 +47,8 @@ type Manager struct {
 	onUpdate         func([]DeviceBattery)
 	onLowAlert       func(DeviceBattery, AlertTier)
 	onFullAlert      func(DeviceBattery)
+	saveMu           sync.Mutex
+	started          bool
 	stopCh           chan struct{}
 	refreshCh        chan struct{}
 }
@@ -62,7 +64,6 @@ func NewManager(cfg *config.Store) *Manager {
 		wasCharging:      make(map[string]bool),
 		firstSeenOffline: make(map[string]time.Time),
 		stabilizer:       NewLevelStabilizer(),
-		stopCh:           make(chan struct{}),
 		refreshCh:        make(chan struct{}, 1),
 	}
 }
@@ -111,20 +112,35 @@ func (m *Manager) smartInterval() time.Duration {
 
 func (m *Manager) Start() {
 	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return
+	}
+	m.started = true
+	stopCh := make(chan struct{})
+	m.stopCh = stopCh
 	demo := m.demoMode
 	m.refreshPolicy.StartBurst(RefreshStartup, nil)
+	var hidL *HIDEventListener
+	var bleW *BLEAdvertWatcher
+	if !demo {
+		hidL = NewHIDEventListener(func() {
+			m.TriggerRefresh()
+		})
+		m.hidListener = hidL
+
+		bleW = NewBLEAdvertWatcher(func() {
+			m.TriggerRefresh()
+		})
+		m.bleWatcher = bleW
+	}
 	m.mu.Unlock()
 
-	if !demo {
-		m.hidListener = NewHIDEventListener(func() {
-			m.TriggerRefresh()
-		})
-		m.hidListener.Start()
-
-		m.bleWatcher = NewBLEAdvertWatcher(func() {
-			m.TriggerRefresh()
-		})
-		m.bleWatcher.Start()
+	if hidL != nil {
+		hidL.Start()
+	}
+	if bleW != nil {
+		bleW.Start()
 	}
 
 	go func() {
@@ -141,7 +157,7 @@ func (m *Manager) Start() {
 
 			timer := time.NewTimer(wait)
 			select {
-			case <-m.stopCh:
+			case <-stopCh:
 				timer.Stop()
 				return
 			case <-m.refreshCh:
@@ -160,9 +176,10 @@ func (m *Manager) TriggerBurst(mode RefreshMode) {
 	cp := make([]DeviceBattery, len(m.devices))
 	copy(cp, m.devices)
 	m.refreshPolicy.StartBurst(mode, cp)
+	hidL := m.hidListener
 	m.mu.Unlock()
-	if m.hidListener != nil && mode == RefreshArrival {
-		m.hidListener.NotifyDevicesChanged()
+	if hidL != nil && mode == RefreshArrival {
+		hidL.NotifyDevicesChanged()
 	}
 	m.TriggerRefresh()
 }
@@ -175,16 +192,28 @@ func (m *Manager) TriggerRefresh() {
 }
 
 func (m *Manager) Stop() {
-	select {
-	case <-m.stopCh:
-	default:
-		close(m.stopCh)
+	m.mu.Lock()
+	if !m.started {
+		m.mu.Unlock()
+		return
 	}
-	if m.hidListener != nil {
-		m.hidListener.Stop()
+	m.started = false
+	ch := m.stopCh
+	m.stopCh = nil
+	hidL := m.hidListener
+	m.hidListener = nil
+	bleW := m.bleWatcher
+	m.bleWatcher = nil
+	m.mu.Unlock()
+
+	if ch != nil {
+		close(ch)
 	}
-	if m.bleWatcher != nil {
-		m.bleWatcher.Stop()
+	if hidL != nil {
+		hidL.Stop()
+	}
+	if bleW != nil {
+		bleW.Stop()
 	}
 	RemoveStatusSnapshot(m.statusPath)
 }
@@ -620,8 +649,9 @@ func (m *Manager) Refresh() []DeviceBattery {
 		filtered = append(filtered, d)
 	}
 
+	var stateData []byte
 	if stateDirty && !demo {
-		saveStateFile(m.cfg.Dir(), m.stateFile)
+		stateData, _ = marshalStateFile(m.stateFile)
 	}
 
 	// Build custom order lookup if user reordered devices
@@ -656,6 +686,12 @@ func (m *Manager) Refresh() []DeviceBattery {
 	cp := make([]DeviceBattery, len(filtered))
 	copy(cp, filtered)
 	m.mu.Unlock()
+
+	if len(stateData) > 0 {
+		m.saveMu.Lock()
+		_ = writeStateFileAtomic(m.cfg.Dir(), stateData)
+		m.saveMu.Unlock()
+	}
 
 	// Write atomic status.json for external status bars/scripts
 	snap := BuildStatusSnapshot(cp, "snapshot", c.LowBatteryPercent, c.PollIntervalSec, now)
@@ -820,8 +856,8 @@ func TooltipSummary(devices []DeviceBattery) string {
 	for _, d := range devices {
 		lvl := d.EffectiveLevel()
 		shortName := d.Name
-		if len(shortName) > 22 {
-			shortName = shortName[:21] + "…"
+		if r := []rune(shortName); len(r) > 22 {
+			shortName = string(r[:21]) + "…"
 		}
 		if lvl >= 0 {
 			suffix := ""

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowDownToLine, Check, Copy, FolderDown, Store, Terminal } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ArrowUpRight, Check, Copy, FolderDown, Terminal } from 'lucide-react';
 import { Translation } from '../i18n';
 import { EXE_DOWNLOAD_URL, MSI_DOWNLOAD_URL, RELEASES_URL } from '../data/devices';
 import { AuroraBackdrop } from './AuroraBackdrop';
@@ -19,12 +19,27 @@ const CLI_CMD: Record<CliKey, string> = {
 export const InstallSection: React.FC<InstallSectionProps> = ({ t }) => {
   const [tab, setTab] = useState<CliKey>('silent');
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(CLI_CMD[tab]);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       // ignore clipboard errors
     }
@@ -59,7 +74,7 @@ export const InstallSection: React.FC<InstallSectionProps> = ({ t }) => {
                   rel="noreferrer"
                   className="btn-glass-light"
                 >
-                  <Store size={15} aria-hidden="true" />
+                  <ArrowUpRight size={15} aria-hidden="true" />
                   <span>{t.btnStore}</span>
                 </a>
               </div>

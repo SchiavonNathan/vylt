@@ -168,7 +168,8 @@ func buildExeSwapScript(pid int, stagedExe, targetExe string, relaunch bool, cle
 			`try { `+
 			`if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }; `+
 			`if (Test-Path -LiteralPath $dst) { Move-Item -LiteralPath $dst -Destination $bak -Force }; `+
-			`Move-Item -LiteralPath $src -Destination $dst -Force; `+
+			`Copy-Item -LiteralPath $src -Destination $dst -Force; `+
+			`Remove-Item -LiteralPath $src -Force; `+
 			`Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue; `+
 			`$swapped = $true; `+
 			`} catch { `+
@@ -191,7 +192,7 @@ func spawnExeSwapHelper(pid int, stagedExe, targetExe, cleanupDir string, elevat
 		}
 		return nil
 	}
-	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script)
+	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encodePSCommand(script))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()
 }
@@ -214,7 +215,7 @@ func buildMSIHelperScript(pid int, msiPath, cleanupDir, relaunchExe string) stri
 
 func spawnMSIHelper(pid int, msiPath, cleanupDir, relaunchExe string) error {
 	script := buildMSIHelperScript(pid, msiPath, cleanupDir, relaunchExe)
-	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script)
+	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encodePSCommand(script))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Start()
 }

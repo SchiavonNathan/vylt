@@ -346,15 +346,15 @@ func (w *HardwareWidget) findPeerByHwnd(hwnd uintptr) *hwPeer {
 }
 
 func (w *HardwareWidget) AnchorForMonitor(monH uintptr) (int32, int32, uintptr, bool) {
-	if w == nil || !w.enabled || w.hiddenFS {
+	if w == nil || !w.enabled {
 		return 0, 0, 0, false
 	}
-	if (monH == 0 || w.monitorH == monH) && isWinVisible(w.hwnd) && w.curW > 0 {
+	if !w.hiddenFS && (monH == 0 || w.monitorH == monH) && isWinVisible(w.hwnd) && w.curW > 0 {
 		ax, ay := widgetAnchorPoint(w.curX, w.curY, w.curW, w.curH, w.edge)
 		return ax, ay, w.monitorH, true
 	}
 	for _, p := range w.peers {
-		if (monH == 0 || p.monitorH == monH) && isWinVisible(p.hwnd) && p.curW > 0 {
+		if !p.hiddenFS && (monH == 0 || p.monitorH == monH) && isWinVisible(p.hwnd) && p.curW > 0 {
 			ax, ay := widgetAnchorPoint(p.curX, p.curY, p.curW, p.curH, p.edge)
 			return ax, ay, p.monitorH, true
 		}
@@ -594,12 +594,16 @@ func (w *HardwareWidget) HandleTaskbarCreated() {
 }
 
 func (w *HardwareWidget) EnsureAboveTaskbar() {
-	if w == nil || !w.enabled || w.hiddenFS || w.dragging {
+	if w == nil || !w.enabled || w.anyDragging() {
 		return
 	}
-	ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	if !w.hiddenFS && isWinVisible(w.hwnd) {
+		ensureOverlayAboveTaskbar(w.hwnd, w.taskbarHwnd)
+	}
 	for _, p := range w.peers {
-		ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+		if !p.hiddenFS && isWinVisible(p.hwnd) {
+			ensureOverlayAboveTaskbar(p.hwnd, p.taskbarHwnd)
+		}
 	}
 }
 
@@ -948,7 +952,7 @@ func (w *HardwareWidget) showContextMenu(hwnd uintptr) {
 	appendItem(mfString, cmdHwResetPos, tr.MenuResetHwPos)
 	appendItem(mfString, cmdHwSettings, tr.MenuSettings)
 	appendItem(mfSeparator, 0, "")
-	appendItem(mfString, cmdHwHide, tr.HideDevice)
+	appendItem(mfString, cmdHwHide, tr.HideFromTaskbar)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))

@@ -1,6 +1,6 @@
 import React, { useId } from 'react';
 
-export type BentoBotMood = 'idle' | 'charging' | 'low' | 'critical' | 'media' | 'full' | 'game';
+export type BentoBotMood = 'idle' | 'charging' | 'low' | 'critical' | 'media' | 'full' | 'game' | 'focus';
 
 interface VyltLogoProps {
   size?: number;
@@ -69,6 +69,15 @@ export const VyltMark: React.FC<VyltLogoProps> = ({
           bandB: '#38BDF8',
           barA: '#A78BFA',
           barB: '#38BDF8',
+        };
+      case 'focus':
+        return {
+          stroke: '#818CF8',
+          eye: '#C4B5FD',
+          bandA: '#818CF8',
+          bandB: '#A78BFA',
+          barA: '#818CF8',
+          barB: '#C084FC',
         };
       case 'media':
         return {
@@ -181,6 +190,19 @@ export const VyltMark: React.FC<VyltLogoProps> = ({
           <rect x="39" y="77" width="50" height="11" rx="5.5" fill={palette.eye} fillOpacity="0.22" stroke={palette.eye} strokeWidth="2.5" />
           <circle cx="51" cy="82.5" r="3" fill={palette.eye} />
           <circle cx="77" cy="82.5" r="3" fill={palette.eye} />
+        </>
+      )}
+
+      {mood === 'focus' && (
+        <>
+          {/* Indigo-violet focus glasses / visor */}
+          <rect x="36" y="72" width="24" height="18" rx="6" fill="#818CF8" fillOpacity="0.22" stroke={palette.eye} strokeWidth="3" />
+          <rect x="68" y="72" width="24" height="18" rx="6" fill="#818CF8" fillOpacity="0.22" stroke={palette.eye} strokeWidth="3" />
+          <line x1="60" y1="81" x2="68" y2="81" stroke={palette.eye} strokeWidth="3" strokeLinecap="round" />
+          <circle cx="48" cy="81" r="3" fill="#E0E7FF" />
+          <circle cx="80" cy="81" r="3" fill="#E0E7FF" />
+          <line x1="42" y1="76" x2="46" y2="76" stroke="#E0E7FF" strokeWidth="1.5" strokeLinecap="round" strokeOpacity="0.7" />
+          <line x1="74" y1="76" x2="78" y2="76" stroke="#E0E7FF" strokeWidth="1.5" strokeLinecap="round" strokeOpacity="0.7" />
         </>
       )}
 

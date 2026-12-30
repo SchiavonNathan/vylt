@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Minimalist wireless peripheral battery monitor, multimedia/audio controller &amp; live hardware monitor for the Windows 11 taskbar.</strong><br/>
+  <strong>Minimalist wireless peripheral battery monitor, multimedia/audio controller, live hardware monitor &amp; Pomodoro Study Hub for the Windows 11 taskbar.</strong><br/>
   Pure Go · Single executable · Zero external dependencies · Auto Light/Dark &amp; EN/PT-BR · 100% Local
 </p>
 
@@ -41,7 +41,7 @@
 
 - **Distraction-free Windows 11 UI & Reactive Bento-Bot:**
   - Nordic Bento 2×2 device grid with **35 official monochrome brand emblems** (plus per-device custom icon and brand overrides), crisp vector icons, transparent layered taskbar widgets (`WS_EX_LAYERED` + `UpdateLayeredWindow`), and **Auto / Dark / Light** appearance modes synced with Windows (`AppsUseLightTheme` / `SystemUsesLightTheme`).
-  - **Reactive Bento-Bot** mascot with 8 animated moods (breathing/blinking default, charging bolt wave, low-battery sleepy amber, empty-state radar search, neon media equalizer, playful hover hop/wink, curious peek toward hovered peripherals, and plug-in celebration).
+  - **Reactive Bento-Bot** mascot with 9 animated moods (breathing/blinking default, charging bolt wave, low-battery sleepy amber, empty-state radar search, neon media equalizer, focus/study indigo visor, playful hover hop/wink, curious peek toward hovered peripherals, and plug-in celebration).
 - **Live Taskbar Battery Bar (2 density modes):**
   - **All active devices:** shows each active peripheral's icon, percentage, charging bolt, and green full-charge checkmark (`✓`) directly on the taskbar, with optional **Vylt logo toggle** and **mini brand logo badge** on peripheral icons, per-device hover tooltips, and direct click to open Device Details.
   - **Ultra-compact mode:** shows only the Vylt mark + lowest battery percentage (`middle-click` on the bar to toggle).
@@ -52,15 +52,21 @@
   - Third independent Windows 11 taskbar island displaying live **CPU, RAM, GPU, VRAM & SSD/NVMe temperatures** with per-metric toggles (`CPU`, `RAM`, `GPU`, `VRAM`, `SSD`, `°C`), **Compact mode** (`CPU / RAM / GPU`), configurable refresh rate (`1–10s`), thermal alert colors (CPU/GPU: `80°C` warm / `90°C` hot; SSD: `65°C` warm / `75°C` hot), and rich hover tooltips.
   - Dedicated **Hardware Flyout** featuring 60-sample live sparkline graphs, CPU clock/threads, RAM used/total GB, GPU power (`W`), clock (`MHz`), fan (`RPM`), VRAM used/total GB, and per-drive NVMe/SATA storage temperatures.
   - **Zero-admin sensors out of the box:** universal DXGI/D3DKMT + Windows PDH GPU Engine + NVIDIA NVML + AMD ADL for GPU/VRAM, `IOCTL_STORAGE_QUERY_PROPERTY` for NVMe/SATA SSD temps, and a **3-tier CPU temperature reader** (HWiNFO64 shared memory → optional signed **PawnIO** kernel driver with 1-click Authenticode-verified installer in standalone Settings → Windows ACPI PDH).
+- **Pomodoro & Study Hub (4th Taskbar Island):**
+  - Fourth independent Windows 11 taskbar island displaying your live **Pomodoro countdown**, current phase (`Focus` / `Short Break` / `Long Break`), and active study task without switching windows.
+  - Dedicated **Study Flyout** with Bento-Bot in **Focus mood**, circular progress ring, quick presets (`25/5 Classic`, `50/10 Deep`, `15/3 Sprint`), `+5m` extend / skip / reset controls, interactive **study task checklist**, daily focus goal, 7-day history bars, and daily streak tracking.
+  - **Study Mode (DND):** defers distracting battery toasts during focus blocks and optionally auto-mutes your microphone while studying. 100% local persistence in `%AppData%\Vylt\study.json` (zero cloud, zero account).
 - **Global Hotkeys & Click-Through Floating OSD:**
   - System-wide configurable Windows shortcuts (`RegisterHotKey` — supports modifier combos plus modifier-free `F13–F24`, `Pause`, `ScrollLock`, `PrintScreen`, and media keys with conflict detection):
     - **Toggle Microphone Mute**
     - **Cycle Audio Output Device** (headset / speakers / monitor)
     - **Cycle Audio Input / Microphone**
     - **Open / Close Media Panel**
-  - Sleek **click-through, non-activating floating OSD pill** confirms mic mute and audio device switches without ever stealing focus from fullscreen games.
+    - **Start / Pause Pomodoro Timer**
+    - **Open / Close Study Hub**
+  - Sleek **click-through, non-activating floating OSD pill** confirms mic mute, audio device switches, and Pomodoro state changes without ever stealing focus from fullscreen apps or games.
 - **Smart Taskbar Alignment (UIA), Multi-Monitor & Layout Persistence:**
-  - Pure-Go Win32 **UI Automation (`IUIAutomation`)** detects real Windows 11 taskbar buttons (Widgets, Start, Search, pinned & running apps) so all three widgets automatically sit in clean open space without overlapping icons.
+  - Pure-Go Win32 **UI Automation (`IUIAutomation`)** detects real Windows 11 taskbar buttons (Widgets, Start, Search, pinned & running apps) so all four widgets automatically sit in clean open space without overlapping icons.
   - Drag any widget horizontally along primary or secondary taskbars with DPI- and resolution-resilient **per-monitor anchors**, quick position presets (`Auto` / `Left` / `Right`), **Lock position** toggle to prevent accidental drags, multi-monitor target (`Primary` / `All` / specific monitor), fullscreen auto-hide, and Explorer restart survival.
 - **In-app Native Settings (General / Visual / Alerts / System), Usability & Diagnostics:**
   - **First-run Quick Tips** card introducing gestures (dragging widgets, middle-click compact toggle, reordering cards, and Windows tray `^` overflow), dismissible in one click.
@@ -98,7 +104,7 @@ Install Vylt from the **Microsoft Store** for automatic background updates manag
 
 ### Windows Installer (Standalone — No Admin Required)
 
-Download `Vylt-Setup.msi` from [Releases](../../releases) and double-click to install (per-user installation to `%LocalAppData%\Vylt`, Start Menu shortcut, auto-start with Windows, clean upgrades & uninstall, plus in-app GitHub Release updates verified with SHA-256).
+Download `Vylt-Setup.msi` from [Releases](https://github.com/SchiavonNathan/vylt/releases) and double-click to install (per-user installation to `%LocalAppData%\Vylt`, Start Menu shortcut, auto-start with Windows, clean upgrades & uninstall, plus in-app GitHub Release updates verified with SHA-256).
 
 For silent installation:
 
@@ -108,7 +114,7 @@ msiexec /i Vylt-Setup.msi /qn
 
 ### Portable / Self-Installing Executable
 
-Download `Vylt.exe` from [Releases](../../releases) and run directly, or install via CLI:
+Download `Vylt.exe` from [Releases](https://github.com/SchiavonNathan/vylt/releases) and run directly, or install via CLI:
 
 ```powershell
 .\Vylt.exe --install
@@ -124,7 +130,7 @@ To uninstall cleanly (or remove from **Windows Settings → Apps → Installed a
 
 ## Build from Source
 
-Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `assets/vylt.ico` and version info):
+Requires Go 1.25+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `assets/vylt.ico` and version info):
 
 ```powershell
 .\build.ps1
@@ -133,32 +139,34 @@ Requires Go 1.22+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
 
 ```powershell
-.\installer\build-msi.ps1 -Version 1.7.0
+.\installer\build-msi.ps1 -Version 1.8.0
 ```
 
 To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and PawnIO downloads, and use `Windows.ApplicationModel.StartupTask`):
 
 ```powershell
-.\packaging\msix\build-msix.ps1 -Version 1.7.0 -Arch both
+.\packaging\msix\build-msix.ps1 -Version 1.8.0 -Arch both
 ```
 
 ### CLI Diagnostics & Integration
 
 ```powershell
-go run . --scan       # print live wireless peripheral battery readings in terminal
-go run . --hw         # print live hardware telemetry (CPU, RAM, GPU, VRAM, SSD)
-go run . --hw --json  # print machine-readable hardware telemetry JSON snapshot
-go run . --json       # print machine-readable peripheral battery JSON snapshot
-go run . --text       # print single-line battery summary (for YASB / external bars)
-go run . --diag       # list USB HID endpoints, open failures, and Bluetooth PnP/BLE devices
-go run . --diag-md    # print sanitized Markdown diagnostics report (ready for GitHub Issues)
-go run . --demo       # launch UI (or --hw/--json/--text) with sample data
-go run . --quit       # cleanly close a running Vylt instance
+go run . --scan         # print live wireless peripheral battery readings in terminal
+go run . --hw           # print live hardware telemetry (CPU, RAM, GPU, VRAM, SSD)
+go run . --hw --json    # print machine-readable hardware telemetry JSON snapshot
+go run . --study        # print Pomodoro & Study Hub status, active task, and daily streak
+go run . --study --json # print machine-readable Pomodoro & Study Hub JSON snapshot
+go run . --json         # print machine-readable peripheral battery JSON snapshot
+go run . --text         # print single-line battery summary (for YASB / external bars)
+go run . --diag         # list USB HID endpoints, open failures, and Bluetooth PnP/BLE devices
+go run . --diag-md      # print sanitized Markdown diagnostics report (ready for GitHub Issues)
+go run . --demo         # launch UI (or --hw/--study/--json/--text) with sample data
+go run . --quit         # cleanly close a running Vylt instance
 ```
 
 ## Releases (GitHub Actions)
 
-Pushing a version tag (e.g., `git tag v1.7.0 && git push origin v1.7.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
+Pushing a version tag (e.g., `git tag v1.8.0 && git push origin v1.8.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
 ## Privacy
 

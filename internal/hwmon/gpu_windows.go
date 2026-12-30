@@ -5,7 +5,9 @@ package hwmon
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -275,10 +277,10 @@ func (r *nvmlReader) close() {
 }
 
 func (r *nvmlReader) sample() gpuReading {
-	out := gpuReading{Name: r.name, Source: "NVML"}
 	if r == nil || r.deviceHandle == 0 {
-		return out
+		return gpuReading{Source: "NVML"}
 	}
+	out := gpuReading{Name: r.name, Source: "NVML"}
 	if r.getUtil != nil {
 		var u nvmlUtilization
 		if ret, _, _ := r.getUtil.Call(r.deviceHandle, uintptr(unsafe.Pointer(&u))); ret == 0 {
@@ -386,11 +388,14 @@ type adlPMActivity struct {
 	Reserved                 int32
 }
 
-var adlMallocCallbackOnce uintptr
+var (
+	adlMallocCallbackInit sync.Once
+	adlMallocCallbackPtr  uintptr
+)
 
 func getADLMallocCallback() uintptr {
-	if adlMallocCallbackOnce == 0 {
-		adlMallocCallbackOnce = syscall.NewCallback(func(size uintptr) uintptr {
+	adlMallocCallbackInit.Do(func() {
+		adlMallocCallbackPtr = syscall.NewCallback(func(size uintptr) uintptr {
 			heap, _, _ := procGetProcessHeap.Call()
 			if heap == 0 || size == 0 {
 				return 0
@@ -398,8 +403,8 @@ func getADLMallocCallback() uintptr {
 			ptr, _, _ := procHeapAlloc.Call(heap, 0x00000008 /* HEAP_ZERO_MEMORY */, size)
 			return ptr
 		})
-	}
-	return adlMallocCallbackOnce
+	})
+	return adlMallocCallbackPtr
 }
 
 type adlReader struct {
@@ -499,10 +504,10 @@ func (r *adlReader) close() {
 }
 
 func (r *adlReader) sample() gpuReading {
-	out := gpuReading{Name: r.name, Source: "ADL2"}
 	if r == nil || r.ctx == 0 {
-		return out
+		return gpuReading{Source: "ADL2"}
 	}
+	out := gpuReading{Name: r.name, Source: "ADL2"}
 
 	// Modern AMD GPUs (RX 5000 / 6000 / 7000 / 9000): ADL2_New_QueryPMLogData_Get
 	if r.queryPMLog != nil {
@@ -919,10 +924,10 @@ func (r *d3dkmtReader) sampleDedicatedVRAM() (usedBytes, totalBytes uint64, ok b
 }
 
 func (r *d3dkmtReader) sample() gpuReading {
-	out := gpuReading{Name: r.name, Source: "D3DKMT"}
 	if r == nil {
-		return out
+		return gpuReading{Source: "D3DKMT"}
 	}
+	out := gpuReading{Name: r.name, Source: "D3DKMT"}
 
 	// 1. System-wide GPU Utilization (%) & Dedicated VRAM via Windows PDH
 	// (exact same counters & per-engine max aggregation as Windows Task Manager!)
@@ -1005,7 +1010,9 @@ func (r *d3dkmtReader) sample() gpuReading {
 			PPrivateDriverData:    uintptr(unsafe.Pointer(&perf)),
 			PrivateDriverDataSize: uint32(unsafe.Sizeof(perf)),
 		}
-		if st, _, _ := procD3DKMTQueryAdapterInfo.Call(uintptr(unsafe.Pointer(&qai))); st == 0 {
+		st, _, _ := procD3DKMTQueryAdapterInfo.Call(uintptr(unsafe.Pointer(&qai)))
+		runtime.KeepAlive(&perf)
+		if st == 0 {
 			// Temperature is reported in deci-Celsius (e.g. 420 = 42.0°C)
 			if perf.Temperature >= 50 && perf.Temperature <= 1300 {
 				out.HasTemp = true

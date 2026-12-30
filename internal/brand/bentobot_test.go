@@ -11,7 +11,7 @@ import (
 )
 
 func TestRenderBentoBotMoodsDistinctAndValid(t *testing.T) {
-	moods := []Mood{MoodDefault, MoodCharging, MoodLow, MoodSearching, MoodMedia, MoodHover, MoodPeekRight, MoodCelebrate}
+	moods := []Mood{MoodDefault, MoodCharging, MoodLow, MoodSearching, MoodMedia, MoodHover, MoodPeekRight, MoodCelebrate, MoodFocus}
 	rendered := make([][]byte, len(moods))
 
 	for i, m := range moods {
@@ -57,6 +57,7 @@ func TestRenderBentoBotAllMoodLoopsAnimate(t *testing.T) {
 		{"Media (12-frame equalizer)", MoodMedia, []uint8{0, 3, 7}},
 		{"Hover (1 hop + wink -> resting smile)", MoodHover, []uint8{0, 1, 6}},
 		{"Celebrate (plug-in electric hop)", MoodCelebrate, []uint8{0, 1, 4}},
+		{"Focus (zen glasses + soft pulse + blink)", MoodFocus, []uint8{0, 4, 12}},
 	}
 	if HoverAnimFrame(0) != 0 || HoverAnimFrame(1) != 1 || HoverAnimFrame(5) != 5 || HoverAnimFrame(10) != 5 {
 		t.Fatalf("unexpected HoverAnimFrame sequence: 0->%d 1->%d 5->%d 10->%d",
@@ -76,6 +77,28 @@ func TestRenderBentoBotAllMoodLoopsAnimate(t *testing.T) {
 					t.Fatalf("%s: expected frames %d and %d to be visually distinct", tc.name, tc.frames[i], tc.frames[j])
 				}
 			}
+		}
+	}
+}
+
+func TestRenderBentoBotFocusMood(t *testing.T) {
+	defImg := RenderBentoBot(32, MoodDefault)
+	focus0 := RenderBentoBot(32, MoodFocus)
+	if focus0.Bounds().Dx() != 32 || focus0.Bounds().Dy() != 32 {
+		t.Fatalf("MoodFocus: unexpected bounds %v", focus0.Bounds())
+	}
+	if bytes.Equal(defImg.Pix, focus0.Pix) {
+		t.Fatal("MoodFocus frame 0 must render pixels distinct from MoodDefault")
+	}
+
+	n := AnimFrameCount(MoodFocus)
+	if n < 8 {
+		t.Fatalf("MoodFocus: expected >=8 animation frames, got %d", n)
+	}
+	for fr := uint8(0); fr < n; fr++ {
+		img := RenderBentoBotFrame(32, MoodFocus, fr)
+		if img.Bounds().Dx() != 32 || img.Bounds().Dy() != 32 {
+			t.Fatalf("MoodFocus frame %d: unexpected bounds %v", fr, img.Bounds())
 		}
 	}
 }
@@ -107,6 +130,7 @@ func TestExportAnimationSheetPreview(t *testing.T) {
 		{MoodMedia, []uint8{0, 2, 5, 8}},
 		{MoodHover, []uint8{0, 1, 3, 6}},
 		{MoodCelebrate, []uint8{0, 1, 4, 5}},
+		{MoodFocus, []uint8{0, 4, 8, 12}},
 	}
 	const cell, pad = 96, 16
 	w := pad + len(rows[0].frames)*(cell+pad)

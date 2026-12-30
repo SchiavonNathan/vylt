@@ -26,6 +26,8 @@ const (
 	MoodPeekRight
 	// MoodCelebrate bursts with electric energy when a peripheral is plugged in to charge.
 	MoodCelebrate
+	// MoodFocus shows a calm zen indigo/violet study aesthetic with minimalist rounded glasses and steady focus eyes.
+	MoodFocus
 )
 
 // AnimFrameCount returns the number of discrete cached animation frames for a mood (designed for ~8 FPS).
@@ -48,6 +50,8 @@ func AnimFrameCount(m Mood) uint8 {
 		return 1 // steady curious glance toward the hovered peripheral
 	case MoodCelebrate:
 		return 8 // energetic plug-in celebration hop + glowing electric bolt + sparkles
+	case MoodFocus:
+		return 16 // 2.0s loop: calm zen focus breathing, soft indigo/violet pulse + steady blink
 	default:
 		return 1
 	}
@@ -382,6 +386,17 @@ func paletteForMood(m Mood) bentoPalette {
 			eye:   rgbF(103, 232, 249),
 			cheek: rgbaF(253, 224, 71, 220),
 		}
+	case MoodFocus:
+		return bentoPalette{
+			band1: rgbF(129, 140, 248), band2: rgbF(167, 139, 250),
+			cup1: rgbF(167, 139, 250), cup2: rgbF(109, 40, 217),
+			body1: rgbF(36, 33, 62), body2: rgbF(19, 17, 36),
+			bodyStroke: rgbF(129, 140, 248),
+			visor:      rgbF(10, 9, 22),
+			bar1:       rgbF(129, 140, 248), bar2: rgbF(167, 139, 250), bar3: rgbF(196, 181, 253),
+			eye:   rgbF(196, 181, 253),
+			cheek: rgbaF(167, 139, 250, 185),
+		}
 	default: // MoodDefault — exact approved Figma Bento-Bot Classic
 		return bentoPalette{
 			band1: rgbF(56, 189, 248), band2: rgbF(6, 182, 212),
@@ -443,6 +458,10 @@ func evalBentoBot(fx, fy, aa, smallBoost float64, showCheeks bool, mood Mood, fr
 		case MoodLow:
 			alert := 0.5 + 0.5*math.Sin(float64(frame)*2.0*math.Pi/8.0)
 			borderPulse = alert * 0.45
+		case MoodFocus:
+			zen := 0.5 + 0.5*math.Sin(float64(frame)*2.0*math.Pi/16.0)
+			cupGlow = zen * 0.26
+			borderPulse = zen * 0.34
 		}
 	}
 
@@ -487,6 +506,8 @@ func evalBentoBot(fx, fy, aa, smallBoost float64, showCheeks bool, mood Mood, fr
 		if borderPulse > 0 {
 			if mood == MoodLow {
 				bCol = lerpCol(bCol, rgbF(239, 68, 68), borderPulse)
+			} else if mood == MoodFocus {
+				bCol = lerpCol(bCol, rgbF(221, 214, 254), borderPulse)
 			} else {
 				bCol = lerpCol(bCol, rgbF(186, 230, 253), borderPulse)
 			}
@@ -609,6 +630,24 @@ func evalBentoBot(fx, fy, aa, smallBoost float64, showCheeks bool, mood Mood, fr
 				c = lerpCol(pal.bar1, pal.bar2, t*2.0)
 			} else {
 				c = lerpCol(pal.bar2, pal.bar3, (t-0.5)*2.0)
+			}
+			out = over(out, c, cov)
+		}
+
+	case MoodFocus:
+		// Calm zen indigo-violet-lavender focus bar with gentle breathing shimmer
+		dBar := sdRoundedRect(fx, fy, 38, 45, 52, barH, 3)
+		if cov := smoothCov(dBar, aa); cov > 0 {
+			t := linGradT(fx, fy, 38, 47, 90, 47)
+			var c colF
+			if t < 0.5 {
+				c = lerpCol(pal.bar1, pal.bar2, t*2.0)
+			} else {
+				c = lerpCol(pal.bar2, pal.bar3, (t-0.5)*2.0)
+			}
+			if frame > 0 {
+				zen := 0.5 + 0.5*math.Sin(float64(frame)*2.0*math.Pi/16.0)
+				c = lerpCol(c, rgbF(237, 233, 254), zen*0.28)
 			}
 			out = over(out, c, cov)
 		}
@@ -824,6 +863,66 @@ func evalBentoBot(fx, fy, aa, smallBoost float64, showCheeks bool, mood Mood, fr
 		dS2 := sdCircle(fx, fy, 86.5, 93.0, spR)
 		if cov := smoothCov(math.Min(dS1, dS2), aa); cov > 0 {
 			out = over(out, rgbF(253, 224, 71), cov)
+		}
+
+	case MoodFocus:
+		// Zen study focus: minimalist rounded glasses + calm concentrated eyes + gentle breathing pulse
+		var bobY, zen float64
+		if frame > 0 {
+			zen = 0.5 + 0.5*math.Sin(float64(frame)*2.0*math.Pi/16.0)
+			bobY = -0.9 * math.Sin(float64(frame)*2.0*math.Pi/16.0)
+		}
+		fyEye := fy - bobY
+
+		// Minimalist rounded glasses lenses + bridge
+		dLensL := sdRoundedRect(fx, fyEye, 37.0, 70.5, 22.5, 19.0, 7.5)
+		dLensR := sdRoundedRect(fx, fyEye, 68.5, 70.5, 22.5, 19.0, 7.5)
+		dLenses := math.Min(dLensL, dLensR)
+		if cov := smoothCov(dLenses, aa); cov > 0 {
+			tint := rgbaF(129, 140, 248, 38)
+			if zen > 0 {
+				tint = lerpCol(tint, rgbaF(167, 139, 250, 62), zen)
+			}
+			out = over(out, tint, cov)
+		}
+
+		// Concentrated eyes inside lenses (calm blink on frame 12)
+		var dEyes float64
+		if frame == 12 {
+			dEL := sdSegment(fx, fyEye, 44.0, 80.0, 52.5, 80.0) - (1.4 + smallBoost*0.45)
+			dER := sdSegment(fx, fyEye, 75.5, 80.0, 84.0, 80.0) - (1.4 + smallBoost*0.45)
+			dEyes = math.Min(dEL, dER)
+		} else {
+			dEL := sdRoundedRect(fx, fyEye, 44.0, 77.6, 8.5, 4.8, 2.4) - smallBoost*0.35
+			dER := sdRoundedRect(fx, fyEye, 75.5, 77.6, 8.5, 4.8, 2.4) - smallBoost*0.35
+			dEyes = math.Min(dEL, dER)
+		}
+		if cov := smoothCov(dEyes, aa); cov > 0 {
+			eyeCol := pal.eye
+			if zen > 0 {
+				eyeCol = lerpCol(eyeCol, rgbF(237, 233, 254), zen*0.45)
+			}
+			out = over(out, eyeCol, cov)
+		}
+
+		// Glasses rim & nose bridge
+		rimHalf := 1.45 + smallBoost*0.55
+		dRimL := math.Abs(dLensL) - rimHalf
+		dRimR := math.Abs(dLensR) - rimHalf
+		dBridge := sdSegment(fx, fyEye, 59.5, 79.0, 68.5, 79.0) - (1.35 + smallBoost*0.45)
+		dGlasses := math.Min(math.Min(dRimL, dRimR), dBridge)
+		if cov := smoothCov(dGlasses, aa); cov > 0 {
+			frameCol := lerpCol(pal.band1, pal.band2, linGradT(fx, fyEye, 37, 70, 91, 90))
+			if zen > 0 {
+				frameCol = lerpCol(frameCol, rgbF(221, 214, 254), zen*0.30)
+			}
+			out = over(out, frameCol, cov)
+		}
+
+		// Subtle zen neutral-calm mouth dash
+		dMouth := sdSegment(fx, fyEye, 60.5, 95.5, 67.5, 95.5) - (1.4 + smallBoost*0.35)
+		if cov := smoothCov(dMouth, aa); cov > 0 {
+			out = over(out, pal.cheek, cov)
 		}
 
 	default: // MoodDefault — gentle breathing bob + smooth 3-step natural blink (frames 16..18)

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -50,6 +51,25 @@ type Config struct {
 	HotkeyCycleOutput  string                `json:"hotkey_cycle_output,omitempty"`
 	HotkeyCycleInput   string                `json:"hotkey_cycle_input,omitempty"`
 	HotkeyOpenMedia    string                `json:"hotkey_open_media,omitempty"`
+	HotkeyPomodoro     string                `json:"hotkey_pomodoro,omitempty"`
+	HotkeyOpenStudy    string                `json:"hotkey_open_study,omitempty"`
+	HotkeyStudyDND     string                `json:"hotkey_study_dnd,omitempty"`
+	StudyWidget        bool                  `json:"study_widget"`
+	StudyCompact       bool                  `json:"study_compact"`
+	StudyPreset        string                `json:"study_preset"`
+	StudyFocusMin      int                   `json:"study_focus_min"`
+	StudyShortBreakMin int                   `json:"study_short_break_min"`
+	StudyLongBreakMin  int                   `json:"study_long_break_min"`
+	StudyCycles        int                   `json:"study_cycles"`
+	StudyDailyGoal     int                   `json:"study_daily_goal"`
+	StudyAutoStart     bool                  `json:"study_auto_start"`
+	StudySound         bool                  `json:"study_sound"`
+	StudyDND           bool                  `json:"study_dnd"`
+	StudyMuteMic       bool                  `json:"study_mute_mic"`
+	StudyWidgetX       int                   `json:"study_widget_x"` // -1 = auto
+	StudyPeerX         map[int]int           `json:"study_peer_x,omitempty"`
+	StudyPosPreset     string                `json:"study_pos_preset,omitempty"`
+	StudyAnchors       map[int]WidgetAnchor  `json:"study_anchors,omitempty"`
 	HardwareWidget     bool                  `json:"hardware_widget"`
 	HardwareCompact    bool                  `json:"hardware_compact"`
 	HardwareShowCPU    bool                  `json:"hardware_show_cpu"`
@@ -113,6 +133,21 @@ func Default() Config {
 		MediaWidgetX:       -1,
 		MediaPeerX:         map[int]int{},
 		MediaAnchors:       map[int]WidgetAnchor{},
+		StudyWidget:        true,
+		StudyCompact:       false,
+		StudyPreset:        "classic",
+		StudyFocusMin:      25,
+		StudyShortBreakMin: 5,
+		StudyLongBreakMin:  15,
+		StudyCycles:        4,
+		StudyDailyGoal:     4,
+		StudyAutoStart:     false,
+		StudySound:         true,
+		StudyDND:           true,
+		StudyMuteMic:       false,
+		StudyWidgetX:       -1,
+		StudyPeerX:         map[int]int{},
+		StudyAnchors:       map[int]WidgetAnchor{},
 		HardwareWidget:     true,
 		HardwareCompact:    false,
 		HardwareShowCPU:    true,
@@ -187,6 +222,20 @@ func LoadFromDir(dir string) *Store {
 			if loaded.HardwareAnchors == nil {
 				loaded.HardwareAnchors = map[int]WidgetAnchor{}
 			}
+			if loaded.StudyPeerX == nil {
+				loaded.StudyPeerX = map[int]int{}
+			}
+			if loaded.StudyAnchors == nil {
+				loaded.StudyAnchors = map[int]WidgetAnchor{}
+			}
+			if loaded.StudyPreset == "" {
+				loaded.StudyPreset = "classic"
+			}
+			loaded.StudyFocusMin = clampInt(loaded.StudyFocusMin, 5, 120)
+			loaded.StudyShortBreakMin = clampInt(loaded.StudyShortBreakMin, 1, 60)
+			loaded.StudyLongBreakMin = clampInt(loaded.StudyLongBreakMin, 5, 60)
+			loaded.StudyCycles = clampInt(loaded.StudyCycles, 2, 8)
+			loaded.StudyDailyGoal = clampInt(loaded.StudyDailyGoal, 1, 16)
 			if loaded.HardwarePollSec < 1 || loaded.HardwarePollSec > 10 {
 				loaded.HardwarePollSec = 2
 			}
@@ -213,7 +262,7 @@ func LoadFromDir(dir string) *Store {
 			}
 			s.cfg = loaded
 		}
-	} else {
+	} else if errors.Is(err, os.ErrNotExist) {
 		s.firstRun = true
 		s.cfg.OnboardingDone = false
 		_ = s.Save()
@@ -280,6 +329,8 @@ func cloneConfig(c Config) Config {
 	c.MediaAnchors = cloneAnchorMap(c.MediaAnchors)
 	c.HardwarePeerX = cloneIntMap(c.HardwarePeerX)
 	c.HardwareAnchors = cloneAnchorMap(c.HardwareAnchors)
+	c.StudyPeerX = cloneIntMap(c.StudyPeerX)
+	c.StudyAnchors = cloneAnchorMap(c.StudyAnchors)
 	c.DeviceOrder = slices.Clone(c.DeviceOrder)
 	c.CustomNames = cloneStringMap(c.CustomNames)
 	c.CustomIcons = cloneStringMap(c.CustomIcons)
@@ -365,6 +416,7 @@ const (
 	widgetBattery widgetKind = iota
 	widgetMedia
 	widgetHardware
+	widgetStudy
 )
 
 type widgetLayoutRefs struct {
@@ -389,6 +441,13 @@ func (s *Store) widgetLayoutLocked(k widgetKind) widgetLayoutRefs {
 			peerX:   &s.cfg.HardwarePeerX,
 			anchors: &s.cfg.HardwareAnchors,
 			preset:  &s.cfg.HardwarePosPreset,
+		}
+	case widgetStudy:
+		return widgetLayoutRefs{
+			x:       &s.cfg.StudyWidgetX,
+			peerX:   &s.cfg.StudyPeerX,
+			anchors: &s.cfg.StudyAnchors,
+			preset:  &s.cfg.StudyPosPreset,
 		}
 	default:
 		return widgetLayoutRefs{
@@ -616,6 +675,27 @@ func (s *Store) SetHotkeyOpenMedia(combo string) error {
 	return s.Save()
 }
 
+func (s *Store) SetHotkeyPomodoro(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyPomodoro = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHotkeyOpenStudy(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyOpenStudy = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetHotkeyStudyDND(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyStudyDND = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
 func (s *Store) HotkeyFor(slot string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -628,6 +708,12 @@ func (s *Store) HotkeyFor(slot string) string {
 		return s.cfg.HotkeyCycleInput
 	case "open_media":
 		return s.cfg.HotkeyOpenMedia
+	case "pomodoro":
+		return s.cfg.HotkeyPomodoro
+	case "open_study":
+		return s.cfg.HotkeyOpenStudy
+	case "study_dnd":
+		return s.cfg.HotkeyStudyDND
 	default:
 		return ""
 	}
@@ -643,6 +729,12 @@ func (s *Store) SetHotkeyFor(slot, combo string) error {
 		return s.SetHotkeyCycleInput(combo)
 	case "open_media":
 		return s.SetHotkeyOpenMedia(combo)
+	case "pomodoro":
+		return s.SetHotkeyPomodoro(combo)
+	case "open_study":
+		return s.SetHotkeyOpenStudy(combo)
+	case "study_dnd":
+		return s.SetHotkeyStudyDND(combo)
 	default:
 		return nil
 	}
@@ -752,6 +844,135 @@ func (s *Store) SetHardwareWidgetXFor(targetIdx int, isPrimary bool, x int) erro
 	return s.setWidgetXFor(widgetHardware, targetIdx, isPrimary, x)
 }
 func (s *Store) HasCustomHardwarePos() bool { return s.hasCustomWidgetPos(widgetHardware) }
+
+func clampInt(v, minV, maxV int) int {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func (s *Store) SetStudyWidget(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudyWidget = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyCompact(compact bool) error {
+	s.mu.Lock()
+	s.cfg.StudyCompact = compact
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyPreset(preset string, focusMin, shortMin, longMin, cycles int) error {
+	if preset == "" {
+		preset = "classic"
+	}
+	s.mu.Lock()
+	s.cfg.StudyPreset = preset
+	s.cfg.StudyFocusMin = clampInt(focusMin, 5, 120)
+	s.cfg.StudyShortBreakMin = clampInt(shortMin, 1, 60)
+	s.cfg.StudyLongBreakMin = clampInt(longMin, 5, 60)
+	s.cfg.StudyCycles = clampInt(cycles, 2, 8)
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyDailyGoal(goal int) error {
+	s.mu.Lock()
+	s.cfg.StudyDailyGoal = clampInt(goal, 1, 16)
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyAutoStart(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudyAutoStart = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudySound(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudySound = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyDND(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudyDND = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyMuteMic(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudyMuteMic = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyWidgetX(x int) error { return s.setWidgetX(widgetStudy, x) }
+
+func (s *Store) StudyPeerX(targetIdx int) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if x, ok := s.cfg.StudyPeerX[targetIdx]; ok {
+		return x
+	}
+	return -1
+}
+
+func (s *Store) SetStudyPeerX(targetIdx, x int) error {
+	s.mu.Lock()
+	if s.cfg.StudyPeerX == nil {
+		s.cfg.StudyPeerX = map[int]int{}
+	}
+	if x < 0 {
+		delete(s.cfg.StudyPeerX, targetIdx)
+	} else {
+		s.cfg.StudyPeerX[targetIdx] = x
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) StudyAnchor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetStudy, targetIdx)
+}
+
+func (s *Store) SetStudyAnchor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetStudy, targetIdx, a)
+}
+
+func (s *Store) StudyAnchorFor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetStudy, targetIdx)
+}
+
+func (s *Store) SetStudyAnchorFor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetStudy, targetIdx, a)
+}
+
+func (s *Store) SetStudyPosPreset(preset string) error {
+	return s.setWidgetPosPreset(widgetStudy, preset)
+}
+
+func (s *Store) StudyWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+	return s.widgetXFor(widgetStudy, targetIdx, isPrimary)
+}
+
+func (s *Store) SetStudyWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	return s.setWidgetXFor(widgetStudy, targetIdx, isPrimary, x)
+}
+
+func (s *Store) ResetStudyWidgetPos() error { return s.setWidgetX(widgetStudy, -1) }
+func (s *Store) HasCustomStudyPos() bool    { return s.hasCustomWidgetPos(widgetStudy) }
 
 func (s *Store) SetAutoHideOfflineMin(mins int) error {
 	s.mu.Lock()

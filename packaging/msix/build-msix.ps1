@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.7.1",
+    [string]$Version = "1.8.0",
     [ValidateSet("x64", "arm64", "both")]
     [string]$Arch = "x64",
     [string]$PackageName = "SchiavonNathan.Vylt",
@@ -79,13 +79,18 @@ try {
             # Copy MSIX visual assets
             Copy-Item -Recurse -Force $assetsSrc (Join-Path $stageDir "Assets")
 
-            # Stamp AppxManifest.xml
-            $manifestContent = $manifestTemplate `
-                -replace '\{\{PACKAGE_NAME\}\}', $PackageName `
-                -replace '\{\{PUBLISHER\}\}', $Publisher `
-                -replace '\{\{PUBLISHER_DISPLAY\}\}', $PublisherDisplayName `
-                -replace '\{\{VERSION\}\}', $msixVer `
-                -replace '\{\{ARCH\}\}', $a
+            # Stamp AppxManifest.xml using literal XML-escaped replacements
+            $escapedPkgName = [System.Security.SecurityElement]::Escape($PackageName)
+            $escapedPublisher = [System.Security.SecurityElement]::Escape($Publisher)
+            $escapedPublisherDisplay = [System.Security.SecurityElement]::Escape($PublisherDisplayName)
+            $escapedVersion = [System.Security.SecurityElement]::Escape($msixVer)
+            $escapedArch = [System.Security.SecurityElement]::Escape($a)
+            $manifestContent = $manifestTemplate.
+                Replace('{{PACKAGE_NAME}}', $escapedPkgName).
+                Replace('{{PUBLISHER}}', $escapedPublisher).
+                Replace('{{PUBLISHER_DISPLAY}}', $escapedPublisherDisplay).
+                Replace('{{VERSION}}', $escapedVersion).
+                Replace('{{ARCH}}', $escapedArch)
             $manifestPath = Join-Path $stageDir "AppxManifest.xml"
             [System.IO.File]::WriteAllText($manifestPath, $manifestContent, [System.Text.UTF8Encoding]::new($false))
 

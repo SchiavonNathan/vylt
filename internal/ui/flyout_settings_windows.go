@@ -72,30 +72,32 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 		bodyH = (settingsSecTitleH + 34) +
 			settingsSecGap + (settingsSecTitleH + 8*settingsSubRowH) + 14
 	case settingsTabAlerts:
-		// Sec1: title(22) + 3 rows(48+40+48=136) + gap(12) + Sec2: title(22) + 1 row(48) + gap(12) + note(54) + bot(14)
+		// Sec1: Battery alerts + Sec2: Focus & gaming + Sec3: Study & Focus (5 rows) + note + bot
 		bodyH = (settingsSecTitleH + settingsSubRowH + settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH) +
+			settingsSecGap + (settingsSecTitleH + settingsSubRowH + 4*settingsRowH) +
 			settingsSecGap + settingsNoteCardH + 14
 	case settingsTabSystem:
 		sec2Rows := float32(4)
 		if appenv.IsStoreManaged() {
 			sec2Rows = 3
 		}
-		// Sec1: Monitoring + Sec2: Global Hotkeys (4 rows + hint) + Sec3: Devices/Updates + Sec4: Version Card
+		// Sec1: Monitoring + Sec2: Global Hotkeys (7 rows + hint) + Sec3: Devices/Updates + Sec4: Version Card
 		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
-			settingsSecGap + (settingsSecTitleH + 4*settingsSubRowH + 22) +
+			settingsSecGap + (settingsSecTitleH + 7*settingsSubRowH + 22) +
 			settingsSecGap + (settingsSecTitleH + sec2Rows*settingsRowH) +
 			settingsSecGap + settingsUpdCardH + 14
 	default: // settingsTabGeneral
-		// Sec1: Taskbar battery widget + Sec2: Media widget + Sec3: Hardware monitor widget (+ PawnIO standalone) + Sec4: Language
+		// Sec1: Battery + Sec2: Media + Sec3: Language + Sec4: Hardware (+ PawnIO standalone) + Sec5: Study
 		hwCardH := settingsSubRowH + settingsSubRowH + settingsRowH + settingsRowH
 		if !appenv.IsStoreManaged() {
 			hwCardH += settingsSubRowH
 		}
 		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH + settingsSubRowH + settingsRowH) +
+			settingsSecGap + (settingsSecTitleH + settingsRowH) +
 			settingsSecGap + (settingsSecTitleH + hwCardH) +
-			settingsSecGap + (settingsSecTitleH + settingsRowH) + 14
+			settingsSecGap + (settingsSecTitleH + 3*settingsRowH) + 14
 	}
 
 	total := settingsHeaderH + settingsTabsWrapH + bodyH + settingsFooterH
@@ -590,6 +592,24 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:gamemode", tr.GameModeSilence, tr.SubGameMode, cfg.GameModeSilence)
 
 		curY += settingsSecGap * s
+
+		// Section 3: Study & Focus (Pomodoro)
+		curY = drawSectionTitle(curY, tr.StudyTitle)
+		c3H := (settingsSubRowH + 4*settingsRowH) * s
+		drawCardShell(curY, c3H)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:studydnd", tr.StudyDNDLabel, tr.StudyDNDDesc, cfg.StudyDND)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studysound", tr.StudySoundLabel, "", cfg.StudySound)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studyautostart", tr.StudyAutoStartLabel, "", cfg.StudyAutoStart)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studymutemic", tr.StudyMuteMicLabel, "", cfg.StudyMuteMic)
+		drawCardDivider(curY)
+		curY = drawStepperRow(curY, settingsRowH*s, "cfg:studygoaldec", "cfg:studygoalinc", tr.StudyTodayGoal, "",
+			fmt.Sprintf("%d", cfg.StudyDailyGoal),
+			cfg.StudyDailyGoal <= 1, cfg.StudyDailyGoal >= 16, false)
+
+		curY += settingsSecGap * s
 		drawNoteCard(curY, tr.GameModeNote)
 
 	case settingsTabSystem:
@@ -601,7 +621,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			fmt.Sprintf("%ds", cfg.PollIntervalSec),
 			cfg.PollIntervalSec <= pollSteps[0], cfg.PollIntervalSec >= pollSteps[len(pollSteps)-1], false)
 		drawCardDivider(curY)
-		offTxt := "Off"
+		offTxt := tr.DisabledShort
 		if cfg.AutoHideOfflineMin > 0 {
 			offTxt = fmt.Sprintf("%dm", cfg.AutoHideOfflineMin)
 		}
@@ -675,7 +695,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 		// Section 3: Global Hotkeys (Win32 RegisterHotKey)
 		curY = drawSectionTitle(curY, tr.SecHotkeys)
-		hkCardH := 4 * settingsSubRowH * s
+		hkCardH := 7 * settingsSubRowH * s
 		drawCardShell(curY, hkCardH)
 
 		drawHotkeyRow := func(y float32, slot, label, sub, value string) float32 {
@@ -771,6 +791,12 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		curY = drawHotkeyRow(curY, hotkeySlotCycleInput, tr.HotkeyCycleInLabel, tr.SubHotkeyCycleIn, cfg.HotkeyCycleInput)
 		drawCardDivider(curY)
 		curY = drawHotkeyRow(curY, hotkeySlotOpenMedia, tr.HotkeyOpenMediaLabel, tr.SubHotkeyOpenMedia, cfg.HotkeyOpenMedia)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotPomodoro, tr.HotkeyPomodoroLabel, tr.StudyTitle, cfg.HotkeyPomodoro)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotOpenStudy, tr.HotkeyOpenStudyLabel, tr.StudyTitle, cfg.HotkeyOpenStudy)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotStudyDND, tr.HotkeyStudyDNDLabel, tr.StudyDNDDesc, cfg.HotkeyStudyDND)
 
 		if inViewport(curY+4*s, 18*s) {
 			c.DrawUIText(tr.HotkeyHint, padX+4*s, curY+5*s, cardW-8*s, 16*s, 9.8*s, fwRegular, pal.faint, dtLeft)
@@ -799,7 +825,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				botSz := 30 * s
 				botX := padX + cardPadX
 				botY := curY + (uh-botSz)/2
-				f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:about", R: rectF{X: botX - 2*s, Y: botY - 2*s, W: botSz + 4*s, H: botSz + 4*s}})
+				addScrollHit("mascot:about", rectF{X: botX - 2*s, Y: botY - 2*s, W: botSz + 4*s, H: botSz + 4*s})
 				aboutMood := brand.MoodDefault
 				if f.hoverID == "mascot:about" {
 					aboutMood = brand.MoodHover
@@ -870,7 +896,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				btnH := 26 * s
 				btnR := rectF{X: padX + cardW - cardPadX - btnW, Y: curY + (uh-btnH)/2, W: btnW, H: btnH}
 				if updEnabled {
-					f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:checkupd", R: btnR})
+					addScrollHit("cfg:checkupd", btnR)
 				}
 				if updPrimary {
 					bg := pal.accent
@@ -893,10 +919,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				}
 
 				// Subtle Install / Uninstall link left of the update button
-				instTxt := "Instalar"
-				if i18n.Current() == i18n.LangEN {
-					instTxt = "Install"
-				}
+				instTxt := tr.InstallBtn
 				instID := "cfg:install"
 				if installer.IsInstalled() {
 					if installer.IsRunningFromInstallDir() {
@@ -908,7 +931,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				}
 				instW := 66 * s
 				instR := rectF{X: btnR.X - instW - 6*s, Y: btnR.Y, W: instW, H: btnH}
-				f.hitAreas = append(f.hitAreas, hitArea{ID: instID, R: instR})
+				addScrollHit(instID, instR)
 				instCol := pal.faint
 				if f.hoverID == instID {
 					c.FillRoundedRect(instR.X, instR.Y, instR.W, instR.H, 6*s, pal.hoverBg)
@@ -920,7 +943,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 				botSz := 30 * s
 				botX := padX + cardPadX - 1*s
 				botY := curY + (uh-botSz)/2
-				f.hitAreas = append(f.hitAreas, hitArea{ID: "mascot:about", R: rectF{X: botX - 2*s, Y: botY - 2*s, W: botSz + 4*s, H: botSz + 4*s}})
+				addScrollHit("mascot:about", rectF{X: botX - 2*s, Y: botY - 2*s, W: botSz + 4*s, H: botSz + 4*s})
 				aboutMood := brand.MoodDefault
 				if f.hoverID == "mascot:about" {
 					aboutMood = brand.MoodHover
@@ -979,7 +1002,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:lockbar", tr.LockBarPos, tr.SubLockBarPos, cfg.TaskbarLocked)
 		drawCardDivider(curY)
-		hasCustomBarPos := cfg.TaskbarWidgetX >= 0 || len(cfg.TaskbarPeerX) > 0
+		hasCustomBarPos := cfg.TaskbarWidgetX >= 0 || len(cfg.TaskbarPeerX) > 0 || len(cfg.TaskbarAnchors) > 0 || cfg.TaskbarPosPreset != ""
+		if f.cfg != nil && f.cfg.Path() != "" {
+			hasCustomBarPos = f.cfg.HasCustomTaskbarPos()
+		}
 		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resetbar", tr.BarPosition, "", tr.Reset, 74*s, hasCustomBarPos, false, false)
 
 		curY += settingsSecGap * s
@@ -992,7 +1018,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:mediaautohide", tr.MediaAutoHideLabel, tr.SubMediaAutoHide, cfg.MediaAutoHide)
 		drawCardDivider(curY)
-		hasCustomMediaPos := cfg.MediaWidgetX >= 0 || len(cfg.MediaPeerX) > 0
+		hasCustomMediaPos := cfg.MediaWidgetX >= 0 || len(cfg.MediaPeerX) > 0 || len(cfg.MediaAnchors) > 0 || cfg.MediaPosPreset != ""
+		if f.cfg != nil && f.cfg.Path() != "" {
+			hasCustomMediaPos = f.cfg.HasCustomMediaPos()
+		}
 		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resetmedia", tr.MediaPosition, "", tr.Reset, 74*s, hasCustomMediaPos, false, false)
 
 		curY += settingsSecGap * s
@@ -1032,7 +1061,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			fmt.Sprintf("%ds", cfg.HardwarePollSec),
 			cfg.HardwarePollSec <= hwPollSteps[0], cfg.HardwarePollSec >= hwPollSteps[len(hwPollSteps)-1], !cfg.HardwareWidget)
 		drawCardDivider(curY)
-		hasCustomHwPos := cfg.HardwareWidgetX >= 0 || len(cfg.HardwarePeerX) > 0
+		hasCustomHwPos := cfg.HardwareWidgetX >= 0 || len(cfg.HardwarePeerX) > 0 || len(cfg.HardwareAnchors) > 0 || cfg.HardwarePosPreset != ""
+		if f.cfg != nil && f.cfg.Path() != "" {
+			hasCustomHwPos = f.cfg.HasCustomHardwarePos()
+		}
 		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resethw", tr.HwPosition, "", tr.Reset, 74*s, hasCustomHwPos, false, false)
 
 		if !appenv.IsStoreManaged() {
@@ -1065,8 +1097,24 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 			case pState == hwmon.PawnIONeedsModules:
 				subTxt = tr.HwPawnNeedsModules
 			}
-			drawActionPillRow(curY, settingsSubRowH*s, "cfg:pawnio", tr.HwCPUTempDriver, subTxt, btnTxt, 74*s, btnEnabled, accentBtn, false)
+			curY = drawActionPillRow(curY, settingsSubRowH*s, "cfg:pawnio", tr.HwCPUTempDriver, subTxt, btnTxt, 74*s, btnEnabled, accentBtn, false)
 		}
+
+		curY += settingsSecGap * s
+
+		// Section 5: Study / Pomodoro taskbar widget
+		curY = drawSectionTitle(curY, tr.StudyWidgetLabel)
+		cStudyH := 3 * settingsRowH * s
+		drawCardShell(curY, cStudyH)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studybar", tr.StudyWidgetLabel, "", cfg.StudyWidget)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studycompact", tr.StudyCompactLabel, "", cfg.StudyCompact)
+		drawCardDivider(curY)
+		hasCustomStudyPos := cfg.StudyWidgetX >= 0 || len(cfg.StudyPeerX) > 0 || len(cfg.StudyAnchors) > 0 || cfg.StudyPosPreset != ""
+		if f.cfg != nil && f.cfg.Path() != "" {
+			hasCustomStudyPos = f.cfg.HasCustomStudyPos()
+		}
+		curY = drawActionPillRow(curY, settingsRowH*s, "cfg:resetstudy", tr.StudyResetPos, "", tr.Reset, 74*s, hasCustomStudyPos, false, false)
 	}
 
 	// Soft bottom scroll fade so partially clipped rows never look abruptly chopped
@@ -1195,6 +1243,19 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 	inViewport := func(y, rh float32) bool {
 		return y+rh >= headerH && y <= footY
 	}
+	addScrollHit := func(id string, r rectF) {
+		y1 := r.Y
+		y2 := r.Y + r.H
+		if y1 < headerH {
+			y1 = headerH
+		}
+		if y2 > footY {
+			y2 = footY
+		}
+		if y2 > y1+1 {
+			f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: rectF{X: r.X, Y: y1, W: r.W, H: y2 - y1}})
+		}
+	}
 
 	curY := headerH + 12*s - f.scrollY
 
@@ -1204,7 +1265,7 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 		c.DrawUIText(tr.HiddenByYou, padX+2*s, curY, cardW-114*s, secH-4*s, 11*s, fwSemibold, pal.muted, dtLeft)
 		if len(hidden) >= 2 {
 			allR := rectF{X: padX + cardW - 108*s, Y: curY - 3*s, W: 110 * s, H: secH + 2*s}
-			f.hitAreas = append(f.hitAreas, hitArea{ID: "cfg:unhideall", R: allR})
+			addScrollHit("cfg:unhideall", allR)
 			if f.hoverID == "cfg:unhideall" {
 				c.FillRoundedRect(allR.X, allR.Y, allR.W, allR.H, 6*s, pal.hoverBg)
 			}
@@ -1246,7 +1307,7 @@ func (f *Flyout) renderHiddenDevicesToCanvas(c *canvas, hidden []battery.HiddenD
 				btnH := 25 * s
 				btnID := fmt.Sprintf("cfg:unhideone:%d", i)
 				btnR := rectF{X: padX + cardW - cardPadX - btnW, Y: curY + (rowH-btnH)/2, W: btnW, H: btnH}
-				f.hitAreas = append(f.hitAreas, hitArea{ID: btnID, R: btnR})
+				addScrollHit(btnID, btnR)
 
 				bg := accentFill
 				if f.hoverID == btnID {
@@ -1629,6 +1690,70 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
+
+	case "cfg:studybar":
+		_ = f.cfg.SetStudyWidget(!c.StudyWidget)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studycompact":
+		_ = f.cfg.SetStudyCompact(!c.StudyCompact)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:resetstudy":
+		_ = f.cfg.SetStudyWidgetX(-1)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studydnd":
+		_ = f.cfg.SetStudyDND(!c.StudyDND)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studysound":
+		_ = f.cfg.SetStudySound(!c.StudySound)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studyautostart":
+		_ = f.cfg.SetStudyAutoStart(!c.StudyAutoStart)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studymutemic":
+		_ = f.cfg.SetStudyMuteMic(!c.StudyMuteMic)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studygoaldec":
+		_ = f.cfg.SetStudyDailyGoal(c.StudyDailyGoal - 1)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studygoalinc":
+		_ = f.cfg.SetStudyDailyGoal(c.StudyDailyGoal + 1)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
 	case "cfg:pawnio":
 		if !appenv.IsStoreManaged() && !f.pawnInstalling && f.onInstallPawnIO != nil {
 			f.onInstallPawnIO()
@@ -1756,12 +1881,38 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		pref := strings.TrimPrefix(id, "cfg:lang:")
 		_ = f.cfg.SetLanguage(pref)
 		i18n.Apply(pref)
+		if f.onLangChanged != nil {
+			f.onLangChanged()
+		} else {
+			if f.onWidgetRefresh != nil {
+				f.onWidgetRefresh()
+			}
+			if f.onMediaRefresh != nil {
+				f.onMediaRefresh()
+			}
+			if f.onHwRefresh != nil {
+				f.onHwRefresh()
+			}
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:lang":
 		next := nextLanguagePref(c.Language)
 		_ = f.cfg.SetLanguage(next)
 		i18n.Apply(next)
+		if f.onLangChanged != nil {
+			f.onLangChanged()
+		} else {
+			if f.onWidgetRefresh != nil {
+				f.onWidgetRefresh()
+			}
+			if f.onMediaRefresh != nil {
+				f.onMediaRefresh()
+			}
+			if f.onHwRefresh != nil {
+				f.onHwRefresh()
+			}
+		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 

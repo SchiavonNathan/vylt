@@ -387,6 +387,59 @@ type Strings struct {
 	InstErrUninstTitle   string
 	InstStoreManagedErr  string
 	ShortcutDesc         string
+
+	// UI missing/shared labels
+	HideFromTaskbar string
+	InstallBtn      string
+	DisabledShort   string
+	FullShort       string
+	FleetAvgFmt     string // fmt %d
+	TrendLabel      string
+	TrendStable     string
+
+	// Study / Pomodoro module
+	StudyTitle               string
+	StudyFocus               string
+	StudyShortBreak          string
+	StudyLongBreak           string
+	StudyReady               string
+	StudyPaused              string
+	StudyStart               string
+	StudyPause               string
+	StudyResume              string
+	StudyReset               string
+	StudySkip                string
+	StudyExtend5             string
+	StudyPresetClassic       string
+	StudyPresetDeep          string
+	StudyPresetSprint        string
+	StudyDNDLabel            string
+	StudyDNDDesc             string
+	StudySoundLabel          string
+	StudyAutoStartLabel      string
+	StudyMuteMicLabel        string
+	StudyTasksTitle          string
+	StudyAddQuickTask        string
+	StudyClearDone           string
+	StudyNoTasks             string
+	StudyTodayGoal           string
+	StudyLast7Days           string
+	StudyStreakFmt           string // fmt %d
+	StudySessionsFmt         string // fmt %d, %d, %d
+	StudyWidgetLabel         string
+	StudyCompactLabel        string
+	StudyResetPos            string
+	StudyToastFocusDoneTitle string
+	StudyToastFocusDoneBody  string
+	StudyToastBreakDoneTitle string
+	StudyToastBreakDoneBody  string
+	StudyToastStartBreak     string
+	StudyToastStartFocus     string
+	StudyToastPlus5          string
+	HotkeyPomodoroLabel      string
+	HotkeyOpenStudyLabel     string
+	HotkeyStudyDNDLabel      string
+	TrayStudySubmenu         string
 }
 
 var ptStrings = Strings{
@@ -748,6 +801,57 @@ var ptStrings = Strings{
 	InstErrUninstTitle:   "Vylt — Erro ao desinstalar",
 	InstStoreManagedErr:  "Esta versão do Vylt é gerenciada pela Microsoft Store. Use Configurações do Windows → Aplicativos para gerenciar ou desinstalar.",
 	ShortcutDesc:         "Vylt - Monitor de Bateria Sem Fio",
+
+	HideFromTaskbar: "Ocultar da barra",
+	InstallBtn:      "Instalar",
+	DisabledShort:   "Desativado",
+	FullShort:       "Cheio",
+	FleetAvgFmt:     "Média %d%%",
+	TrendLabel:      "Variação",
+	TrendStable:     "Estável",
+
+	StudyTitle:               "Estudos · Pomodoro",
+	StudyFocus:               "Foco",
+	StudyShortBreak:          "Pausa curta",
+	StudyLongBreak:           "Pausa longa",
+	StudyReady:               "Pronto",
+	StudyPaused:              "Pausado",
+	StudyStart:               "Iniciar",
+	StudyPause:               "Pausar",
+	StudyResume:              "Retomar",
+	StudyReset:               "Resetar",
+	StudySkip:                "Pular",
+	StudyExtend5:             "Mais 5 min",
+	StudyPresetClassic:       "Clássico 25/5",
+	StudyPresetDeep:          "Profundo 50/10",
+	StudyPresetSprint:        "Sprint 15/3",
+	StudyDNDLabel:            "Modo Estudo",
+	StudyDNDDesc:             "Silenciar alertas durante foco",
+	StudySoundLabel:          "Som ao concluir",
+	StudyAutoStartLabel:      "Auto-iniciar fase",
+	StudyMuteMicLabel:        "Mutar mic no foco",
+	StudyTasksTitle:          "Metas de estudo",
+	StudyAddQuickTask:        "Adicionar matéria",
+	StudyClearDone:           "Limpar feitas",
+	StudyNoTasks:             "Clique em + para adicionar uma matéria",
+	StudyTodayGoal:           "Meta de hoje",
+	StudyLast7Days:           "Últimos 7 dias",
+	StudyStreakFmt:           "Ofensiva: %dd",
+	StudySessionsFmt:         "%d/%d ciclos · %d min",
+	StudyWidgetLabel:         "Barra de Estudos (Pomodoro)",
+	StudyCompactLabel:        "Modo compacto",
+	StudyResetPos:            "Redefinir posição de Estudos",
+	StudyToastFocusDoneTitle: "Bloco de foco concluído!",
+	StudyToastFocusDoneBody:  "Ótimo trabalho! Hora de fazer uma pausa.",
+	StudyToastBreakDoneTitle: "Pausa finalizada!",
+	StudyToastBreakDoneBody:  "Pronto para o próximo bloco de foco?",
+	StudyToastStartBreak:     "Iniciar pausa",
+	StudyToastStartFocus:     "Iniciar foco",
+	StudyToastPlus5:          "Estender 5 min",
+	HotkeyPomodoroLabel:      "Iniciar / Pausar Pomodoro",
+	HotkeyOpenStudyLabel:     "Abrir / Fechar Estudos",
+	HotkeyStudyDNDLabel:      "Alternar Modo Estudo",
+	TrayStudySubmenu:         "Estudos / Pomodoro",
 }
 
 var enStrings = Strings{
@@ -1109,6 +1213,57 @@ var enStrings = Strings{
 	InstErrUninstTitle:   "Vylt — Uninstall Error",
 	InstStoreManagedErr:  "This copy of Vylt is managed by Microsoft Store. Use Windows Settings → Apps to manage or uninstall it.",
 	ShortcutDesc:         "Vylt - Wireless Battery Monitor",
+
+	HideFromTaskbar: "Hide from taskbar",
+	InstallBtn:      "Install",
+	DisabledShort:   "Off",
+	FullShort:       "Full",
+	FleetAvgFmt:     "Avg %d%%",
+	TrendLabel:      "Trend",
+	TrendStable:     "Stable",
+
+	StudyTitle:               "Study · Pomodoro",
+	StudyFocus:               "Focus",
+	StudyShortBreak:          "Short break",
+	StudyLongBreak:           "Long break",
+	StudyReady:               "Ready",
+	StudyPaused:              "Paused",
+	StudyStart:               "Start",
+	StudyPause:               "Pause",
+	StudyResume:              "Resume",
+	StudyReset:               "Reset",
+	StudySkip:                "Skip",
+	StudyExtend5:             "Plus 5 min",
+	StudyPresetClassic:       "Classic 25/5",
+	StudyPresetDeep:          "Deep 50/10",
+	StudyPresetSprint:        "Sprint 15/3",
+	StudyDNDLabel:            "Study Mode",
+	StudyDNDDesc:             "Silence alerts during focus",
+	StudySoundLabel:          "Completion chime",
+	StudyAutoStartLabel:      "Auto-start next",
+	StudyMuteMicLabel:        "Mute mic on focus",
+	StudyTasksTitle:          "Study tasks",
+	StudyAddQuickTask:        "Add subject",
+	StudyClearDone:           "Clear done",
+	StudyNoTasks:             "Click + to add a study subject",
+	StudyTodayGoal:           "Today's goal",
+	StudyLast7Days:           "Last 7 days",
+	StudyStreakFmt:           "Streak: %dd",
+	StudySessionsFmt:         "%d/%d cycles · %d min",
+	StudyWidgetLabel:         "Study Bar (Pomodoro)",
+	StudyCompactLabel:        "Compact mode",
+	StudyResetPos:            "Reset Study position",
+	StudyToastFocusDoneTitle: "Focus block complete!",
+	StudyToastFocusDoneBody:  "Great work! Time for a break.",
+	StudyToastBreakDoneTitle: "Break finished!",
+	StudyToastBreakDoneBody:  "Ready for your next focus block?",
+	StudyToastStartBreak:     "Start break",
+	StudyToastStartFocus:     "Start focus",
+	StudyToastPlus5:          "Extend 5 min",
+	HotkeyPomodoroLabel:      "Start / Pause Pomodoro",
+	HotkeyOpenStudyLabel:     "Open / Close Study",
+	HotkeyStudyDNDLabel:      "Toggle Study Mode",
+	TrayStudySubmenu:         "Study / Pomodoro",
 }
 
 var (
@@ -1149,9 +1304,9 @@ func T() Strings {
 // LangDisplay returns a compact label for the Settings language cycler ("Auto (PT)", "PT-BR", "EN").
 func LangDisplay(pref string) string {
 	switch strings.ToLower(strings.TrimSpace(pref)) {
-	case "pt", "pt-br":
+	case "pt", "pt-br", "pt_br":
 		return "PT-BR"
-	case "en", "en-us":
+	case "en", "en-us", "en_us":
 		return "EN"
 	default:
 		if detectSystemLang() == LangPT {
