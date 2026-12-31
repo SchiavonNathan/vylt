@@ -3,16 +3,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"vylt/internal/battery"
 	"vylt/internal/config"
+	"vylt/internal/github"
 	"vylt/internal/hid"
 	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
@@ -46,6 +49,9 @@ func main() {
 	scanMode := flag.Bool("scan", false, "Executa uma leitura única no terminal e encerra")
 	hwMode := flag.Bool("hw", false, "Imprime telemetria de hardware (CPU, RAM, GPU, VRAM, SSD) e encerra")
 	studyMode := flag.Bool("study", false, "Imprime status do Pomodoro / Estudos e encerra")
+	githubMode := flag.Bool("github", false, "Imprime resumo de atividade no GitHub (commits/heatmap) e encerra")
+	githubUser := flag.String("github-user", "", "Configura o @usuario do GitHub em config.json e encerra")
+	githubToken := flag.String("github-token", "", "Configura e criptografa (DPAPI) o PAT do GitHub em config.json e encerra")
 	jsonMode := flag.Bool("json", false, "Imprime o status dos dispositivos em JSON e encerra")
 	textMode := flag.Bool("text", false, "Imprime resumo em uma linha (para barras externas) e encerra")
 	demoMode := flag.Bool("demo", false, "Executa com dispositivos de exemplo (testes e screenshots)")
@@ -137,6 +143,64 @@ func main() {
 			return
 		}
 		fmt.Println(hwmon.FormatOneLine(sn))
+		return
+	}
+
+	if *githubUser != "" || *githubToken != "" {
+		if *githubUser != "" {
+			user := strings.TrimPrefix(strings.TrimSpace(*githubUser), "@")
+			if err := cfg.SetGitHubUsername(user); err != nil {
+				fmt.Fprintf(os.Stderr, "Erro ao salvar usuario do GitHub: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if *githubToken != "" {
+			enc, err := github.ProtectToken(strings.TrimSpace(*githubToken))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Erro ao criptografar token do GitHub: %v\n", err)
+				os.Exit(1)
+			}
+			if err := cfg.SetGitHubTokenEnc(enc); err != nil {
+				fmt.Fprintf(os.Stderr, "Erro ao salvar token do GitHub: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if err := cfg.SetGitHubEnabled(true); err != nil {
+			fmt.Fprintf(os.Stderr, "Erro ao ativar GitHub: %v\n", err)
+			os.Exit(1)
+		}
+		c := cfg.Get()
+		fmt.Printf("GitHub configurado: @%s (token=%v)\n", c.GitHubUsername, c.GitHubTokenEnc != "")
+		return
+	}
+
+	if *githubMode {
+		gm := github.NewManager()
+		if *demoMode {
+			gm.SetDemoMode(true)
+			sn := gm.Snapshot()
+			if *jsonMode {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(sn)
+				return
+			}
+			fmt.Println(github.FormatOneLine(sn))
+			return
+		}
+		c := cfg.Get()
+		token, _ := github.UnprotectToken(c.GitHubTokenEnc)
+		gm.ApplyConfig(c.GitHubEnabled, c.GitHubUsername, token, c.GitHubPollMin)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		sn := gm.RefreshSync(ctx)
+		cancel()
+		if *jsonMode {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(sn)
+			return
+		}
+		fmt.Println(github.FormatOneLine(sn))
 		return
 	}
 

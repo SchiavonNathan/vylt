@@ -277,6 +277,16 @@ var (
 		rgbF(56, 189, 248),
 		rgbF(167, 139, 250),
 	}
+	// Minimalist 3-point crown for Rank S (tier >= 2) seated cleanly atop the headband.
+	tierSCrownPoly = []vec2{
+		{48.5, 13.5},
+		{46.5, 5.2},
+		{56.0, 9.6},
+		{64.0, 2.2},
+		{72.0, 9.6},
+		{81.5, 5.2},
+		{79.5, 13.5},
+	}
 )
 
 func init() {
@@ -967,9 +977,138 @@ func evalBentoBot(fx, fy, aa, smallBoost float64, showCheeks bool, mood Mood, fr
 	return out
 }
 
+// evalBentoBotTier wraps evalBentoBot with optional RPG rank tier visual accents.
+// tier <= 0 renders identically to evalBentoBot (zero regression on canonical sprites).
+// tier == 1 (Rank B-A) adds a subtle neon indigo-cyan geometric aura ring behind Bento-Bot.
+// tier >= 2 (Rank S) adds a subtle golden-violet radiance and minimalist crown/halo atop Bento-Bot.
+func evalBentoBotTier(fx, fy, aa, smallBoost float64, showCheeks bool, mood Mood, frame uint8, pal bentoPalette, tier int) colF {
+	if tier <= 0 {
+		return evalBentoBot(fx, fy, aa, smallBoost, showCheeks, mood, frame, pal)
+	}
+
+	var out colF
+	nFrames := AnimFrameCount(mood)
+	var phase float64
+	if nFrames > 1 {
+		phase = float64(frame%nFrames) * 2.0 * math.Pi / float64(nFrames)
+	}
+	pulse := 0.5 + 0.5*math.Sin(phase)
+
+	if tier == 1 {
+		// Subtle neon indigo-cyan geometric aura + ring around Bento-Bot (Rank B-A)
+		dRingCenter := sdCircle(fx, fy, 64.0, 66.0, 58.0)
+		dRingDist := math.Abs(dRingCenter)
+
+		// Soft neon halo glow around the ring
+		glowW := 6.5
+		if dRingDist < glowW {
+			falloff := 1.0 - dRingDist/glowW
+			falloff *= falloff
+			t := linGradT(fx, fy, 12, 16, 116, 116)
+			gCol := lerpCol(rgbF(99, 102, 241), rgbF(34, 211, 238), t)
+			gCol.a = (0.24 + 0.10*pulse) * falloff
+			out = over(out, gCol, 1.0)
+		}
+
+		// Crisp geometric ring stroke
+		ringHalf := 1.65 + smallBoost*0.45
+		if cov := smoothCov(dRingDist-ringHalf, aa); cov > 0 {
+			t := linGradT(fx, fy, 14, 14, 114, 118)
+			rCol := lerpCol(rgbF(129, 140, 248), rgbF(56, 189, 248), t)
+			rCol.a = 0.78 + 0.14*pulse
+			out = over(out, rCol, cov)
+		}
+
+		// Subtle geometric node accents at 45-degree diagonals on the ring
+		nodeR := 2.3 + smallBoost*0.35
+		const diag = 41.0 // 58 * cos(45deg) ~= 41.0
+		nodes := [4]vec2{
+			{64.0 - diag, 66.0 - diag},
+			{64.0 + diag, 66.0 - diag},
+			{64.0 - diag, 66.0 + diag},
+			{64.0 + diag, 66.0 + diag},
+		}
+		dNodes := math.Inf(1)
+		for _, n := range nodes {
+			if d := sdCircle(fx, fy, n.x, n.y, nodeR); d < dNodes {
+				dNodes = d
+			}
+		}
+		if cov := smoothCov(dNodes, aa); cov > 0 {
+			nCol := lerpCol(rgbF(165, 180, 252), rgbF(103, 232, 249), 0.5+0.5*pulse)
+			nCol.a = 0.88
+			out = over(out, nCol, cov)
+		}
+
+		// Composite canonical Bento-Bot over the aura
+		bot := evalBentoBot(fx, fy, aa, smallBoost, showCheeks, mood, frame, pal)
+		return over(out, bot, 1.0)
+	}
+
+	// tier >= 2 (Rank S): subtle golden-violet outer radiance + minimalist crown/halo on top
+	dHaloCenter := sdCircle(fx, fy, 64.0, 66.0, 58.5)
+	dHaloDist := math.Abs(dHaloCenter)
+	glowW := 8.0
+	if dHaloDist < glowW {
+		falloff := 1.0 - dHaloDist/glowW
+		falloff *= falloff
+		t := linGradT(fx, fy, 20, 10, 108, 120)
+		gCol := lerpCol(rgbF(250, 204, 21), rgbF(168, 85, 247), t)
+		gCol.a = (0.28 + 0.12*pulse) * falloff
+		out = over(out, gCol, 1.0)
+	}
+	ringHalf := 1.55 + smallBoost*0.40
+	if cov := smoothCov(dHaloDist-ringHalf, aa); cov > 0 {
+		t := linGradT(fx, fy, 18, 12, 110, 120)
+		rCol := lerpCol(rgbF(253, 224, 71), rgbF(192, 132, 252), t)
+		rCol.a = 0.82 + 0.12*pulse
+		out = over(out, rCol, cov)
+	}
+
+	// Composite canonical Bento-Bot over the golden-violet glow
+	bot := evalBentoBot(fx, fy, aa, smallBoost, showCheeks, mood, frame, pal)
+	out = over(out, bot, 1.0)
+
+	// Minimalist golden-violet crown/halo on top of the headband
+	dCrown := sdPoly(fx, fy, tierSCrownPoly)
+	if cov := smoothCov(dCrown, aa); cov > 0 {
+		t := linGradT(fx, fy, 47, 3, 81, 14)
+		var cCol colF
+		if t < 0.65 {
+			cCol = lerpCol(rgbF(253, 224, 71), rgbF(245, 158, 11), t/0.65)
+		} else {
+			cCol = lerpCol(rgbF(245, 158, 11), rgbF(192, 132, 252), (t-0.65)/0.35)
+		}
+		cCol = lerpCol(cCol, rgbF(254, 249, 195), pulse*0.20)
+		out = over(out, cCol, cov)
+	}
+	// Subtle crown rim highlight
+	dCrownEdge := math.Abs(dCrown) - (0.75 + smallBoost*0.25)
+	if cov := smoothCov(dCrownEdge, aa); cov > 0 {
+		edgeCol := lerpCol(rgbF(254, 240, 138), rgbF(216, 180, 254), linGradT(fx, fy, 46, 3, 82, 14))
+		edgeCol.a = 0.72
+		out = over(out, edgeCol, cov)
+	}
+	// Twin subtle shimmer sparks flanking the crown
+	sparkR := 1.9 + pulse*0.6 + smallBoost*0.3
+	dSparkL := sdCircle(fx, fy, 39.5, 10.5, sparkR)
+	dSparkR := sdCircle(fx, fy, 88.5, 10.5, sparkR)
+	if cov := smoothCov(math.Min(dSparkL, dSparkR), aa); cov > 0 {
+		sCol := lerpCol(rgbF(253, 224, 71), rgbF(233, 213, 255), 0.35+0.35*pulse)
+		sCol.a = 0.90
+		out = over(out, sCol, cov)
+	}
+
+	return out
+}
+
 // RenderBentoBotRectFrame renders Bento-Bot centered inside a w x h transparent NRGBA image
 // for a specific animation frame, occupying logoFrac (0..1) of min(w, h) with supersampled SDF AA.
 func RenderBentoBotRectFrame(w, h int, logoFrac float64, mood Mood, frame uint8) *image.NRGBA {
+	return renderBentoBotRectFrameTier(w, h, logoFrac, mood, frame, 0)
+}
+
+func renderBentoBotRectFrameTier(w, h int, logoFrac float64, mood Mood, frame uint8, tier int) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	if w <= 0 || h <= 0 {
 		return img
@@ -1033,7 +1172,7 @@ func RenderBentoBotRectFrame(w, h int, logoFrac float64, mood Mood, frame uint8)
 				fy := (float64(y) + (float64(sy)+0.5)*invSS - offY) * inv
 				for sx := 0; sx < ss; sx++ {
 					fx := (float64(x) + (float64(sx)+0.5)*invSS - offX) * inv
-					c := evalBentoBot(fx, fy, aa, smallBoost, showCheeks, mood, frame, pal)
+					c := evalBentoBotTier(fx, fy, aa, smallBoost, showCheeks, mood, frame, pal, tier)
 					pr += c.r * c.a
 					pg += c.g * c.a
 					pb += c.b * c.a
@@ -1071,6 +1210,19 @@ func RenderBentoBotFrame(size int, mood Mood, frame uint8) *image.NRGBA {
 // RenderBentoBot renders the canonical square size x size Bento-Bot NRGBA image.
 func RenderBentoBot(size int, mood Mood) *image.NRGBA {
 	return RenderBentoBotFrame(size, mood, 0)
+}
+
+// RenderBentoBotTier renders a square size x size Bento-Bot with optional RPG rank tier accents.
+// tier == 0 matches RenderBentoBotFrame exactly; tier == 1 adds a Rank B-A neon indigo-cyan aura ring;
+// tier >= 2 adds a Rank S golden-violet crown/halo and subtle radiance.
+func RenderBentoBotTier(mood Mood, size, frame, tier int) *image.NRGBA {
+	if frame < 0 {
+		frame = 0
+	}
+	if tier < 0 {
+		tier = 0
+	}
+	return renderBentoBotRectFrameTier(size, size, 1.0, mood, uint8(frame), tier)
 }
 
 func clampByte(v float64) uint8 {

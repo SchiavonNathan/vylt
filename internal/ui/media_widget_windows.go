@@ -19,6 +19,7 @@ const (
 	timerMediaSync         = 20
 	timerMediaAnim         = 21
 	timerMediaTooltipDwell = 22
+	timerMediaVolOSD       = 23
 
 	cmdMediaOpenPanel = 2001
 	cmdMediaCompact   = 2002
@@ -56,6 +57,7 @@ type mediaPeer struct {
 	curW      int32
 	curH      int32
 	micBadgeR rectF
+	lastStyle string
 }
 
 func (p *mediaPeer) windowSlot() taskbarWindowSlot {
@@ -110,8 +112,9 @@ type MediaWidget struct {
 	taskbarDragState
 	curX int32
 	curY int32
-	curW int32
-	curH int32
+	curW      int32
+	curH      int32
+	lastStyle string
 
 	// Animated equalizer + smooth marquee + vinyl spin physics
 	animTick        int
@@ -130,6 +133,11 @@ type MediaWidget struct {
 	hoverAnchorY   int32
 	hoverMonH      uintptr
 	hoverScale     float32
+
+	// Inline volume OSD when scrolling the mouse wheel over the widget
+	volOSDUntil time.Time
+	volOSDLevel float32
+	volOSDMuted bool
 }
 
 func (w *MediaWidget) windowSlot() taskbarWindowSlot {
@@ -363,6 +371,10 @@ func (w *MediaWidget) syncAnimTimer(playing bool) {
 	desiredMs := uintptr(180)
 	if wantMarquee || wantVinyl {
 		desiredMs = 45
+	} else if playing && systemAnimationsEnabled() && w.mediaMgr != nil {
+		if _, ok := w.mediaMgr.OutputPeak(); ok {
+			desiredMs = 80
+		}
 	}
 	if want {
 		if !w.animRunning || w.animIntervalMs != desiredMs {
@@ -377,6 +389,22 @@ func (w *MediaWidget) syncAnimTimer(playing bool) {
 			w.animIntervalMs = 0
 		}
 		w.vinyl.resetClock()
+	}
+}
+
+func (w *MediaWidget) isVolumeOSDActive(now time.Time) bool {
+	return w != nil && !w.volOSDUntil.IsZero() && now.Before(w.volOSDUntil)
+}
+
+func (w *MediaWidget) triggerVolumeOSD(level float32, muted bool) {
+	if w == nil {
+		return
+	}
+	w.volOSDLevel = clamp01(level)
+	w.volOSDMuted = muted || w.volOSDLevel <= 0.001
+	w.volOSDUntil = time.Now().Add(1300 * time.Millisecond)
+	if w.hwnd != 0 {
+		procSetTimer.Call(w.hwnd, timerMediaVolOSD, 1350, 0)
 	}
 }
 
@@ -636,10 +664,19 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 	if !w.shouldShow(sn) {
 		w.HideTooltip()
 		w.syncAnimTimer(false)
-		if isWinVisible(w.hwnd) {
+		wasVis := isWinVisible(w.hwnd)
+		if wasVis {
 			procShowWindow.Call(w.hwnd, swHide)
 		}
+		for _, p := range w.peers {
+			if isWinHandleValid(p.hwnd) && isWinVisible(p.hwnd) {
+				wasVis = true
+			}
+		}
 		w.hidePeersFrom(0)
+		if wasVis {
+			coordinateLowerPriorityWidgets("media")
+		}
 		return
 	}
 
@@ -692,7 +729,8 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 		)
 	}
 
-	syncTaskbarWindowSlot(
+	mainStyle := effectiveTaskbarRenderStyle(w.cfg, targets[0].Hwnd)
+	anyGeomChanged := syncTaskbarWindowSlot(
 		w.windowSlot(),
 		targets[0],
 		forceRedraw,
@@ -704,7 +742,13 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 			}
 			return layoutMediaWindow(t, newScale, t0SavedX, t0HasSaved)
 		},
-		nil,
+		func(wasHiddenFS, geomChanged, wasVisible bool) bool {
+			if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || mainStyle != w.lastStyle {
+				w.lastStyle = mainStyle
+				return true
+			}
+			return false
+		},
 		func() { w.updateLayeredSurface(sn) },
 	)
 
@@ -713,7 +757,8 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 		if p.hwnd == 0 {
 			continue
 		}
-		syncTaskbarWindowSlot(
+		peerStyle := effectiveTaskbarRenderStyle(w.cfg, targets[i].Hwnd)
+		if syncTaskbarWindowSlot(
 			p.windowSlot(),
 			targets[i],
 			forceRedraw,
@@ -725,12 +770,23 @@ func (w *MediaWidget) sync(forceRedraw bool) {
 				}
 				return layoutMediaWindow(t, newScale, pSavedX, pHasSaved)
 			},
-			nil,
+			func(wasHiddenFS, geomChanged, wasVisible bool) bool {
+				if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || peerStyle != p.lastStyle {
+					p.lastStyle = peerStyle
+					return true
+				}
+				return false
+			},
 			func() { w.updatePeerSurface(p, sn) },
-		)
+		) {
+			anyGeomChanged = true
+		}
 	}
 	w.hidePeersFrom(len(targets) - 1)
 	w.syncAnimTimer(playing)
+	if anyGeomChanged {
+		coordinateLowerPriorityWidgets("media")
+	}
 }
 
 func (w *MediaWidget) RefreshUI() {
@@ -741,8 +797,10 @@ func (w *MediaWidget) updateLayeredSurface(sn media.Snapshot) {
 	light := isEffectiveTaskbarLightTheme(w.cfg)
 	compact := w.isCompact() || w.autoCompact
 	dragVis := w.dragging && w.dragMoved
+	style := effectiveTaskbarRenderStyle(w.cfg, w.taskbarHwnd)
+	w.lastStyle = style
 	presentLayeredCanvas(w.hwnd, w.curX, w.curY, w.curW, w.curH, func(c *canvas) {
-		w.renderToCanvasOrientedDrag(c, sn, light, compact, w.scale, w.hovered, w.hoverBtn, w.pressedBtn, w.edge.isVertical(), dragVis)
+		w.renderToCanvasStyled(c, sn, light, compact, w.scale, w.hovered, w.hoverBtn, w.pressedBtn, w.edge.isVertical(), dragVis, style)
 	})
 }
 
@@ -753,9 +811,11 @@ func (w *MediaWidget) updatePeerSurface(p *mediaPeer, sn media.Snapshot) {
 	light := isEffectiveTaskbarLightTheme(w.cfg)
 	compact := w.isCompact() || p.autoCompact
 	dragVis := p.dragging && p.dragMoved
+	style := effectiveTaskbarRenderStyle(w.cfg, p.taskbarHwnd)
+	p.lastStyle = style
 	savedMicR := w.micBadgeR
 	presentLayeredCanvas(p.hwnd, p.curX, p.curY, p.curW, p.curH, func(c *canvas) {
-		w.renderToCanvasOrientedDrag(c, sn, light, compact, p.scale, p.hovered, p.hoverBtn, p.pressedBtn, p.edge.isVertical(), dragVis)
+		w.renderToCanvasStyled(c, sn, light, compact, p.scale, p.hovered, p.hoverBtn, p.pressedBtn, p.edge.isVertical(), dragVis, style)
 	})
 	p.micBadgeR = w.micBadgeR
 	w.micBadgeR = savedMicR
@@ -836,6 +896,11 @@ func (w *MediaWidget) renderToCanvasOriented(c *canvas, sn media.Snapshot, light
 }
 
 func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, lightTaskbar bool, compact bool, s float32, hovered bool, hoverBtn, pressedBtn string, vertical bool, draggingVis bool) {
+	style := effectiveTaskbarRenderStyle(w.cfg, w.taskbarHwnd)
+	w.renderToCanvasStyled(c, sn, lightTaskbar, compact, s, hovered, hoverBtn, pressedBtn, vertical, draggingVis, style)
+}
+
+func (w *MediaWidget) renderToCanvasStyled(c *canvas, sn media.Snapshot, lightTaskbar bool, compact bool, s float32, hovered bool, hoverBtn, pressedBtn string, vertical bool, draggingVis bool, style string) {
 	if s <= 0 {
 		s = 1.0
 	}
@@ -857,47 +922,12 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 		}
 	}
 
-	hitAlpha := rgbaCol(255, 255, 255, 1)
-	if lightTaskbar {
-		hitAlpha = rgbaCol(0, 0, 0, 1)
+	var glowPtr *rgba
+	if hasAlbumAccent {
+		glowPtr = &accent
 	}
-	c.Clear(rgbaCol(0, 0, 0, 0))
-	c.FillRect(0, 0, cw, ch, hitAlpha)
-
-	// Elevated accent frame while dragging, or subtle translucent hover glass pill
-	if draggingVis {
-		drawTaskbarDragFrame(c, lightTaskbar, s)
-	} else if hovered {
-		bgHover := rgbaCol(255, 255, 255, 20)
-		bdrHover := rgbaCol(255, 255, 255, 34)
-		if lightTaskbar {
-			bgHover = rgbaCol(255, 255, 255, 165)
-			bdrHover = rgbaCol(148, 163, 184, 130)
-		}
-		c.FillRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, bgHover)
-		if hasAlbumAccent {
-			glowX := 22 * s
-			glowY := ch * 0.5
-			glowR := cw * 0.65
-			if vertical {
-				glowX = cw * 0.5
-				glowY = 22 * s
-				glowR = ch * 0.65
-			}
-			peakA := float32(0.20)
-			if lightTaskbar {
-				peakA = 0.13
-			}
-			c.FillRoundedRectAmbientGlow(0.5, 0.5, cw-1, ch-1, 8*s, glowX, glowY, glowR, accent, peakA)
-			bdrHover = rgbaCol(
-				blendRGB(bdrHover, accent, 0.38).R,
-				blendRGB(bdrHover, accent, 0.38).G,
-				blendRGB(bdrHover, accent, 0.38).B,
-				bdrHover.A,
-			)
-		}
-		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, bdrHover)
-	}
+	drawTaskbarWidgetBackdrop(c, style, lightTaskbar, hovered, draggingVis, s, glowPtr, vertical)
+	defer finishTaskbarWidgetCanvas(c, style, lightTaskbar, hovered, draggingVis, s)
 
 	// Compact idle pill when no media is active (saves taskbar space when Auto-Hide is off,
 	// or wakes automatically when microphone is muted so the user never misses muted state)
@@ -972,6 +1002,12 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 	if hasActive {
 		progress = sn.Active.Progress(time.Now())
 	}
+	var eqPeak float32
+	var hasEqPeak bool
+	if playing && w.mediaMgr != nil {
+		eqPeak, hasEqPeak = w.mediaMgr.OutputPeak()
+	}
+	showVolOSD := hasActive && w.isVolumeOSDActive(time.Now())
 	vinylMode := w.isVinylMode()
 	ringTrackCol := rgbaCol(255, 255, 255, 38)
 	if lightTaskbar {
@@ -1019,7 +1055,7 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 			eqBgX := covX + covSz - eqSz - 2*s
 			eqBgY := covY + covSz - eqSz - 2*s
 			c.FillRoundedRect(eqBgX-1.5*s, eqBgY-1.5*s, eqSz+3*s, eqSz+3*s, 3*s, rgbaCol(12, 14, 18, 195))
-			c.DrawMediaEqualizer(eqBgX, eqBgY, eqSz, w.animTick, playing, accent)
+			c.DrawMediaEqualizerWithPeak(eqBgX, eqBgY, eqSz, w.animTick, playing, eqPeak, hasEqPeak, accent)
 		}
 
 		ctrlAlpha := uint8(195)
@@ -1063,8 +1099,25 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 			c.DrawMediaNextIcon(nextR.X+(nextR.W-nextIc)/2, nextR.Y+(nextR.H-nextIc)/2, nextIc, ctrlCol)
 		}
 
-		// Bottom 2px progress hairline (replaced by circular ring in Vinyl Spin mode)
-		if !vinylMode {
+		// Bottom 2px progress hairline (or live volume bar during inline Volume OSD)
+		if showVolOSD {
+			osdH := 20 * s
+			osdY := ch - osdH - 7*s
+			osdBg := rgbaCol(14, 17, 24, 232)
+			osdBdr := rgbaCol(accent.R, accent.G, accent.B, 150)
+			if lightTaskbar {
+				osdBg = rgbaCol(250, 252, 255, 242)
+			}
+			c.FillRoundedRect(3*s, osdY, cw-6*s, osdH, 6*s, osdBg)
+			c.StrokeRoundedRect(3*s, osdY, cw-6*s, osdH, 6*s, 0.9*s, osdBdr)
+			vTxt := fmt.Sprintf("%d%%", int(w.volOSDLevel*100+0.5))
+			vCol := accent
+			if w.volOSDMuted {
+				vCol = pal.critical
+			}
+			c.DrawTextAlpha("Segoe UI", vTxt, 4*s, osdY, cw-8*s, osdH, 10.2*s, fwBold, vCol, dtCenter)
+		}
+		if !vinylMode || showVolOSD {
 			barPad := 6 * s
 			barW := cw - barPad*2
 			barH := 2 * s
@@ -1075,12 +1128,20 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 			}
 			if barW > 8*s {
 				c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
-				if hasActive && progress > 0.005 {
+				barFrac := progress
+				barCol := accent
+				if showVolOSD {
+					barFrac = w.volOSDLevel
+					if w.volOSDMuted {
+						barCol = pal.critical
+					}
+				}
+				if (hasActive || showVolOSD) && barFrac > 0.005 {
 					fillAlpha := uint8(205)
-					if hovered {
+					if hovered || showVolOSD {
 						fillAlpha = 255
 					}
-					c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
+					c.FillRoundedRect(barPad, barY, barW*barFrac, barH, barH/2, rgbaCol(barCol.R, barCol.G, barCol.B, fillAlpha))
 				}
 			}
 		}
@@ -1150,41 +1211,56 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 		if vinylMode {
 			eqTopY = (ch - eqSz) / 2
 		}
-		c.DrawMediaEqualizer(curX, eqTopY, eqSz, w.animTick, playing, accent)
+		c.DrawMediaEqualizerWithPeak(curX, eqTopY, eqSz, w.animTick, playing, eqPeak, hasEqPeak, accent)
 		curX += eqSz + 5*s
 
 		titleRightLimit := playR.X - 4*s
-		if showMicMuted {
-			mbW := 20 * s
-			mbH := 18 * s
-			mbX := playR.X - 4*s - mbW
-			mbY := (ch - 3*s - mbH) / 2
-			if vinylMode {
-				mbY = (ch - mbH) / 2
-			}
-			w.micBadgeR = rectF{X: mbX, Y: mbY, W: mbW, H: mbH}
-			c.FillRoundedRect(mbX, mbY, mbW, mbH, mbH/2, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 42))
-			c.StrokeRoundedRect(mbX, mbY, mbW, mbH, mbH/2, 0.8*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 145))
-			c.DrawMediaMicIcon(mbX+4*s, mbY+3*s, 12*s, true, pal.critical)
-			titleRightLimit = mbX - 4*s
-		}
-
-		titleW := titleRightLimit - curX
-		if titleW > 20*s {
-			fontFam, gdiW := resolveUIFont(fwSemibold)
-			fullW := c.measureTextFace(fontFam, title, 11.5*s, gdiW)
-			var off float32
-			if fullW > titleW+1.0 {
-				titleOverflow = true
-				if playing || hovered {
-					off = computeMarqueeOffset(marqueeElapsed, fullW-titleW, 24*s)
+		if showVolOSD {
+			osdW := titleRightLimit - curX
+			if osdW > 28*s {
+				osdH := 20 * s
+				osdY := (ch - 3*s - osdH) / 2
+				vCol := accent
+				if w.volOSDMuted {
+					vCol = pal.critical
 				}
+				c.DrawMediaVolumeIcon(curX, osdY+3.5*s, 13*s, w.volOSDMuted, vCol)
+				pctTxt := fmt.Sprintf("%d%%", int(w.volOSDLevel*100+0.5))
+				c.DrawTextAlpha(tbFont, pctTxt, curX+16*s, osdY, osdW-16*s, osdH, 11.4*s, fwBold, fg, dtLeft)
 			}
-			titleH := ch - 3*s
-			if vinylMode {
-				titleH = ch
+		} else {
+			if showMicMuted {
+				mbW := 20 * s
+				mbH := 18 * s
+				mbX := playR.X - 4*s - mbW
+				mbY := (ch - 3*s - mbH) / 2
+				if vinylMode {
+					mbY = (ch - mbH) / 2
+				}
+				w.micBadgeR = rectF{X: mbX, Y: mbY, W: mbW, H: mbH}
+				c.FillRoundedRect(mbX, mbY, mbW, mbH, mbH/2, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 42))
+				c.StrokeRoundedRect(mbX, mbY, mbW, mbH, mbH/2, 0.8*s, rgbaCol(pal.critical.R, pal.critical.G, pal.critical.B, 145))
+				c.DrawMediaMicIcon(mbX+4*s, mbY+3*s, 12*s, true, pal.critical)
+				titleRightLimit = mbX - 4*s
 			}
-			c.DrawTextAlphaMarquee(tbFont, title, curX, 0, titleW, titleH, 11.5*s, fwSemibold, fg, off, 10*s)
+
+			titleW := titleRightLimit - curX
+			if titleW > 20*s {
+				fontFam, gdiW := resolveUIFont(fwSemibold)
+				fullW := c.measureTextFace(fontFam, title, 11.5*s, gdiW)
+				var off float32
+				if fullW > titleW+1.0 {
+					titleOverflow = true
+					if playing || hovered {
+						off = computeMarqueeOffset(marqueeElapsed, fullW-titleW, 24*s)
+					}
+				}
+				titleH := ch - 3*s
+				if vinylMode {
+					titleH = ch
+				}
+				c.DrawTextAlphaMarquee(tbFont, title, curX, 0, titleW, titleH, 11.5*s, fwSemibold, fg, off, 10*s)
+			}
 		}
 
 		// Play/Pause button
@@ -1279,7 +1355,27 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 		}
 
 		textW := textRightLimit - curX
-		if textW > 24*s {
+		if showVolOSD && textW > 30*s {
+			vCol := accent
+			if w.volOSDMuted {
+				vCol = pal.critical
+			}
+			topY := 4 * s
+			c.DrawMediaVolumeIcon(curX, topY, 13*s, w.volOSDMuted, vCol)
+			pctTxt := fmt.Sprintf("%d%%", int(w.volOSDLevel*100+0.5))
+			c.DrawTextAlpha(tbFont, pctTxt, curX+16*s, topY-0.5*s, textW-16*s, 14*s, 11.2*s, fwBold, fg, dtLeft)
+
+			barY := topY + 17*s
+			barH := 4 * s
+			trackCol := rgbaCol(255, 255, 255, 38)
+			if lightTaskbar {
+				trackCol = rgbaCol(24, 24, 27, 34)
+			}
+			c.FillRoundedRect(curX, barY, textW, barH, barH/2, trackCol)
+			if w.volOSDLevel > 0.005 {
+				c.FillRoundedRect(curX, barY, textW*w.volOSDLevel, barH, barH/2, vCol)
+			}
+		} else if textW > 24*s {
 			eqSz := 9.5 * s
 			eqGap := 6 * s
 			titleMaxW := textW - eqSz - eqGap
@@ -1303,7 +1399,7 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 			c.DrawTextAlphaMarquee(tbFont, title, curX, titleTop, titleMaxW, 15*s, 11.4*s, fwSemibold, fg, off, 10*s)
 			eqX := curX + min32(measured, titleMaxW) + eqGap
 			if eqX+eqSz <= textRightLimit && hasActive {
-				c.DrawMediaEqualizer(eqX, titleTop+2.5*s, eqSz, w.animTick, playing, accent)
+				c.DrawMediaEqualizerWithPeak(eqX, titleTop+2.5*s, eqSz, w.animTick, playing, eqPeak, hasEqPeak, accent)
 			}
 			// Subtitle (Artist · App)
 			subTop := 16.5 * s
@@ -1357,8 +1453,8 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 
 	w.marqueeOverflow = titleOverflow
 
-	// Bottom 2px progress hairline (replaced by circular ring around vinyl in Vinyl Spin mode)
-	if !vinylMode {
+	// Bottom 2px progress hairline (or live volume hairline during inline Volume OSD)
+	if !vinylMode || showVolOSD {
 		barPad := 6 * s
 		barW := cw - barPad*2
 		barH := 2 * s
@@ -1368,12 +1464,20 @@ func (w *MediaWidget) renderToCanvasOrientedDrag(c *canvas, sn media.Snapshot, l
 			trackCol = rgbaCol(24, 24, 27, 30)
 		}
 		c.FillRoundedRect(barPad, barY, barW, barH, barH/2, trackCol)
-		if hasActive && progress > 0.005 {
+		barFrac := progress
+		barCol := accent
+		if showVolOSD {
+			barFrac = w.volOSDLevel
+			if w.volOSDMuted {
+				barCol = pal.critical
+			}
+		}
+		if (hasActive || showVolOSD) && barFrac > 0.005 {
 			fillAlpha := uint8(205)
-			if hovered {
+			if hovered || showVolOSD {
 				fillAlpha = 255
 			}
-			c.FillRoundedRect(barPad, barY, barW*progress, barH, barH/2, rgbaCol(accent.R, accent.G, accent.B, fillAlpha))
+			c.FillRoundedRect(barPad, barY, barW*barFrac, barH, barH/2, rgbaCol(barCol.R, barCol.G, barCol.B, fillAlpha))
 		}
 	}
 }
@@ -1730,7 +1834,10 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				if delta < 0 {
 					step = -step
 				}
-				w.mediaMgr.SetVolume(sn.Volume + step)
+				newVol := clamp01(sn.Volume + step)
+				w.mediaMgr.SetVolume(newVol)
+				w.triggerVolumeOSD(newVol, newVol <= 0.001)
+				w.updatePeerSurface(peer, w.mediaMgr.Snapshot())
 			}
 			return 0
 		}
@@ -1875,7 +1982,10 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			if delta < 0 {
 				step = -step
 			}
-			w.mediaMgr.SetVolume(sn.Volume + step)
+			newVol := clamp01(sn.Volume + step)
+			w.mediaMgr.SetVolume(newVol)
+			w.triggerVolumeOSD(newVol, newVol <= 0.001)
+			w.updateLayeredSurface(w.mediaMgr.Snapshot())
 		}
 		return 0
 	case wmTimer:
@@ -1911,6 +2021,20 @@ func mediaWidgetWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			}
 		case timerMediaTooltipDwell:
 			w.fireHoverTooltip()
+		case timerMediaVolOSD:
+			procKillTimer.Call(w.hwnd, timerMediaVolOSD)
+			w.volOSDUntil = time.Time{}
+			if w.mediaMgr != nil {
+				sn := w.mediaMgr.Snapshot()
+				if isWinVisible(w.hwnd) {
+					w.updateLayeredSurface(sn)
+				}
+				for _, p := range w.peers {
+					if isWinVisible(p.hwnd) {
+						w.updatePeerSurface(p, sn)
+					}
+				}
+			}
 		}
 		return 0
 	}

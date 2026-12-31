@@ -735,7 +735,7 @@ func (f *Flyout) repositionAndResize(activate bool) (int32, int32) {
 		if maxAvailLog < 360 {
 			maxAvailLog = 360
 		}
-		desiredH, extraScroll := settingsDesiredHeight(f.settingsTab, f.settingsHiddenView, f.cfg.HiddenCount())
+		desiredH, extraScroll := settingsDesiredHeightForConfig(f.settingsTab, f.settingsHiddenView, f.cfg.HiddenCount(), f.cfg.Get().DevMode)
 		if desiredH > maxAvailLog {
 			totalLogicalH = maxAvailLog
 			maxScrollLog = extraScroll + (desiredH - maxAvailLog)

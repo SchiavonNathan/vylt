@@ -2024,6 +2024,7 @@ type bentoCacheKey struct {
 	size  int
 	mood  brand.Mood
 	frame uint8
+	tier  int
 }
 
 var (
@@ -2031,18 +2032,26 @@ var (
 	bentoCache   = make(map[bentoCacheKey]*image.NRGBA)
 )
 
-func getCachedBentoBot(size int, mood brand.Mood, frame uint8) *image.NRGBA {
+func getCachedBentoBotTier(size int, mood brand.Mood, frame uint8, tier int) *image.NRGBA {
 	if size < 8 {
 		size = 8
 	}
-	key := bentoCacheKey{size: size, mood: mood, frame: frame}
+	if tier < 0 {
+		tier = 0
+	}
+	key := bentoCacheKey{size: size, mood: mood, frame: frame, tier: tier}
 	bentoCacheMu.Lock()
 	img, ok := bentoCache[key]
 	bentoCacheMu.Unlock()
 	if ok {
 		return img
 	}
-	rendered := brand.RenderBentoBotFrame(size, mood, frame)
+	var rendered *image.NRGBA
+	if tier == 0 {
+		rendered = brand.RenderBentoBotFrame(size, mood, frame)
+	} else {
+		rendered = brand.RenderBentoBotTier(mood, size, int(frame), tier)
+	}
 	bentoCacheMu.Lock()
 	if existing, exists := bentoCache[key]; exists {
 		bentoCacheMu.Unlock()
@@ -2051,6 +2060,10 @@ func getCachedBentoBot(size int, mood brand.Mood, frame uint8) *image.NRGBA {
 	bentoCache[key] = rendered
 	bentoCacheMu.Unlock()
 	return rendered
+}
+
+func getCachedBentoBot(size int, mood brand.Mood, frame uint8) *image.NRGBA {
+	return getCachedBentoBotTier(size, mood, frame, 0)
 }
 
 // bentoMoodForDevices chooses the reactive Bento-Bot expression from live peripheral telemetry.
@@ -2076,8 +2089,8 @@ func bentoMoodForDevices(devices []battery.DeviceBattery) brand.Mood {
 	return brand.MoodDefault
 }
 
-// DrawBentoBotFrame renders a cached animated frame of the official Bento-Bot mascot.
-func (c *canvas) DrawBentoBotFrame(x, y, size float32, mood brand.Mood, frame uint8) {
+// DrawBentoBotTier renders a cached animated frame of Bento-Bot with optional RPG rank tier accents.
+func (c *canvas) DrawBentoBotTier(x, y, size float32, mood brand.Mood, frame uint8, tier int) {
 	if size <= 0 {
 		return
 	}
@@ -2085,7 +2098,7 @@ func (c *canvas) DrawBentoBotFrame(x, y, size float32, mood brand.Mood, frame ui
 	if sz < 8 {
 		sz = 8
 	}
-	sprite := getCachedBentoBot(sz, mood, frame)
+	sprite := getCachedBentoBotTier(sz, mood, frame, tier)
 	dstX := int(math.Round(float64(x)))
 	dstY := int(math.Round(float64(y)))
 	for sy := 0; sy < sz; sy++ {
@@ -2112,6 +2125,11 @@ func (c *canvas) DrawBentoBotFrame(x, y, size float32, mood brand.Mood, frame ui
 			c.blendPixel(px, py, col, float32(a)/255.0)
 		}
 	}
+}
+
+// DrawBentoBotFrame renders a cached animated frame of the official Bento-Bot mascot.
+func (c *canvas) DrawBentoBotFrame(x, y, size float32, mood brand.Mood, frame uint8) {
+	c.DrawBentoBotTier(x, y, size, mood, frame, 0)
 }
 
 // DrawBentoBot renders the canonical (frame 0) Bento-Bot mascot for the given mood.

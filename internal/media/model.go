@@ -176,8 +176,12 @@ func FriendlyAppName(aumid string) string {
 		return "Deezer"
 	case strings.Contains(low, "amazonmusic"):
 		return "Amazon Music"
-	case strings.Contains(low, "youtubemusic") || strings.Contains(low, "youtube"):
+	case strings.Contains(low, "youtubemusic") || strings.Contains(low, "ytmusic") || strings.Contains(low, "cinhimbnkkae"):
+		return "YouTube Music"
+	case strings.Contains(low, "youtube"):
 		return "YouTube"
+	case strings.Contains(low, "soundcloud"):
+		return "SoundCloud"
 	case strings.Contains(low, "vlc"):
 		return "VLC"
 	case strings.Contains(low, "foobar"):

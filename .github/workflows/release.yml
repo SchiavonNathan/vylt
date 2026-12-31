@@ -55,7 +55,7 @@ jobs:
           GOOS: windows
           GOARCH: amd64
         run: |
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.8.0" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.9.0" }
           go build -trimpath -ldflags="-H=windowsgui -s -w -X vylt/internal/updater.CurrentVersion=$ver" -o Vylt.exe .
           if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
           $hash = (Get-FileHash -Algorithm SHA256 .\Vylt.exe).Hash.ToLower()
@@ -65,7 +65,7 @@ jobs:
       - name: Build Windows MSI Installer (Vylt-Setup.msi)
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.8.0" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.9.0" }
           .\installer\build-msi.ps1 -Version $ver -SkipExeBuild
           if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed with exit code $LASTEXITCODE" }
           Get-Item Vylt-Setup.msi, Vylt-Setup.msi.sha256 | Select-Object Name, Length

@@ -81,6 +81,8 @@ type Task struct {
 	ID            string    `json:"id"`
 	Title         string    `json:"title"`
 	Subject       string    `json:"subject,omitempty"`
+	ExternalRef   string    `json:"external_ref,omitempty"`
+	ExternalURL   string    `json:"external_url,omitempty"`
 	Done          bool      `json:"done"`
 	PomodorosDone int       `json:"pomodoros_done"`
 	PomodorosEst  int       `json:"pomodoros_est"`
@@ -125,6 +127,8 @@ type PhaseCompleteEvent struct {
 	DailyGoal              int
 	ActiveTaskTitle        string
 	GoalJustReached        bool
+	SessionCommits         int
+	SessionRepo            string
 }
 
 // Settings configures the study Manager without coupling to internal/config.
@@ -139,6 +143,10 @@ type Settings struct {
 	SoundEnabled   bool   `json:"sound_enabled"`
 	DNDEnabled     bool   `json:"dnd_enabled"`
 	MuteMicOnFocus bool   `json:"mute_mic_on_focus"`
+	AmbientMode    string `json:"ambient_mode"`
+	AmbientVolume  int    `json:"ambient_volume"`
+	AutoMedia      bool   `json:"auto_media"`
+	FocusDucking   bool   `json:"focus_ducking"`
 }
 
 // DefaultSettings returns balanced defaults suited for students (Classic 25/5/15).
@@ -154,6 +162,10 @@ func DefaultSettings() Settings {
 		SoundEnabled:   true,
 		DNDEnabled:     true,
 		MuteMicOnFocus: false,
+		AmbientMode:    AmbientOff,
+		AmbientVolume:  35,
+		AutoMedia:      false,
+		FocusDucking:   false,
 	}
 }
 
@@ -206,6 +218,12 @@ func normalizeSettings(s Settings) Settings {
 	if s.DailyGoal > 24 {
 		s.DailyGoal = 24
 	}
+	s.AmbientMode = NormalizeAmbientMode(s.AmbientMode)
+	if s.AmbientVolume < 0 {
+		s.AmbientVolume = 0
+	} else if s.AmbientVolume > 100 {
+		s.AmbientVolume = 100
+	}
 	return s
 }
 
@@ -228,16 +246,21 @@ type Snapshot struct {
 	DailyGoal     int         `json:"daily_goal"`
 	StreakDays    int         `json:"streak_days"`
 	Last7Days     []DayRecord `json:"last_7_days"`
+	Last28Days    []DayRecord `json:"last_28_days,omitempty"`
 
 	Tasks           []Task `json:"tasks"`
 	ActiveTaskID    string `json:"active_task_id,omitempty"`
 	ActiveTaskTitle string `json:"active_task_title,omitempty"`
 
-	DNDActive      bool `json:"dnd_active"`
-	DNDEnabled     bool `json:"dnd_enabled"`
-	SoundEnabled   bool `json:"sound_enabled"`
-	AutoStartNext  bool `json:"auto_start_next"`
-	MuteMicOnFocus bool `json:"mute_mic_on_focus"`
+	DNDActive      bool   `json:"dnd_active"`
+	DNDEnabled     bool   `json:"dnd_enabled"`
+	SoundEnabled   bool   `json:"sound_enabled"`
+	AutoStartNext  bool   `json:"auto_start_next"`
+	MuteMicOnFocus bool   `json:"mute_mic_on_focus"`
+	AmbientMode    string `json:"ambient_mode"`
+	AmbientVolume  int    `json:"ambient_volume"`
+	AutoMedia      bool   `json:"auto_media"`
+	FocusDucking   bool   `json:"focus_ducking"`
 
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -326,17 +349,29 @@ func FormatOneLine(s Snapshot) string {
 // DemoSnapshot returns realistic student study data for UI preview and demo mode.
 func DemoSnapshot() Snapshot {
 	now := time.Now()
-	dayRecords := make([]DayRecord, 7)
-	sampleMins := []int{25, 0, 50, 75, 50, 100, 85}
-	sampleSess := []int{1, 0, 2, 3, 2, 4, 3}
-	for i := 0; i < 7; i++ {
-		d := now.AddDate(0, 0, -(6 - i))
-		dayRecords[i] = DayRecord{
+	sample28Mins := []int{
+		50, 25, 0, 75, 50, 25, 0,
+		25, 50, 75, 0, 50, 100, 50,
+		0, 25, 50, 75, 25, 50, 0,
+		25, 0, 50, 75, 50, 100, 85,
+	}
+	sample28Sess := []int{
+		2, 1, 0, 3, 2, 1, 0,
+		1, 2, 3, 0, 2, 4, 2,
+		0, 1, 2, 3, 1, 2, 0,
+		1, 0, 2, 3, 2, 4, 3,
+	}
+	last28Records := make([]DayRecord, 28)
+	for i := 0; i < 28; i++ {
+		d := now.AddDate(0, 0, -(27 - i))
+		last28Records[i] = DayRecord{
 			Date:         d.Format(dateLayout),
-			FocusMinutes: sampleMins[i],
-			Sessions:     sampleSess[i],
+			FocusMinutes: sample28Mins[i],
+			Sessions:     sample28Sess[i],
 		}
 	}
+	dayRecords := make([]DayRecord, 7)
+	copy(dayRecords, last28Records[21:])
 
 	tasks := []Task{
 		{
@@ -384,6 +419,7 @@ func DemoSnapshot() Snapshot {
 		DailyGoal:       4,
 		StreakDays:      5,
 		Last7Days:       dayRecords,
+		Last28Days:      last28Records,
 		Tasks:           tasks,
 		ActiveTaskID:    tasks[0].ID,
 		ActiveTaskTitle: tasks[0].Title,
@@ -392,6 +428,10 @@ func DemoSnapshot() Snapshot {
 		SoundEnabled:    true,
 		AutoStartNext:   false,
 		MuteMicOnFocus:  false,
+		AmbientMode:     AmbientOff,
+		AmbientVolume:   35,
+		AutoMedia:       false,
+		FocusDucking:    false,
 		UpdatedAt:       now,
 	}
 }

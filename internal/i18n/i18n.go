@@ -189,10 +189,15 @@ type Strings struct {
 	GameModeSilence   string
 	SubGameMode       string
 	GameModeNote      string
-	ThemeLabel        string
-	ThemeAuto         string
-	ThemeDark         string
-	ThemeLight        string
+	ThemeLabel          string
+	ThemeAuto           string
+	ThemeDark           string
+	ThemeLight          string
+	SecTaskbarStyle     string
+	TaskbarStyleAuto    string
+	TaskbarStyleClear   string
+	TaskbarStyleGlass   string
+	TaskbarStyleHint    string
 	AutoUpdates       string
 	Updates           string
 	CheckUpdates      string
@@ -277,11 +282,14 @@ type Strings struct {
 	MediaActiveOutput   string
 	MediaSessionFmt     string // fmt %s
 	MediaOpenBatteries  string
-	MediaOutputsBtnFmt   string // fmt %d
-	MediaInputsBtnFmt    string // fmt %d
-	MediaMixerBtnFmt     string // fmt %d
-	MediaInputsEmpty     string
-	MediaMicGainLabel    string
+	MediaOutputsBtnFmt    string // fmt %d
+	MediaInputsBtnFmt     string // fmt %d
+	MediaMixerBtnFmt      string // fmt %d
+	MediaShowHiddenOutFmt string // fmt %d
+	MediaHideHiddenOut    string
+	MediaInputsEmpty      string
+	MediaMicGainLabel     string
+	MediaMicVoiceLevel    string
 	MediaMicMuted        string
 	MediaMicActive       string
 	MediaMicMuteMenu     string
@@ -440,6 +448,93 @@ type Strings struct {
 	HotkeyOpenStudyLabel     string
 	HotkeyStudyDNDLabel      string
 	TrayStudySubmenu         string
+
+	// Study tabs, inline tasks & GitHub integration
+	StudyTabTimer             string
+	StudyTabGitHub            string
+	StudyTabFocus             string
+	StudyTabTasks             string
+	StudyTabOptions           string
+	StudyCustomDurationsTitle string
+	StudyBehaviorTitle        string
+	StudyTaskPlaceholder      string
+	StudyTaskAddBtn        string
+	GitHubTitle            string
+	GitHubEnableLabel      string
+	GitHubShowInBarLabel   string
+	GitHubNotConfigured    string
+	GitHubImportGH         string
+	GitHubRefreshNow       string
+	GitHubTodayFmt         string // fmt %d
+	GitHubWeekFmt          string // fmt %d, %d
+	GitHubHeatmapTitle     string
+	GitHubRecentTitle      string
+	GitHubDisconnect       string
+	GitHubSetupTitle       string
+	GitHubSetupSubtitle    string
+	GitHubUserLabel        string
+	GitHubUserPlaceholder  string
+	GitHubTokenLabel       string
+	GitHubTokenPlaceholder string
+	GitHubConnectBtn       string
+	GitHubCancelBtn        string
+	GitHubEditBtn          string
+	GitHubCreateTokenLink  string
+	GitHubModePublic       string
+	GitHubModePrivate      string
+	GitHubLoading          string
+	GitHubInvalidUser      string
+	GitHubErrNotFound      string
+	GitHubErrInvalidToken  string
+	GitHubErrRateLimit     string
+	GitHubErrNetwork       string
+	GitHubGHCLINotFound    string
+	GitHubHeatmapLess      string
+	GitHubHeatmapMore      string
+
+	// Study ambient sound, focus-media sync, GitHub PRs/CI/hover & taskbar profiles
+	StudyAmbientLabel       string
+	StudyAmbientOff         string
+	StudyAmbientBrown       string
+	StudyAmbientPink        string
+	StudyAmbientRain        string
+	StudyAutoMediaLabel     string
+	StudyFocusDuckLabel     string
+	StudyCustomFocusLbl     string
+	StudyCustomBreakLbl     string
+	StudyTaskRenameHint     string
+	GitHubOpenPRsTitle      string
+	GitHubCILabel           string
+	GitHubCIPassed          string
+	GitHubCIFailed          string
+	GitHubCIRunning         string
+	GitHubDayCommitsFmt     string // fmt %s, %d
+	ProfileSubmenu          string
+	ProfileFull             string
+	ProfileStudy            string
+	ProfileDev              string
+	ProfileGame             string
+	ProfileOSDTitle         string
+	HotkeyCycleProfileLabel string
+
+	// Developer Mode & standalone GitHub island
+	DevModeLabel             string
+	DevModeDesc              string
+	GitHubWidgetLabel        string
+	GitHubResetPos           string
+	TrayGitHubSubmenu        string
+	StudyFromGitHubBtn       string
+	StudyNoGitHubItems       string
+	StudyFocusWithCommitsFmt string // fmt %d, %d, %s
+	GitHubHeatmapCommits     string
+	GitHubHeatmapFocus       string
+	GitHubHeatmapAll         string
+	GitHubDayFocusFmt        string // fmt %s, %d
+	GitHubDayAllFmt          string // fmt %s, %d, %d
+	GitHubCIToastPassTitle   string
+	GitHubCIToastFailTitle   string
+	GitHubCIToastOpenLogs    string
+	GitHubRefreshingOSD      string
 }
 
 var ptStrings = Strings{
@@ -613,6 +708,11 @@ var ptStrings = Strings{
 	ThemeAuto:         "Auto",
 	ThemeDark:         "Escuro",
 	ThemeLight:        "Claro",
+	SecTaskbarStyle:   "Barra transparente",
+	TaskbarStyleAuto:  "Auto",
+	TaskbarStyleClear: "Transparente",
+	TaskbarStyleGlass: "Pílula Glass",
+	TaskbarStyleHint:  "Compatível com TranslucentTB, Windhawk e RoundedTB",
 	AutoUpdates:       "Verificar atualizações",
 	Updates:           "Atualizações",
 	CheckUpdates:      "Verificar",
@@ -693,11 +793,14 @@ var ptStrings = Strings{
 	MediaActiveOutput:  "Saída padrão",
 	MediaSessionFmt:    "Sessão ativa: %s",
 	MediaOpenBatteries: "Ver Baterias →",
-	MediaOutputsBtnFmt:  "Saídas (%d)",
-	MediaInputsBtnFmt:   "Mic (%d)",
-	MediaMixerBtnFmt:    "Mixer (%d)",
-	MediaInputsEmpty:    "Nenhum microfone ativo encontrado",
-	MediaMicGainLabel:   "Ganho do microfone",
+	MediaOutputsBtnFmt:    "Saídas (%d)",
+	MediaInputsBtnFmt:     "Mic (%d)",
+	MediaMixerBtnFmt:      "Mixer (%d)",
+	MediaShowHiddenOutFmt: "Mostrar ocultas (%d)",
+	MediaHideHiddenOut:    "Ocultar escondidas",
+	MediaInputsEmpty:      "Nenhum microfone ativo encontrado",
+	MediaMicGainLabel:     "Ganho do microfone",
+	MediaMicVoiceLevel:    "Nível de voz",
 	MediaMicMuted:       "Microfone mutado",
 	MediaMicActive:      "Microfone ativo",
 	MediaMicMuteMenu:    "Mutar microfone",
@@ -852,6 +955,90 @@ var ptStrings = Strings{
 	HotkeyOpenStudyLabel:     "Abrir / Fechar Estudos",
 	HotkeyStudyDNDLabel:      "Alternar Modo Estudo",
 	TrayStudySubmenu:         "Estudos / Pomodoro",
+
+	StudyTabTimer:             "Timer",
+	StudyTabGitHub:            "GitHub",
+	StudyTabFocus:             "Foco",
+	StudyTabTasks:             "Tarefas",
+	StudyTabOptions:           "Ajustes",
+	StudyCustomDurationsTitle: "Duração customizada",
+	StudyBehaviorTitle:        "Comportamento",
+	StudyTaskPlaceholder:      "Digite a tarefa e pressione Enter...",
+	StudyTaskAddBtn:        "Adicionar",
+	GitHubTitle:            "GitHub · Commits",
+	GitHubEnableLabel:      "Acompanhar GitHub",
+	GitHubShowInBarLabel:   "Mostrar commits na barra",
+	GitHubNotConfigured:    "Conecte seu @usuario ou importe do gh CLI",
+	GitHubImportGH:         "Importar do gh CLI",
+	GitHubRefreshNow:       "Atualizar",
+	GitHubTodayFmt:         "%d commits hoje",
+	GitHubWeekFmt:          "%d na semana · %d PRs",
+	GitHubHeatmapTitle:     "Últimos 28 dias",
+	GitHubRecentTitle:      "Atividade recente",
+	GitHubDisconnect:       "Desconectar",
+	GitHubSetupTitle:       "Conectar conta GitHub",
+	GitHubSetupSubtitle:    "Acompanhe commits, ofensiva e PRs no painel",
+	GitHubUserLabel:        "Usuário do GitHub",
+	GitHubUserPlaceholder:  "Digite seu usuário (ex: octocat)",
+	GitHubTokenLabel:       "Token PAT (opcional · repos privados)",
+	GitHubTokenPlaceholder: "Cole ghp_... para gráfico completo",
+	GitHubConnectBtn:       "Conectar",
+	GitHubCancelBtn:        "Cancelar",
+	GitHubEditBtn:          "Editar",
+	GitHubCreateTokenLink:  "Criar token ↗",
+	GitHubModePublic:       "Público",
+	GitHubModePrivate:      "Privado · PAT",
+	GitHubLoading:          "Sincronizando...",
+	GitHubInvalidUser:      "Usuário inválido: use apenas letras, números e hífen",
+	GitHubErrNotFound:      "Usuário não encontrado no GitHub",
+	GitHubErrInvalidToken:  "Token inválido ou expirado",
+	GitHubErrRateLimit:     "Limite da API atingido · tente mais tarde ou use PAT",
+	GitHubErrNetwork:       "Sem conexão com api.github.com",
+	GitHubGHCLINotFound:    "GitHub CLI (gh) não autenticado neste PC",
+	GitHubHeatmapLess:      "Menos",
+	GitHubHeatmapMore:      "Mais",
+
+	StudyAmbientLabel:       "Som ambiente",
+	StudyAmbientOff:         "Off",
+	StudyAmbientBrown:       "Brown",
+	StudyAmbientPink:        "Pink",
+	StudyAmbientRain:        "Chuva",
+	StudyAutoMediaLabel:     "Auto-música no foco",
+	StudyFocusDuckLabel:     "Abaixar apps distrativos",
+	StudyCustomFocusLbl:     "Foco",
+	StudyCustomBreakLbl:     "Pausa",
+	StudyTaskRenameHint:     "Duplo clique para renomear",
+	GitHubOpenPRsTitle:      "PRs abertos",
+	GitHubCILabel:           "Último CI",
+	GitHubCIPassed:          "Passou",
+	GitHubCIFailed:          "Falhou",
+	GitHubCIRunning:         "Rodando",
+	GitHubDayCommitsFmt:     "%s · %d commits",
+	ProfileSubmenu:          "Perfis da barra",
+	ProfileFull:             "Completo (4 ilhas)",
+	ProfileStudy:            "Estudo & Dev",
+	ProfileDev:              "Dev (GitHub + Estudos)",
+	ProfileGame:             "Game",
+	ProfileOSDTitle:         "Perfil da barra",
+	HotkeyCycleProfileLabel: "Alternar perfil da barra",
+
+	DevModeLabel:             "Modo Desenvolvedor",
+	DevModeDesc:              "Ativa widget do GitHub, CI e integração com Pomodoro",
+	GitHubWidgetLabel:        "Barra do GitHub",
+	GitHubResetPos:           "Redefinir posição do GitHub",
+	TrayGitHubSubmenu:        "GitHub (Dev)",
+	StudyFromGitHubBtn:       "Do GitHub",
+	StudyNoGitHubItems:       "Nenhum PR ou Issue aberto",
+	StudyFocusWithCommitsFmt: "Foco concluído · %d min + %d commits em %s",
+	GitHubHeatmapCommits:     "Commits",
+	GitHubHeatmapFocus:       "Foco",
+	GitHubHeatmapAll:         "Tudo",
+	GitHubDayFocusFmt:        "%s · %d min foco",
+	GitHubDayAllFmt:          "%s · %dc · %dm",
+	GitHubCIToastPassTitle:   "CI passou no GitHub",
+	GitHubCIToastFailTitle:   "CI falhou no GitHub",
+	GitHubCIToastOpenLogs:    "Abrir logs",
+	GitHubRefreshingOSD:      "Sincronizando GitHub...",
 }
 
 var enStrings = Strings{
@@ -1025,6 +1212,11 @@ var enStrings = Strings{
 	ThemeAuto:         "Auto",
 	ThemeDark:         "Dark",
 	ThemeLight:        "Light",
+	SecTaskbarStyle:   "Transparent taskbar",
+	TaskbarStyleAuto:  "Auto",
+	TaskbarStyleClear: "Transparent",
+	TaskbarStyleGlass: "Glass Pill",
+	TaskbarStyleHint:  "Compatible with TranslucentTB, Windhawk & RoundedTB",
 	AutoUpdates:       "Check for updates",
 	Updates:           "Updates",
 	CheckUpdates:      "Check",
@@ -1105,11 +1297,14 @@ var enStrings = Strings{
 	MediaActiveOutput:  "Default output",
 	MediaSessionFmt:    "Active session: %s",
 	MediaOpenBatteries: "Batteries →",
-	MediaOutputsBtnFmt:  "Outputs (%d)",
-	MediaInputsBtnFmt:   "Mic (%d)",
-	MediaMixerBtnFmt:    "Mixer (%d)",
-	MediaInputsEmpty:    "No active microphones found",
-	MediaMicGainLabel:   "Microphone level",
+	MediaOutputsBtnFmt:    "Outputs (%d)",
+	MediaInputsBtnFmt:     "Mic (%d)",
+	MediaMixerBtnFmt:      "Mixer (%d)",
+	MediaShowHiddenOutFmt: "Show hidden (%d)",
+	MediaHideHiddenOut:    "Hide hidden",
+	MediaInputsEmpty:      "No active microphones found",
+	MediaMicGainLabel:     "Microphone level",
+	MediaMicVoiceLevel:    "Voice level",
 	MediaMicMuted:       "Microphone muted",
 	MediaMicActive:      "Microphone live",
 	MediaMicMuteMenu:    "Mute microphone",
@@ -1264,6 +1459,90 @@ var enStrings = Strings{
 	HotkeyOpenStudyLabel:     "Open / Close Study",
 	HotkeyStudyDNDLabel:      "Toggle Study Mode",
 	TrayStudySubmenu:         "Study / Pomodoro",
+
+	StudyTabTimer:             "Timer",
+	StudyTabGitHub:            "GitHub",
+	StudyTabFocus:             "Focus",
+	StudyTabTasks:             "Tasks",
+	StudyTabOptions:           "Options",
+	StudyCustomDurationsTitle: "Custom durations",
+	StudyBehaviorTitle:        "Behavior",
+	StudyTaskPlaceholder:      "Type a task and press Enter...",
+	StudyTaskAddBtn:        "Add",
+	GitHubTitle:            "GitHub · Commits",
+	GitHubEnableLabel:      "Track GitHub",
+	GitHubShowInBarLabel:   "Show commits in bar",
+	GitHubNotConfigured:    "Connect your @username or import from gh CLI",
+	GitHubImportGH:         "Import from gh CLI",
+	GitHubRefreshNow:       "Refresh",
+	GitHubTodayFmt:         "%d commits today",
+	GitHubWeekFmt:          "%d this week · %d PRs",
+	GitHubHeatmapTitle:     "Last 28 days",
+	GitHubRecentTitle:      "Recent activity",
+	GitHubDisconnect:       "Disconnect",
+	GitHubSetupTitle:       "Connect GitHub account",
+	GitHubSetupSubtitle:    "Track commits, streak and PRs right here",
+	GitHubUserLabel:        "GitHub username",
+	GitHubUserPlaceholder:  "Type your username (e.g. octocat)",
+	GitHubTokenLabel:       "PAT Token (optional · private repos)",
+	GitHubTokenPlaceholder: "Paste ghp_... for full heatmap",
+	GitHubConnectBtn:       "Connect",
+	GitHubCancelBtn:        "Cancel",
+	GitHubEditBtn:          "Edit",
+	GitHubCreateTokenLink:  "Create token ↗",
+	GitHubModePublic:       "Public",
+	GitHubModePrivate:      "Private · PAT",
+	GitHubLoading:          "Syncing...",
+	GitHubInvalidUser:      "Invalid username: use letters, numbers and hyphens only",
+	GitHubErrNotFound:      "GitHub user not found",
+	GitHubErrInvalidToken:  "Invalid or expired token",
+	GitHubErrRateLimit:     "API rate limit reached · try later or add a PAT",
+	GitHubErrNetwork:       "Could not reach api.github.com",
+	GitHubGHCLINotFound:    "GitHub CLI (gh) is not signed in on this PC",
+	GitHubHeatmapLess:      "Less",
+	GitHubHeatmapMore:      "More",
+
+	StudyAmbientLabel:       "Ambient sound",
+	StudyAmbientOff:         "Off",
+	StudyAmbientBrown:       "Brown",
+	StudyAmbientPink:        "Pink",
+	StudyAmbientRain:        "Rain",
+	StudyAutoMediaLabel:     "Auto-music on focus",
+	StudyFocusDuckLabel:     "Duck distracting apps",
+	StudyCustomFocusLbl:     "Focus",
+	StudyCustomBreakLbl:     "Break",
+	StudyTaskRenameHint:     "Double-click to rename",
+	GitHubOpenPRsTitle:      "Open PRs",
+	GitHubCILabel:           "Latest CI",
+	GitHubCIPassed:          "Passed",
+	GitHubCIFailed:          "Failed",
+	GitHubCIRunning:         "Running",
+	GitHubDayCommitsFmt:     "%s · %d commits",
+	ProfileSubmenu:          "Taskbar profiles",
+	ProfileFull:             "Full (4 islands)",
+	ProfileStudy:            "Study & Dev",
+	ProfileDev:              "Dev (GitHub + Study)",
+	ProfileGame:             "Gaming",
+	ProfileOSDTitle:         "Taskbar profile",
+	HotkeyCycleProfileLabel: "Cycle taskbar profile",
+
+	DevModeLabel:             "Developer Mode",
+	DevModeDesc:              "Enables GitHub widget, CI alerts and Pomodoro sync",
+	GitHubWidgetLabel:        "GitHub Bar",
+	GitHubResetPos:           "Reset GitHub position",
+	TrayGitHubSubmenu:        "GitHub (Dev)",
+	StudyFromGitHubBtn:       "From GitHub",
+	StudyNoGitHubItems:       "No open PRs or Issues",
+	StudyFocusWithCommitsFmt: "Focus complete · %d min + %d commits in %s",
+	GitHubHeatmapCommits:     "Commits",
+	GitHubHeatmapFocus:       "Focus",
+	GitHubHeatmapAll:         "All",
+	GitHubDayFocusFmt:        "%s · %d min focus",
+	GitHubDayAllFmt:          "%s · %dc · %dm",
+	GitHubCIToastPassTitle:   "GitHub CI passed",
+	GitHubCIToastFailTitle:   "GitHub CI failed",
+	GitHubCIToastOpenLogs:    "Open logs",
+	GitHubRefreshingOSD:      "Syncing GitHub...",
 }
 
 var (

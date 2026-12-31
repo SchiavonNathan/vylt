@@ -212,3 +212,238 @@ func TestHardwareFlyoutHideReleasesBackbuf(t *testing.T) {
 		t.Fatal("expected HardwareFlyout.Hide() to release backbuf")
 	}
 }
+
+func makeTestBounds(minX, usableRight, extent int32, occupied []horizSpan) taskbarSafeBounds {
+	maxX := usableRight - extent
+	if maxX < minX {
+		maxX = minX
+	}
+	return taskbarSafeBounds{
+		MinX:          minX,
+		MaxX:          maxX,
+		UsableRight:   usableRight,
+		OccupiedSpans: occupied,
+		LiveUIA:       true,
+		Centered:      true,
+	}
+}
+
+func TestComputeOSFreeZonesAndPreferredZoneSelection(t *testing.T) {
+	// Widgets button [12,144), tiny sliver [154,170) before another OS control [180,220), center icons [784,1137)
+	occ := []horizSpan{
+		{Left: 12, Right: 144},
+		{Left: 180, Right: 220},
+		{Left: 784, Right: 1137},
+	}
+	zones := computeOSFreeZones(6, 1654, occ, 10)
+	if len(zones) != 3 {
+		t.Fatalf("expected 3 free zones, got %d: %+v", len(zones), zones)
+	}
+	if zones[0] != (horizSpan{Left: 154, Right: 170}) ||
+		zones[1] != (horizSpan{Left: 230, Right: 774}) ||
+		zones[2] != (horizSpan{Left: 1147, Right: 1654}) {
+		t.Fatalf("unexpected free zones: %+v", zones)
+	}
+
+	// Left-side widget with minExtent=168 must skip the 16px sliver [154,170) and pick [230,774)
+	zLeft, ok := selectPreferredOSZone(zones, 140, 168)
+	if !ok || zLeft != (horizSpan{Left: 230, Right: 774}) {
+		t.Fatalf("expected left preferred zone [230,774), got %+v (ok=%v)", zLeft, ok)
+	}
+	// Right-side widget picks [1147,1654)
+	zRight, ok := selectPreferredOSZone(zones, 1500, 192)
+	if !ok || zRight != (horizSpan{Left: 1147, Right: 1654}) {
+		t.Fatalf("expected right preferred zone [1147,1654), got %+v (ok=%v)", zRight, ok)
+	}
+}
+
+func TestPeripheralCountChangesNeverSwapOrFlingWidgets(t *testing.T) {
+	// Realistic 1920x1080 Windows 11 centered taskbar:
+	// Widgets button [12, 144), centered icons [784, 1137), tray at 1662 (usableRight = 1654).
+	// Left zone = [154, 774) (620px), Right zone = [1147, 1654) (507px).
+	const (
+		minX        int32 = 6
+		usableRight int32 = 1654
+		gap         int32 = 10
+	)
+	occ := []horizSpan{
+		{Left: 12, Right: 144},
+		{Left: 784, Right: 1137},
+	}
+
+	type widgetSpec struct {
+		key      string
+		fullW    int32
+		compactW int32
+		defRight bool
+	}
+	type placed struct {
+		span     horizSpan
+		autoComp bool
+	}
+
+	layoutAll := func(battW int32, order []string, prev map[string]placed) map[string]placed {
+		specs := map[string]widgetSpec{
+			"battery":  {key: "battery", fullW: battW, compactW: 80, defRight: true},
+			"hardware": {key: "hardware", fullW: 383, compactW: 192, defRight: true},
+			"media":    {key: "media", fullW: 252, compactW: 168, defRight: false},
+			"study":    {key: "study", fullW: 138, compactW: 82, defRight: false},
+			"github":   {key: "github", fullW: 94, compactW: 64, defRight: false},
+		}
+		state := make(map[string]placed, len(specs))
+		for k, v := range prev {
+			state[k] = v
+		}
+		for _, k := range order {
+			sp := specs[k]
+			myRank := widgetLayoutPriority(k)
+			var higher []horizSpan
+			for okKey, pl := range state {
+				if okKey != k && widgetLayoutPriority(okKey) < myRank && pl.span.valid() {
+					higher = append(higher, pl.span)
+				}
+			}
+			bFull := makeTestBounds(minX, usableRight, sp.fullW, occ)
+			bComp := makeTestBounds(minX, usableRight, sp.compactW, occ)
+			defFull := bFull.MinX
+			defComp := bComp.MinX
+			if sp.defRight {
+				defFull = bFull.MaxX
+				defComp = bComp.MaxX
+			}
+			pos, ext, autoComp := resolveTaskbarAxisPlacement(
+				sp.fullW, sp.compactW, true,
+				bFull, bComp,
+				defFull, defComp,
+				"", -1, false,
+				config.WidgetAnchor{}, false,
+				higher, 1.0,
+			)
+			state[k] = placed{span: horizSpan{Left: pos, Right: pos + ext}, autoComp: autoComp}
+		}
+		return state
+	}
+
+	priorityOrder := []string{"battery", "hardware", "media", "study", "github"}
+	reverseOrder := []string{"github", "study", "media", "hardware", "battery"}
+	pingPongOrder := []string{"battery", "hardware", "battery", "hardware", "media", "study", "github"}
+
+	// Simulate peripherals connecting and disconnecting: 0 -> 1 -> 2 -> 3 -> 4 -> 2 -> 1 -> 3 -> 0 -> 4
+	battWidths := []int32{60, 98, 156, 214, 272, 156, 98, 214, 60, 272}
+	state := make(map[string]placed)
+
+	for step, bw := range battWidths {
+		state = layoutAll(bw, priorityOrder, state)
+
+		batt := state["battery"]
+		hw := state["hardware"]
+		med := state["media"]
+		stu := state["study"]
+		gh := state["github"]
+
+		// 1. Battery MUST stay right-most in right zone, hugging right edge
+		if batt.span.Right != usableRight || batt.span.Left < 1147 {
+			t.Fatalf("step %d (battW=%d): battery left right-edge slot: %+v", step, bw, batt.span)
+		}
+		// 2. Hardware MUST stay in right zone to the LEFT of Battery (never flung to left side, never swapped!)
+		if hw.span.Left < 1147 || hw.span.Right+gap > batt.span.Left {
+			t.Fatalf("step %d (battW=%d): hardware %+v swapped or flung out of right zone (battery=%+v)", step, bw, hw.span, batt.span)
+		}
+		// 3. Hardware should be full for 0..1 peripherals (bw<=98) and auto-compact in place for 2..4 peripherals (bw>=156)
+		wantHwComp := bw >= 156
+		if hw.autoComp != wantHwComp {
+			t.Fatalf("step %d (battW=%d): hardware autoComp=%v, want %v (hw=%+v)", step, bw, hw.autoComp, wantHwComp, hw.span)
+		}
+		// 4. Left-side widgets MUST stay in left zone in strict order Media < Study < GitHub
+		if med.span.Left < 154 || med.span.Right+gap > stu.span.Left || stu.span.Right+gap > gh.span.Left || gh.span.Right > 774 {
+			t.Fatalf("step %d (battW=%d): left widgets disrupted: media=%+v study=%+v github=%+v", step, bw, med.span, stu.span, gh.span)
+		}
+
+		// 5. Idempotency under arbitrary / reversed timer orders (ZERO oscillation!)
+		for _, ord := range [][]string{reverseOrder, pingPongOrder, priorityOrder} {
+			next := layoutAll(bw, ord, state)
+			for _, k := range priorityOrder {
+				if next[k] != state[k] {
+					t.Fatalf("step %d (battW=%d): oscillation detected for %s under order %v: %+v -> %+v",
+						step, bw, k, ord, state[k], next[k])
+				}
+			}
+		}
+	}
+}
+
+func TestCustomAnchoredOrderPreservedAcrossPeripheralResize(t *testing.T) {
+	// User explicitly placed Hardware hugging System Tray (OffsetLog=0) and Battery to its left (OffsetLog=393)
+	const (
+		minX        int32 = 6
+		usableRight int32 = 1654
+		gap         int32 = 10
+	)
+	occ := []horizSpan{{Left: 784, Right: 1137}}
+	battAnchor := config.WidgetAnchor{Side: "right", OffsetLog: 393}
+	hwAnchor := config.WidgetAnchor{Side: "right", OffsetLog: 0}
+
+	for _, battW := range []int32{98, 156, 214, 98} {
+		bBattFull := makeTestBounds(minX, usableRight, battW, occ)
+		bBattComp := makeTestBounds(minX, usableRight, 80, occ)
+		bPos, bExt, _ := resolveTaskbarAxisPlacement(
+			battW, 80, true,
+			bBattFull, bBattComp,
+			bBattFull.MaxX, bBattComp.MaxX,
+			"", -1, false,
+			battAnchor, true,
+			nil, 1.0,
+		)
+		battSpan := horizSpan{Left: bPos, Right: bPos + bExt}
+
+		bHwFull := makeTestBounds(minX, usableRight, 383, occ)
+		bHwComp := makeTestBounds(minX, usableRight, 192, occ)
+		hPos, hExt, _ := resolveTaskbarAxisPlacement(
+			383, 192, true,
+			bHwFull, bHwComp,
+			bHwFull.MaxX, bHwComp.MaxX,
+			"", -1, false,
+			hwAnchor, true,
+			[]horizSpan{battSpan}, 1.0,
+		)
+		hwSpan := horizSpan{Left: hPos, Right: hPos + hExt}
+
+		// Both must stay in the right zone [1147, 1654) and keep order Battery < Hardware without overlapping!
+		if battSpan.Left < 1147 || hwSpan.Left < 1147 {
+			t.Fatalf("battW=%d: widget left right zone: batt=%+v hw=%+v", battW, battSpan, hwSpan)
+		}
+		if battSpan.Right+gap > hwSpan.Left {
+			t.Fatalf("battW=%d: order broken or overlap: batt=%+v hw=%+v", battW, battSpan, hwSpan)
+		}
+	}
+}
+
+func TestFallbackAcrossIconsOnlyWhenPreferredZoneCannotFitCompact(t *testing.T) {
+	// Very crowded right zone: centered icons extend to 1450 -> right zone [1460, 1654) = 194px.
+	// Battery (156px) occupies [1498, 1654), leaving only 28px in right zone — even compact Hardware (192px) cannot fit.
+	// Hardware should then cleanly fall back to the left zone [6, 774) without overlapping icons or Battery.
+	const (
+		minX        int32 = 6
+		usableRight int32 = 1654
+		gap         int32 = 10
+	)
+	occ := []horizSpan{{Left: 784, Right: 1450}}
+	battSpan := horizSpan{Left: 1498, Right: 1654}
+
+	bHwFull := makeTestBounds(minX, usableRight, 383, occ)
+	bHwComp := makeTestBounds(minX, usableRight, 192, occ)
+	hPos, hExt, autoComp := resolveTaskbarAxisPlacement(
+		383, 192, true,
+		bHwFull, bHwComp,
+		bHwFull.MaxX, bHwComp.MaxX,
+		"", -1, false,
+		config.WidgetAnchor{}, false,
+		[]horizSpan{battSpan}, 1.0,
+	)
+	if autoComp {
+		t.Fatalf("expected full Hardware (383px) to fit in left fallback zone, got autoComp=true (pos=%d ext=%d)", hPos, hExt)
+	}
+	if hPos+hExt+gap > 784 {
+		t.Fatalf("expected fallback Hardware to sit cleanly left of icons [784,1450), got [%d,%d)", hPos, hPos+hExt)
+	}
+}

@@ -42,9 +42,10 @@ const (
 	hotkeySlotCycleOutput = "cycle_output"
 	hotkeySlotCycleInput  = "cycle_input"
 	hotkeySlotOpenMedia   = "open_media"
-	hotkeySlotPomodoro    = "pomodoro"
-	hotkeySlotOpenStudy   = "open_study"
-	hotkeySlotStudyDND    = "study_dnd"
+	hotkeySlotPomodoro     = "pomodoro"
+	hotkeySlotOpenStudy    = "open_study"
+	hotkeySlotStudyDND     = "study_dnd"
+	hotkeySlotCycleProfile = "cycle_profile"
 )
 
 type hotkeySlotDef struct {
@@ -60,6 +61,7 @@ var hotkeySlotDefs = []hotkeySlotDef{
 	{ID: 5, Slot: hotkeySlotPomodoro},
 	{ID: 6, Slot: hotkeySlotOpenStudy},
 	{ID: 7, Slot: hotkeySlotStudyDND},
+	{ID: 8, Slot: hotkeySlotCycleProfile},
 }
 
 type hotkeyKeyEntry struct {
@@ -362,13 +364,14 @@ func (hm *HotkeyManager) Sync(hwnd uintptr, cfg config.Config) {
 	nextStatuses := make(map[string]HotkeySlotStatus, len(hotkeySlotDefs))
 
 	slotValues := map[string]string{
-		hotkeySlotMicMute:     cfg.HotkeyMicMute,
-		hotkeySlotCycleOutput: cfg.HotkeyCycleOutput,
-		hotkeySlotCycleInput:  cfg.HotkeyCycleInput,
-		hotkeySlotOpenMedia:   cfg.HotkeyOpenMedia,
-		hotkeySlotPomodoro:    cfg.HotkeyPomodoro,
-		hotkeySlotOpenStudy:   cfg.HotkeyOpenStudy,
-		hotkeySlotStudyDND:    cfg.HotkeyStudyDND,
+		hotkeySlotMicMute:      cfg.HotkeyMicMute,
+		hotkeySlotCycleOutput:  cfg.HotkeyCycleOutput,
+		hotkeySlotCycleInput:   cfg.HotkeyCycleInput,
+		hotkeySlotOpenMedia:    cfg.HotkeyOpenMedia,
+		hotkeySlotPomodoro:     cfg.HotkeyPomodoro,
+		hotkeySlotOpenStudy:    cfg.HotkeyOpenStudy,
+		hotkeySlotStudyDND:     cfg.HotkeyStudyDND,
+		hotkeySlotCycleProfile: cfg.HotkeyCycleProfile,
 	}
 
 	seenCombos := make(map[string]bool)

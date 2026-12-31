@@ -53,10 +53,17 @@
   - Dedicated **Hardware Flyout** featuring 60-sample live sparkline graphs, CPU clock/threads, RAM used/total GB, GPU power (`W`), clock (`MHz`), fan (`RPM`), VRAM used/total GB, and per-drive NVMe/SATA storage temperatures.
   - **Zero-admin sensors out of the box:** universal DXGI/D3DKMT + Windows PDH GPU Engine + NVIDIA NVML + AMD ADL for GPU/VRAM, `IOCTL_STORAGE_QUERY_PROPERTY` for NVMe/SATA SSD temps, and a **3-tier CPU temperature reader** (HWiNFO64 shared memory → optional signed **PawnIO** kernel driver with 1-click Authenticode-verified installer in standalone Settings → Windows ACPI PDH).
 - **Pomodoro & Study Hub (4th Taskbar Island):**
-  - Fourth independent Windows 11 taskbar island displaying your live **Pomodoro countdown**, current phase (`Focus` / `Short Break` / `Long Break`), and active study task without switching windows.
-  - Dedicated **Study Flyout** with Bento-Bot in **Focus mood**, circular progress ring, quick presets (`25/5 Classic`, `50/10 Deep`, `15/3 Sprint`), `+5m` extend / skip / reset controls, interactive **study task checklist**, daily focus goal, 7-day history bars, and daily streak tracking.
-  - **Study Mode (DND):** defers distracting battery toasts during focus blocks and optionally auto-mutes your microphone while studying. 100% local persistence in `%AppData%\Vylt\study.json` (zero cloud, zero account).
-- **Global Hotkeys & Click-Through Floating OSD:**
+  - Fourth independent Windows 11 taskbar island displaying your live **Pomodoro countdown**, current phase (`Focus` / `Short Break` / `Long Break`), and active study task without switching windows — 100% clean and distraction-free for non-developers.
+  - Dedicated **Study Flyout** with Bento-Bot in **Focus mood**, circular progress ring, quick presets (`25/5 Classic`, `50/10 Deep`, `15/3 Sprint`) plus **custom Focus/Break duration steppers**, `+5m` extend / skip / reset controls, **inline custom study tasks** (scrollable checklist with add, inline rename, active selection, and completion), daily focus goal, 7-day history bars, and daily streak tracking.
+  - **100% Offline Procedural Ambient Soundscapes (`Off` / `Brown Noise` / `Pink Noise` / `Rain`):** synthesized in real time in pure Go via Windows `winmm.dll` — **0 KB of bundled audio files** inside `Vylt.exe`, zero external dependencies, and instant playback during focus blocks.
+  - **Focus ↔ Media & Audio Mixer Integration:** optionally **auto-play/pause music** when focus sessions start or pause, and enable **Focus Ducking** to automatically lower the volume of distracting apps in the Windows Core Audio mixer during focus blocks.
+  - **Study Mode (DND):** defers distracting battery and CI toasts during focus blocks and optionally auto-mutes your microphone while studying. 100% local persistence in `%AppData%\Vylt\study.json` (zero cloud, zero account).
+- **Developer Mode (Opt-in, Off by Default) & 5th Dedicated GitHub Taskbar Island:**
+  - **Disabled by default:** non-programmers see only the clean Pomodoro & Study Hub with zero developer clutter and zero external GitHub requests.
+  - **5th Dedicated GitHub Taskbar Island (`GitHubWidget` + `GitHubFlyout`):** enabling **Developer Mode** unlocks a dedicated GitHub island on the Windows 11 taskbar showing live **GitHub Actions CI status**, today's commits, and open PRs — with **middle-click instant Refresh** and native Windows 11 **Toast alerts when GitHub Actions CI finishes** (automatically respecting Study Mode DND).
+  - **GitHub ↔ Pomodoro Integration:** **1-click import of open PRs & Issues** directly into your Pomodoro task checklist, a **Dev context strip** in the Study Hub, a **combined commits summary** at the end of each completed focus block, and a **unified 28-day heatmap (`Commits | Focus | All`)** switching between emerald commits, indigo focus minutes, and combined productivity with exact date tooltips.
+  - Works with a public `@username` or an optional Personal Access Token (including `gh` CLI / `gh auth token`) stored locally encrypted with **Windows DPAPI (`CryptProtectData`)**.
+- **Global Hotkeys, Quick Taskbar Profiles & Click-Through Floating OSD:**
   - System-wide configurable Windows shortcuts (`RegisterHotKey` — supports modifier combos plus modifier-free `F13–F24`, `Pause`, `ScrollLock`, `PrintScreen`, and media keys with conflict detection):
     - **Toggle Microphone Mute**
     - **Cycle Audio Output Device** (headset / speakers / monitor)
@@ -64,9 +71,11 @@
     - **Open / Close Media Panel**
     - **Start / Pause Pomodoro Timer**
     - **Open / Close Study Hub**
-  - Sleek **click-through, non-activating floating OSD pill** confirms mic mute, audio device switches, and Pomodoro state changes without ever stealing focus from fullscreen apps or games.
+    - **Cycle Taskbar Profile** (`Full` / `Study` / `Dev` / `Game`)
+  - **Quick Taskbar Profiles (`Full`, `Study`, `Dev`, `Game`):** switch which taskbar islands are visible in one click or via global hotkey to match your current workflow (with the **Dev** profile highlighting the 5th GitHub island alongside Pomodoro & Hardware when Developer Mode is active).
+  - Sleek **click-through, non-activating floating OSD pill** confirms mic mute, audio device switches, Pomodoro state changes, and taskbar profile switches without ever stealing focus from fullscreen apps or games.
 - **Smart Taskbar Alignment (UIA), Multi-Monitor & Layout Persistence:**
-  - Pure-Go Win32 **UI Automation (`IUIAutomation`)** detects real Windows 11 taskbar buttons (Widgets, Start, Search, pinned & running apps) so all four widgets automatically sit in clean open space without overlapping icons.
+  - Pure-Go Win32 **UI Automation (`IUIAutomation`)** detects real Windows 11 taskbar buttons (Widgets, Start, Search, pinned & running apps) so all active widgets (Battery, Media, Hardware, Study, and optional GitHub) automatically sit in clean open space without overlapping icons.
   - Drag any widget horizontally along primary or secondary taskbars with DPI- and resolution-resilient **per-monitor anchors**, quick position presets (`Auto` / `Left` / `Right`), **Lock position** toggle to prevent accidental drags, multi-monitor target (`Primary` / `All` / specific monitor), fullscreen auto-hide, and Explorer restart survival.
 - **In-app Native Settings (General / Visual / Alerts / System), Usability & Diagnostics:**
   - **First-run Quick Tips** card introducing gestures (dragging widgets, middle-click compact toggle, reordering cards, and Windows tray `^` overflow), dismissible in one click.
@@ -139,34 +148,38 @@ Requires Go 1.25+ on Windows (optional `windres` from MinGW/TDM-GCC to embed `as
 To build the Windows MSI installer (`Vylt-Setup.msi`, automatically bootstraps portable WiX v6 using the .NET runtime if `wix` is not on `PATH`):
 
 ```powershell
-.\installer\build-msi.ps1 -Version 1.8.0
+.\installer\build-msi.ps1 -Version 1.9.0
 ```
 
 To build the Microsoft Store MSIX bundle (`x64` + `arm64`, compiled with `-tags store` to disable external self-updates and PawnIO downloads, and use `Windows.ApplicationModel.StartupTask`):
 
 ```powershell
-.\packaging\msix\build-msix.ps1 -Version 1.8.0 -Arch both
+.\packaging\msix\build-msix.ps1 -Version 1.9.0 -Arch both
 ```
 
 ### CLI Diagnostics & Integration
 
 ```powershell
-go run . --scan         # print live wireless peripheral battery readings in terminal
-go run . --hw           # print live hardware telemetry (CPU, RAM, GPU, VRAM, SSD)
-go run . --hw --json    # print machine-readable hardware telemetry JSON snapshot
-go run . --study        # print Pomodoro & Study Hub status, active task, and daily streak
-go run . --study --json # print machine-readable Pomodoro & Study Hub JSON snapshot
-go run . --json         # print machine-readable peripheral battery JSON snapshot
-go run . --text         # print single-line battery summary (for YASB / external bars)
-go run . --diag         # list USB HID endpoints, open failures, and Bluetooth PnP/BLE devices
-go run . --diag-md      # print sanitized Markdown diagnostics report (ready for GitHub Issues)
-go run . --demo         # launch UI (or --hw/--study/--json/--text) with sample data
-go run . --quit         # cleanly close a running Vylt instance
+go run . --scan                  # print live wireless peripheral battery readings in terminal
+go run . --hw                    # print live hardware telemetry (CPU, RAM, GPU, VRAM, SSD)
+go run . --hw --json             # print machine-readable hardware telemetry JSON snapshot
+go run . --study                 # print Pomodoro & Study Hub status, active task, daily goal & streak
+go run . --study --json          # print machine-readable Pomodoro & Study Hub JSON snapshot
+go run . -github                 # print opt-in GitHub commits today, open PRs & 28-day activity
+go run . -github -json           # print machine-readable GitHub activity JSON snapshot
+go run . -github-user <user>     # configure public GitHub @username for Study Hub integration
+go run . -github-token <pat>     # store optional GitHub PAT encrypted locally via Windows DPAPI
+go run . --json                  # print machine-readable peripheral battery JSON snapshot
+go run . --text                  # print single-line battery summary (for YASB / external bars)
+go run . --diag                  # list USB HID endpoints, open failures, and Bluetooth PnP/BLE devices
+go run . --diag-md               # print sanitized Markdown diagnostics report (ready for GitHub Issues)
+go run . --demo                  # launch UI (or --hw/--study/--json/--text) with sample data
+go run . --quit                  # cleanly close a running Vylt instance
 ```
 
 ## Releases (GitHub Actions)
 
-Pushing a version tag (e.g., `git tag v1.8.0 && git push origin v1.8.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
+Pushing a version tag (e.g., `git tag v1.9.0 && git push origin v1.9.0`) automatically tests, builds `Vylt.exe`, `Vylt-Setup.msi`, and SHA-256 checksums, and publishes a GitHub Release.
 
 ## Privacy
 

@@ -322,6 +322,14 @@ func TestDemoSnapshotAndHelpers(t *testing.T) {
 	if len(ds.Last7Days) != 7 {
 		t.Fatalf("expected 7 days in DemoSnapshot, got %d", len(ds.Last7Days))
 	}
+	if len(ds.Last28Days) != 28 {
+		t.Fatalf("expected 28 days in DemoSnapshot, got %d", len(ds.Last28Days))
+	}
+	for i := 0; i < 7; i++ {
+		if ds.Last28Days[21+i] != ds.Last7Days[i] {
+			t.Fatalf("expected DemoSnapshot Last28Days[%d] to match Last7Days[%d]: got %+v vs %+v", 21+i, i, ds.Last28Days[21+i], ds.Last7Days[i])
+		}
+	}
 	if len(ds.Tasks) != 3 {
 		t.Fatalf("expected 3 tasks in DemoSnapshot, got %d", len(ds.Tasks))
 	}
@@ -388,5 +396,196 @@ func TestConcurrentAccessAndLifecycle(t *testing.T) {
 
 	if changes.Load() == 0 {
 		t.Fatalf("expected onChange to fire during concurrent operations")
+	}
+}
+
+func TestAddTaskWithLinkDeduplicationAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 5, 10, 15, 0, 0, 0, time.Local)
+
+	m := NewManager(dir)
+	m.nowFn = func() time.Time { return now }
+
+	// Add a regular task first so it becomes active.
+	regular := m.AddTask("Revisar docs", "Geral", 1)
+	if m.Snapshot().ActiveTaskID != regular.ID {
+		t.Fatalf("expected regular task active, got %s", m.Snapshot().ActiveTaskID)
+	}
+
+	// Add a linked task. Because regular is already active, active remains regular.
+	url := "https://github.com/octo/vylt/pull/42"
+	linked := m.AddTaskWithLink("Fix focus timer", "octo/vylt", 2, "#42", url)
+	if linked.ID == "" || linked.ExternalRef != "#42" || linked.ExternalURL != url {
+		t.Fatalf("unexpected linked task: %+v", linked)
+	}
+	if len(m.Snapshot().Tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(m.Snapshot().Tasks))
+	}
+
+	// Calling AddTaskWithLink again with the same ExternalURL must deduplicate and select it active.
+	dup := m.AddTaskWithLink("Fix focus timer (duplicate)", "octo/vylt", 3, "#42", url)
+	if dup.ID != linked.ID {
+		t.Fatalf("expected deduplicated task ID %s, got %s", linked.ID, dup.ID)
+	}
+	sn := m.Snapshot()
+	if len(sn.Tasks) != 2 {
+		t.Fatalf("expected still 2 tasks after dedup, got %d", len(sn.Tasks))
+	}
+	if sn.ActiveTaskID != linked.ID {
+		t.Fatalf("expected deduplicated linked task to become active, got %s", sn.ActiveTaskID)
+	}
+
+	// Reload from study.json and verify ExternalRef/ExternalURL persisted.
+	m2 := NewManager(dir)
+	m2.nowFn = func() time.Time { return now }
+	sn2 := m2.Snapshot()
+	if len(sn2.Tasks) != 2 {
+		t.Fatalf("expected 2 persisted tasks, got %d", len(sn2.Tasks))
+	}
+	if sn2.Tasks[1].ExternalRef != "#42" || sn2.Tasks[1].ExternalURL != url {
+		t.Fatalf("expected ExternalRef/ExternalURL persisted, got %+v", sn2.Tasks[1])
+	}
+	if sn2.ActiveTaskID != linked.ID {
+		t.Fatalf("expected active task %s persisted, got %s", linked.ID, sn2.ActiveTaskID)
+	}
+
+	// Once the linked task is marked done, adding the same URL again should create a new task.
+	m2.ToggleTaskDone(linked.ID)
+	reopened := m2.AddTaskWithLink("Fix focus timer follow-up", "octo/vylt", 1, "#42", url)
+	if reopened.ID == linked.ID || reopened.ID == "" {
+		t.Fatalf("expected new task after previous linked task was done, got %+v", reopened)
+	}
+	if len(m2.Snapshot().Tasks) != 3 {
+		t.Fatalf("expected 3 tasks after reopening linked URL, got %d", len(m2.Snapshot().Tasks))
+	}
+}
+
+func TestRecordFocusSessionCommitsAndPhaseCompleteEvent(t *testing.T) {
+	m := NewManager("")
+	m.playChimeFn = func(bool) {}
+
+	var events []PhaseCompleteEvent
+	m.SetOnPhaseComplete(func(e PhaseCompleteEvent) {
+		events = append(events, e)
+	})
+
+	m.ApplySettings(Settings{
+		Preset:        string(PresetCustom),
+		FocusMin:      1,
+		ShortBreakMin: 1,
+		LongBreakMin:  2,
+		Cycles:        2,
+		DailyGoal:     4,
+		AutoStartNext: true,
+		SoundEnabled:  false,
+	})
+
+	// Ignored while idle
+	m.RecordFocusSessionCommits(3, "octo/vylt")
+
+	// Start focus via ToggleStartPause from idle
+	m.ToggleStartPause()
+	// Ignored when delta <= 0
+	m.RecordFocusSessionCommits(0, "octo/vylt")
+	m.RecordFocusSessionCommits(-2, "octo/vylt")
+
+	// Record commits during active focus
+	m.RecordFocusSessionCommits(2, "octo/vylt")
+	// Pause -> commits during pause must be ignored
+	m.ToggleStartPause()
+	m.RecordFocusSessionCommits(5, "octo/other")
+	// Resume and add 1 more commit
+	m.ToggleStartPause()
+	m.RecordFocusSessionCommits(1, "octo/vylt")
+
+	// Complete focus block
+	m.mu.Lock()
+	m.remainingSec = 1
+	m.mu.Unlock()
+	m.tick()
+
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	if events[0].CompletedPhase != PhaseFocus || events[0].SessionCommits != 3 || events[0].SessionRepo != "octo/vylt" {
+		t.Fatalf("expected SessionCommits=3 SessionRepo=octo/vylt, got %+v", events[0])
+	}
+
+	// Commits recorded during break must be ignored
+	m.RecordFocusSessionCommits(4, "octo/vylt")
+
+	// Finish short break -> auto-starts next focus
+	m.mu.Lock()
+	m.remainingSec = 1
+	m.mu.Unlock()
+	m.tick()
+
+	// Complete second focus without new commits -> must be 0 and ""
+	m.mu.Lock()
+	m.remainingSec = 1
+	m.mu.Unlock()
+	m.tick()
+
+	last := events[len(events)-1]
+	if last.CompletedPhase != PhaseFocus || last.SessionCommits != 0 || last.SessionRepo != "" {
+		t.Fatalf("expected cleared session commits on next focus, got %+v", last)
+	}
+
+	// Verify Reset and StartFocus clear accumulated commits
+	m.StartFocus()
+	m.RecordFocusSessionCommits(2, "octo/vylt")
+	m.Reset()
+	m.ToggleStartPause()
+	m.mu.Lock()
+	m.remainingSec = 1
+	m.mu.Unlock()
+	m.tick()
+
+	last = events[len(events)-1]
+	if last.SessionCommits != 0 || last.SessionRepo != "" {
+		t.Fatalf("expected Reset to clear session commits, got %+v", last)
+	}
+}
+
+func TestBuildLast28DaysAndSnapshot(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.Local)
+	d := func(offsetDays int) string {
+		return now.AddDate(0, 0, offsetDays).Format(dateLayout)
+	}
+
+	h := map[string]DayRecord{
+		d(-27): {Date: d(-27), Sessions: 1, FocusMinutes: 25},
+		d(-10): {Date: d(-10), Sessions: 3, FocusMinutes: 75},
+		d(0):   {Date: d(0), Sessions: 2, FocusMinutes: 50},
+	}
+
+	days := BuildLast28Days(h, now)
+	if len(days) != 28 {
+		t.Fatalf("expected exactly 28 days, got %d", len(days))
+	}
+	if days[0].Date != d(-27) || days[27].Date != d(0) {
+		t.Fatalf("unexpected Last28Days bounds: first=%s last=%s", days[0].Date, days[27].Date)
+	}
+	if days[0].Sessions != 1 || days[0].FocusMinutes != 25 {
+		t.Fatalf("expected d(-27) populated at index 0, got %+v", days[0])
+	}
+	if days[17].Date != d(-10) || days[17].Sessions != 3 || days[17].FocusMinutes != 75 {
+		t.Fatalf("expected d(-10) populated at index 17, got %+v", days[17])
+	}
+	if days[27].Sessions != 2 || days[27].FocusMinutes != 50 {
+		t.Fatalf("expected today populated at index 27, got %+v", days[27])
+	}
+	if days[1].Sessions != 0 || days[1].FocusMinutes != 0 || days[1].Date != d(-26) {
+		t.Fatalf("expected missing day zero-filled at index 1, got %+v", days[1])
+	}
+
+	m := NewManager("")
+	m.nowFn = func() time.Time { return now }
+	sn := m.Snapshot()
+	if len(sn.Last28Days) != 28 {
+		t.Fatalf("expected Snapshot.Last28Days length 28, got %d", len(sn.Last28Days))
+	}
+	if sn.Last28Days[0].Date != d(-27) || sn.Last28Days[27].Date != d(0) {
+		t.Fatalf("unexpected Snapshot.Last28Days bounds: first=%s last=%s", sn.Last28Days[0].Date, sn.Last28Days[27].Date)
 	}
 }

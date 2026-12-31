@@ -59,6 +59,7 @@ export interface Translation {
       studyMode: string;
       studyModeOn: string;
       studyCycle: string;
+      studyCommitsBadge: string;
     };
     toasts: {
       battery: { title: string; time: string; body: string };
@@ -219,6 +220,47 @@ export interface Translation {
       weekLabel: string;
       taskbarLabel: string;
       defaultTasks: [string, string, string];
+      githubTitle: string;
+      githubHandle: string;
+      githubOptIn: string;
+      githubCiBadge: string;
+      githubCommitsToday: string;
+      githubOpenPrs: string;
+      githubAddCommit: string;
+      githubToday: string;
+      githubCommitSingular: string;
+      githubCommitPlural: string;
+      githubNoCommits: string;
+      githubHeatmapAria: string;
+      devModeLabel: string;
+      devModeOn: string;
+      devModeOff: string;
+      devModeBadge: string;
+      devModeHint: string;
+      devContextRepo: string;
+      devContextCi: string;
+      devContextImportPr: string;
+      devContextPrImported: string;
+      devContextPrTask: string;
+      devIslandBadge: string;
+      heatmapModes: {
+        commits: string;
+        focus: string;
+        all: string;
+      };
+      heatmapAriaMode: string;
+      heatmapFocusUnit: string;
+      heatmapNoFocus: string;
+      heatmapNoActivity: string;
+      ambientLabel: string;
+      ambientBadge: string;
+      ambientHint: string;
+      ambientOptions: {
+        off: string;
+        brown: string;
+        pink: string;
+        rain: string;
+      };
     };
   };
   devices: {
@@ -343,6 +385,7 @@ export const translations: Record<Lang, Translation> = {
         studyMode: 'Modo Estudo (DND)',
         studyModeOn: 'Alertas retidos',
         studyCycle: 'Ciclo 3 de 4',
+        studyCommitsBadge: '4 commits hoje',
       },
       toasts: {
         battery: {
@@ -529,7 +572,7 @@ export const translations: Record<Lang, Translation> = {
         dndLabel: 'Modo Estudo (DND)',
         dndOn: 'Ligado',
         dndOff: 'Desligado',
-        dndHint: 'Segura alertas de bateria durante o foco e mantém seu estudo sem distrações.',
+        dndHint: 'Segura alertas de bateria, ativa Focus Ducking no mixer e pode pausar/tocar sua música automaticamente.',
         flyoutTitle: 'Hub de Estudos',
         goalLabel: 'Meta diária',
         streakLabel: 'Ofensiva',
@@ -540,6 +583,47 @@ export const translations: Record<Lang, Translation> = {
           'Resumo de Biologia Celular',
           'Lista de exercícios de Física',
         ],
+        githubTitle: 'GitHub (28 dias)',
+        githubHandle: '@username',
+        githubOptIn: 'Opt-in · DPAPI',
+        githubCiBadge: 'Actions ✓',
+        githubCommitsToday: 'commits hoje',
+        githubOpenPrs: 'PRs abertos',
+        githubAddCommit: '1 Commit',
+        githubToday: 'Hoje',
+        githubCommitSingular: 'commit',
+        githubCommitPlural: 'commits',
+        githubNoCommits: 'Sem commits',
+        githubHeatmapAria: 'Mapa de contribuições dos últimos 28 dias',
+        devModeLabel: 'Modo Desenvolvedor',
+        devModeOn: 'Ligado',
+        devModeOff: 'Desligado',
+        devModeBadge: 'Opt-in · Off por padrão',
+        devModeHint: 'Libera a 5ª ilha do GitHub, alertas de Actions CI, importação de PRs e o heatmap unificado. Desligue para ver o Pomodoro 100% limpo.',
+        devContextRepo: 'vylt · main',
+        devContextCi: 'Actions CI ✓',
+        devContextImportPr: '+ Importar PR #42',
+        devContextPrImported: 'PR #42 na lista',
+        devContextPrTask: 'PR #42 · Corrigir escala DPI da barra',
+        devIslandBadge: '5ª ilha',
+        heatmapModes: {
+          commits: 'Commits',
+          focus: 'Foco',
+          all: 'Tudo',
+        },
+        heatmapAriaMode: 'Modo do heatmap de 28 dias',
+        heatmapFocusUnit: 'min foco',
+        heatmapNoFocus: 'Sem foco',
+        heatmapNoActivity: 'Sem atividade',
+        ambientLabel: 'Som ambiente',
+        ambientBadge: '0 KB · Go puro',
+        ambientHint: 'Ruído Marrom, Pink Noise e Chuva sintetizados offline via winmm.dll — 0 KB de áudio no .exe.',
+        ambientOptions: {
+          off: 'Off',
+          brown: 'Brown',
+          pink: 'Pink',
+          rain: 'Chuva',
+        },
       },
     },
     devices: {
@@ -627,6 +711,10 @@ export const translations: Record<Lang, Translation> = {
           a: 'Não. Todas as sessões Pomodoro, tarefas de estudo, metas diárias e estatísticas dos últimos 7 dias ficam 100% locais em %AppData%\\Vylt\\study.json — sem login, sem nuvem e sem telemetria.',
         },
         {
+          q: 'O Modo Desenvolvedor / GitHub é obrigatório ou envia dados pessoais?',
+          a: 'Não — o Modo Desenvolvedor vem desligado por padrão (zero chamadas externas e interface 100% limpa para quem não programa). Quando você ativa, ele libera a 5ª ilha do GitHub na barra e consulta diretamente apenas api.github.com usando seu @username público ou um Personal Access Token opcional criptografado localmente com Windows DPAPI (CryptProtectData), sem servidores intermediários.',
+        },
+        {
           q: 'Qual a diferença entre o instalador avulso e a Microsoft Store?',
           a: 'Os recursos são idênticos. A versão da Microsoft Store atualiza pelo Windows e faz zero requisições de rede; o instalador avulso (.msi/.exe) inclui auto-update verificado por SHA-256 e setup em 1 clique do PawnIO.',
         },
@@ -702,6 +790,7 @@ export const translations: Record<Lang, Translation> = {
         studyMode: 'Study Mode (DND)',
         studyModeOn: 'Alerts deferred',
         studyCycle: 'Cycle 3 of 4',
+        studyCommitsBadge: '4 commits today',
       },
       toasts: {
         battery: {
@@ -888,7 +977,7 @@ export const translations: Record<Lang, Translation> = {
         dndLabel: 'Study Mode (DND)',
         dndOn: 'ON',
         dndOff: 'OFF',
-        dndHint: 'Defers battery alerts during focus blocks so your study flow stays uninterrupted.',
+        dndHint: 'Defers battery alerts, enables Focus Ducking in the mixer, and can auto-play/pause your music.',
         flyoutTitle: 'Study Hub',
         goalLabel: 'Daily goal',
         streakLabel: 'Streak',
@@ -899,6 +988,47 @@ export const translations: Record<Lang, Translation> = {
           'Cell Biology chapter summary',
           'Physics problem set',
         ],
+        githubTitle: 'GitHub (28 days)',
+        githubHandle: '@username',
+        githubOptIn: 'Opt-in · DPAPI',
+        githubCiBadge: 'Actions ✓',
+        githubCommitsToday: 'commits today',
+        githubOpenPrs: 'open PRs',
+        githubAddCommit: '1 Commit',
+        githubToday: 'Today',
+        githubCommitSingular: 'commit',
+        githubCommitPlural: 'commits',
+        githubNoCommits: 'No commits',
+        githubHeatmapAria: '28-day contribution heatmap',
+        devModeLabel: 'Developer Mode',
+        devModeOn: 'ON',
+        devModeOff: 'OFF',
+        devModeBadge: 'Opt-in · Off by default',
+        devModeHint: 'Unlocks the 5th GitHub taskbar island, Actions CI alerts, 1-click PR import & unified heatmap. Turn off to see the 100% clean Pomodoro.',
+        devContextRepo: 'vylt · main',
+        devContextCi: 'Actions CI ✓',
+        devContextImportPr: '+ Import PR #42',
+        devContextPrImported: 'PR #42 added',
+        devContextPrTask: 'PR #42 · Fix taskbar DPI scaling',
+        devIslandBadge: '5th island',
+        heatmapModes: {
+          commits: 'Commits',
+          focus: 'Focus',
+          all: 'All',
+        },
+        heatmapAriaMode: '28-day heatmap mode',
+        heatmapFocusUnit: 'min focus',
+        heatmapNoFocus: 'No focus',
+        heatmapNoActivity: 'No activity',
+        ambientLabel: 'Ambient sound',
+        ambientBadge: '0 KB · Pure Go',
+        ambientHint: 'Brown Noise, Pink Noise & Rain synthesized offline via winmm.dll — 0 KB of audio bundled in .exe.',
+        ambientOptions: {
+          off: 'Off',
+          brown: 'Brown',
+          pink: 'Pink',
+          rain: 'Rain',
+        },
       },
     },
     devices: {
@@ -984,6 +1114,10 @@ export const translations: Record<Lang, Translation> = {
         {
           q: 'Does Pomodoro / Study Mode require an account or cloud sync?',
           a: 'No. Every Pomodoro session, study task, daily goal, and 7-day focus chart is stored 100% locally in %AppData%\\Vylt\\study.json — zero accounts, zero cloud, zero telemetry.',
+        },
+        {
+          q: 'Is Developer Mode / GitHub integration required or does it send personal data?',
+          a: 'No — Developer Mode is 100% opt-in and disabled by default (zero external requests and a completely clean Pomodoro UI for non-developers). When enabled, it unlocks the 5th GitHub taskbar island and connects directly only to api.github.com using your public @username or an optional Personal Access Token encrypted locally with Windows DPAPI (CryptProtectData), with zero intermediary servers.',
         },
         {
           q: 'What is the difference between standalone and Microsoft Store?',

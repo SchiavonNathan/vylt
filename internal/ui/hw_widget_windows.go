@@ -607,12 +607,12 @@ func (w *HardwareWidget) EnsureAboveTaskbar() {
 	}
 }
 
-func hwRenderSignature(sn hwmon.Snapshot, cfg config.Config, light bool, hovered bool, hoverMetric string, scale float32, vertical bool, draggingVis bool) string {
-	return fmt.Sprintf("%s|%v|%v|%v|%v|%v|%v|%v|%v|%v|%s|%.2f|%v|%v",
+func hwRenderSignature(sn hwmon.Snapshot, cfg config.Config, light bool, hovered bool, hoverMetric string, scale float32, vertical bool, draggingVis bool, style string) string {
+	return fmt.Sprintf("%s|%v|%v|%v|%v|%v|%v|%v|%v|%v|%s|%.2f|%v|%v|%s",
 		sn.DisplayKey(),
 		cfg.HardwareCompact, cfg.HardwareShowTemps,
 		cfg.HardwareShowCPU, cfg.HardwareShowRAM, cfg.HardwareShowGPU, cfg.HardwareShowVRAM, cfg.HardwareShowSSD,
-		light, hovered, hoverMetric, scale, vertical, draggingVis,
+		light, hovered, hoverMetric, scale, vertical, draggingVis, style,
 	)
 }
 
@@ -687,7 +687,8 @@ func (w *HardwareWidget) sync(forceRedraw bool) {
 	}
 
 	var mainEffCfg config.Config
-	syncTaskbarWindowSlot(
+	mainStyle := effectiveTaskbarRenderStyle(w.cfg, targets[0].Hwnd)
+	anyGeomChanged := syncTaskbarWindowSlot(
 		w.windowSlot(),
 		targets[0],
 		forceRedraw,
@@ -703,14 +704,14 @@ func (w *HardwareWidget) sync(forceRedraw bool) {
 			return x, y, width, height, autoComp
 		},
 		func(wasHiddenFS, geomChanged, wasVisible bool) bool {
-			sig := hwRenderSignature(sn, mainEffCfg, light, w.hovered, w.hoverMetric, w.scale, w.edge.isVertical(), w.dragging && w.dragMoved)
+			sig := hwRenderSignature(sn, mainEffCfg, light, w.hovered, w.hoverMetric, w.scale, w.edge.isVertical(), w.dragging && w.dragMoved, mainStyle)
 			if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || sig != w.lastSig {
 				w.lastSig = sig
 				return true
 			}
 			return false
 		},
-		func() { w.updateLayeredSurface(sn, mainEffCfg, light) },
+		func() { w.updateLayeredSurface(sn, mainEffCfg, light, mainStyle) },
 	)
 
 	for i := 1; i < len(targets); i++ {
@@ -719,7 +720,8 @@ func (w *HardwareWidget) sync(forceRedraw bool) {
 			continue
 		}
 		var peerEffCfg config.Config
-		syncTaskbarWindowSlot(
+		peerStyle := effectiveTaskbarRenderStyle(w.cfg, targets[i].Hwnd)
+		if syncTaskbarWindowSlot(
 			p.windowSlot(),
 			targets[i],
 			forceRedraw,
@@ -735,33 +737,38 @@ func (w *HardwareWidget) sync(forceRedraw bool) {
 				return px, py, pw, ph, pAutoComp
 			},
 			func(wasHiddenFS, geomChanged, wasVisible bool) bool {
-				sig := hwRenderSignature(sn, peerEffCfg, light, p.hovered, p.hoverMetric, p.scale, p.edge.isVertical(), p.dragging && p.dragMoved)
+				sig := hwRenderSignature(sn, peerEffCfg, light, p.hovered, p.hoverMetric, p.scale, p.edge.isVertical(), p.dragging && p.dragMoved, peerStyle)
 				if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || sig != p.lastSig {
 					p.lastSig = sig
 					return true
 				}
 				return false
 			},
-			func() { w.updatePeerSurface(p, sn, peerEffCfg, light) },
-		)
+			func() { w.updatePeerSurface(p, sn, peerEffCfg, light, peerStyle) },
+		) {
+			anyGeomChanged = true
+		}
 	}
 	w.hidePeersFrom(len(targets) - 1)
+	if anyGeomChanged {
+		coordinateLowerPriorityWidgets("hardware")
+	}
 }
 
-func (w *HardwareWidget) updateLayeredSurface(sn hwmon.Snapshot, cfg config.Config, light bool) {
+func (w *HardwareWidget) updateLayeredSurface(sn hwmon.Snapshot, cfg config.Config, light bool, style string) {
 	dragVis := w.dragging && w.dragMoved
 	presentLayeredCanvas(w.hwnd, w.curX, w.curY, w.curW, w.curH, func(c *canvas) {
-		w.slots = renderHardwareTaskbarToCanvasDrag(c, sn, cfg, light, w.scale, w.hovered, w.hoverMetric, w.edge.isVertical(), dragVis)
+		w.slots = renderHardwareTaskbarToCanvasStyled(c, sn, cfg, light, w.scale, w.hovered, w.hoverMetric, w.edge.isVertical(), dragVis, style)
 	})
 }
 
-func (w *HardwareWidget) updatePeerSurface(p *hwPeer, sn hwmon.Snapshot, cfg config.Config, light bool) {
+func (w *HardwareWidget) updatePeerSurface(p *hwPeer, sn hwmon.Snapshot, cfg config.Config, light bool, style string) {
 	if p == nil {
 		return
 	}
 	dragVis := p.dragging && p.dragMoved
 	presentLayeredCanvas(p.hwnd, p.curX, p.curY, p.curW, p.curH, func(c *canvas) {
-		p.slots = renderHardwareTaskbarToCanvasDrag(c, sn, cfg, light, p.scale, p.hovered, p.hoverMetric, p.edge.isVertical(), dragVis)
+		p.slots = renderHardwareTaskbarToCanvasStyled(c, sn, cfg, light, p.scale, p.hovered, p.hoverMetric, p.edge.isVertical(), dragVis, style)
 	})
 }
 
@@ -772,35 +779,29 @@ func renderHardwareTaskbarToCanvas(c *canvas, sn hwmon.Snapshot, cfg config.Conf
 }
 
 func renderHardwareTaskbarToCanvasDrag(c *canvas, sn hwmon.Snapshot, cfg config.Config, lightTaskbar bool, s float32, hovered bool, hoverMetric string, vertical bool, draggingVis bool) []hwMetricSlot {
+	style := resolveTaskbarRenderStyle(cfg.TaskbarStyle, false)
+	return renderHardwareTaskbarToCanvasStyled(c, sn, cfg, lightTaskbar, s, hovered, hoverMetric, vertical, draggingVis, style)
+}
+
+func renderHardwareTaskbarToCanvasStyled(c *canvas, sn hwmon.Snapshot, cfg config.Config, lightTaskbar bool, s float32, hovered bool, hoverMetric string, vertical bool, draggingVis bool, style string) []hwMetricSlot {
 	if s <= 0 {
 		s = 1.0
 	}
 	cw := float32(c.w)
 	ch := float32(c.h)
 
-	// Start with near-invisible hit surface (alpha=1 keeps mouse hit-testing crisp across the whole bar)
-	c.Clear(rgbaCol(0, 0, 0, 1))
+	drawTaskbarWidgetBackdrop(c, style, lightTaskbar, hovered, draggingVis, s, nil, vertical)
+	defer finishTaskbarWidgetCanvas(c, style, lightTaskbar, hovered, draggingVis, s)
 
-	var fg, muted, pillBg, pillBorder rgba
+	var fg, muted rgba
 	if lightTaskbar {
 		fg = rgb(22, 24, 29)
 		muted = rgb(88, 94, 108)
-		pillBg = rgbaCol(255, 255, 255, 165)
-		pillBorder = rgbaCol(24, 24, 27, 26)
 	} else {
 		fg = rgb(238, 240, 244)
 		muted = rgb(162, 168, 180)
-		pillBg = rgbaCol(255, 255, 255, 16)
-		pillBorder = rgbaCol(255, 255, 255, 26)
 	}
 	_ = hoverMetric
-
-	if draggingVis {
-		drawTaskbarDragFrame(c, lightTaskbar, s)
-	} else if hovered {
-		c.FillRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, pillBg)
-		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, pillBorder)
-	}
 
 	slots := buildHwSlots(sn, cfg)
 	tbFont := "Segoe UI"
@@ -1277,7 +1278,7 @@ func (w *HardwareWidget) handleMainDragMove() {
 		if w.autoCompact {
 			effCfg.HardwareCompact = true
 		}
-		w.updateLayeredSurface(w.hwMgr.Snapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg))
+		w.updateLayeredSurface(w.hwMgr.Snapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg), effectiveTaskbarRenderStyle(w.cfg, w.taskbarHwnd))
 	}
 }
 
@@ -1290,6 +1291,6 @@ func (w *HardwareWidget) handlePeerDragMove(p *hwPeer) {
 		if p.autoCompact {
 			effCfg.HardwareCompact = true
 		}
-		w.updatePeerSurface(p, w.hwMgr.Snapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg))
+		w.updatePeerSurface(p, w.hwMgr.Snapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg), effectiveTaskbarRenderStyle(w.cfg, p.taskbarHwnd))
 	}
 }

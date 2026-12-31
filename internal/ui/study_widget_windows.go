@@ -30,6 +30,7 @@ const (
 	cmdStudyResetPos     = 4011
 	cmdStudyLockPos      = 4012
 	cmdStudyHide         = 4013
+	cmdStudyDevMode      = 4014
 )
 
 // studyPhaseColor returns the semantic accent color for the Pomodoro phase & running state:
@@ -159,6 +160,7 @@ type StudyWidget struct {
 	onToggleFlyout     func(anchorX, anchorY int32, monH uintptr)
 	onToggleStartPause func()
 	onPresetSelected   func(presetID string)
+	onToggleDevMode    func()
 
 	scale       float32
 	hovered     bool
@@ -609,9 +611,9 @@ func (w *StudyWidget) EnsureAboveTaskbar() {
 	}
 }
 
-func studyRenderSignature(sn study.Snapshot, cfg config.Config, light bool, hovered bool, scale float32, vertical bool, draggingVis bool) string {
-	return fmt.Sprintf("%s|%v|%v|%v|%.2f|%v|%v|%s",
-		sn.DisplayKey(), cfg.StudyCompact, light, hovered, scale, vertical, draggingVis, string(i18n.Current()),
+func studyRenderSignature(sn study.Snapshot, cfg config.Config, light bool, hovered bool, scale float32, vertical bool, draggingVis bool, style string) string {
+	return fmt.Sprintf("%s|%v|%v|%v|%.2f|%v|%v|%s|%s",
+		sn.DisplayKey(), cfg.StudyCompact, light, hovered, scale, vertical, draggingVis, string(i18n.Current()), style,
 	)
 }
 
@@ -679,7 +681,8 @@ func (w *StudyWidget) sync(forceRedraw bool) {
 	}
 
 	var mainEffCfg config.Config
-	syncTaskbarWindowSlot(
+	mainStyle := effectiveTaskbarRenderStyle(w.cfg, targets[0].Hwnd)
+	anyGeomChanged := syncTaskbarWindowSlot(
 		w.windowSlot(),
 		targets[0],
 		forceRedraw,
@@ -695,14 +698,14 @@ func (w *StudyWidget) sync(forceRedraw bool) {
 			return x, y, width, height, autoComp
 		},
 		func(wasHiddenFS, geomChanged, wasVisible bool) bool {
-			sig := studyRenderSignature(sn, mainEffCfg, light, w.hovered, w.scale, w.edge.isVertical(), w.dragging && w.dragMoved)
+			sig := studyRenderSignature(sn, mainEffCfg, light, w.hovered, w.scale, w.edge.isVertical(), w.dragging && w.dragMoved, mainStyle)
 			if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || sig != w.lastSig {
 				w.lastSig = sig
 				return true
 			}
 			return false
 		},
-		func() { w.updateLayeredSurface(sn, mainEffCfg, light) },
+		func() { w.updateLayeredSurface(sn, mainEffCfg, light, mainStyle) },
 	)
 
 	for i := 1; i < len(targets); i++ {
@@ -711,7 +714,8 @@ func (w *StudyWidget) sync(forceRedraw bool) {
 			continue
 		}
 		var peerEffCfg config.Config
-		syncTaskbarWindowSlot(
+		peerStyle := effectiveTaskbarRenderStyle(w.cfg, targets[i].Hwnd)
+		if syncTaskbarWindowSlot(
 			p.windowSlot(),
 			targets[i],
 			forceRedraw,
@@ -727,33 +731,38 @@ func (w *StudyWidget) sync(forceRedraw bool) {
 				return px, py, pw, ph, pAutoComp
 			},
 			func(wasHiddenFS, geomChanged, wasVisible bool) bool {
-				sig := studyRenderSignature(sn, peerEffCfg, light, p.hovered, p.scale, p.edge.isVertical(), p.dragging && p.dragMoved)
+				sig := studyRenderSignature(sn, peerEffCfg, light, p.hovered, p.scale, p.edge.isVertical(), p.dragging && p.dragMoved, peerStyle)
 				if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || sig != p.lastSig {
 					p.lastSig = sig
 					return true
 				}
 				return false
 			},
-			func() { w.updatePeerSurface(p, sn, peerEffCfg, light) },
-		)
+			func() { w.updatePeerSurface(p, sn, peerEffCfg, light, peerStyle) },
+		) {
+			anyGeomChanged = true
+		}
 	}
 	w.hidePeersFrom(len(targets) - 1)
+	if anyGeomChanged {
+		coordinateLowerPriorityWidgets("study")
+	}
 }
 
-func (w *StudyWidget) updateLayeredSurface(sn study.Snapshot, cfg config.Config, light bool) {
+func (w *StudyWidget) updateLayeredSurface(sn study.Snapshot, cfg config.Config, light bool, style string) {
 	dragVis := w.dragging && w.dragMoved
 	presentLayeredCanvas(w.hwnd, w.curX, w.curY, w.curW, w.curH, func(c *canvas) {
-		renderStudyTaskbarToCanvasDrag(c, sn, cfg, light, w.scale, w.hovered, w.edge.isVertical(), dragVis)
+		renderStudyTaskbarToCanvasStyled(c, sn, cfg, light, w.scale, w.hovered, w.edge.isVertical(), dragVis, style)
 	})
 }
 
-func (w *StudyWidget) updatePeerSurface(p *studyPeer, sn study.Snapshot, cfg config.Config, light bool) {
+func (w *StudyWidget) updatePeerSurface(p *studyPeer, sn study.Snapshot, cfg config.Config, light bool, style string) {
 	if p == nil {
 		return
 	}
 	dragVis := p.dragging && p.dragMoved
 	presentLayeredCanvas(p.hwnd, p.curX, p.curY, p.curW, p.curH, func(c *canvas) {
-		renderStudyTaskbarToCanvasDrag(c, sn, cfg, light, p.scale, p.hovered, p.edge.isVertical(), dragVis)
+		renderStudyTaskbarToCanvasStyled(c, sn, cfg, light, p.scale, p.hovered, p.edge.isVertical(), dragVis, style)
 	})
 }
 
@@ -763,32 +772,27 @@ func renderStudyTaskbarToCanvas(c *canvas, sn study.Snapshot, cfg config.Config,
 }
 
 func renderStudyTaskbarToCanvasDrag(c *canvas, sn study.Snapshot, cfg config.Config, lightTaskbar bool, s float32, hovered bool, vertical bool, draggingVis bool) {
+	style := resolveTaskbarRenderStyle(cfg.TaskbarStyle, false)
+	renderStudyTaskbarToCanvasStyled(c, sn, cfg, lightTaskbar, s, hovered, vertical, draggingVis, style)
+}
+
+func renderStudyTaskbarToCanvasStyled(c *canvas, sn study.Snapshot, cfg config.Config, lightTaskbar bool, s float32, hovered bool, vertical bool, draggingVis bool, style string) {
 	if s <= 0 {
 		s = 1.0
 	}
 	cw := float32(c.w)
 	ch := float32(c.h)
 
-	c.Clear(rgbaCol(0, 0, 0, 1))
+	drawTaskbarWidgetBackdrop(c, style, lightTaskbar, hovered, draggingVis, s, nil, vertical)
+	defer finishTaskbarWidgetCanvas(c, style, lightTaskbar, hovered, draggingVis, s)
 
-	var fg, pillBg, pillBorder, trackCol rgba
+	var fg, trackCol rgba
 	if lightTaskbar {
 		fg = rgb(22, 24, 29)
-		pillBg = rgbaCol(255, 255, 255, 165)
-		pillBorder = rgbaCol(24, 24, 27, 26)
 		trackCol = rgbaCol(24, 24, 27, 36)
 	} else {
 		fg = rgb(238, 240, 244)
-		pillBg = rgbaCol(255, 255, 255, 16)
-		pillBorder = rgbaCol(255, 255, 255, 26)
 		trackCol = rgbaCol(255, 255, 255, 42)
-	}
-
-	if draggingVis {
-		drawTaskbarDragFrame(c, lightTaskbar, s)
-	} else if hovered {
-		c.FillRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, pillBg)
-		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, pillBorder)
 	}
 
 	accent := studyPhaseColor(sn, lightTaskbar)
@@ -926,6 +930,7 @@ func (w *StudyWidget) showContextMenu(hwnd uintptr) {
 	}
 
 	appendTo(menu, chk(c.StudyCompact), cmdStudyCompact, tr.StudyCompactLabel)
+	appendTo(menu, chk(c.DevMode), cmdStudyDevMode, tr.DevModeLabel)
 	appendTo(menu, mfSeparator, 0, "")
 
 	if posMenu, _, _ := procCreatePopupMenu.Call(); posMenu != 0 {
@@ -971,6 +976,12 @@ func (w *StudyWidget) showContextMenu(hwnd uintptr) {
 		w.selectPreset(string(study.PresetSprint))
 	case cmdStudyCompact:
 		w.ToggleCompact()
+	case cmdStudyDevMode:
+		if w.onToggleDevMode != nil {
+			w.onToggleDevMode()
+		} else if w.cfg != nil {
+			_ = w.cfg.SetDevMode(!c.DevMode)
+		}
 	case cmdStudyPosAuto:
 		w.SetPositionPreset("")
 	case cmdStudyPosLeft:
@@ -1225,7 +1236,7 @@ func (w *StudyWidget) handleMainDragMove() {
 		if w.autoCompact {
 			effCfg.StudyCompact = true
 		}
-		w.updateLayeredSurface(w.currentSnapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg))
+		w.updateLayeredSurface(w.currentSnapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg), effectiveTaskbarRenderStyle(w.cfg, w.taskbarHwnd))
 	}
 }
 
@@ -1238,6 +1249,6 @@ func (w *StudyWidget) handlePeerDragMove(p *studyPeer) {
 		if p.autoCompact {
 			effCfg.StudyCompact = true
 		}
-		w.updatePeerSurface(p, w.currentSnapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg))
+		w.updatePeerSurface(p, w.currentSnapshot(), effCfg, isEffectiveTaskbarLightTheme(w.cfg), effectiveTaskbarRenderStyle(w.cfg, p.taskbarHwnd))
 	}
 }

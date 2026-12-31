@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -85,10 +86,18 @@ type Manager struct {
 	lastSkipTrackKey  string
 	fastPollUntil     time.Time
 
-	volWakeCh chan struct{}
-	cmdCh     chan mediaCmd
-	stopCh    chan struct{}
-	once      sync.Once
+	volWakeCh   chan struct{}
+	meterWakeCh chan struct{}
+	cmdCh       chan mediaCmd
+	stopCh      chan struct{}
+	once        sync.Once
+
+	// Real-time Core Audio peak meter values (0.0..1.0), updated at ~13 Hz only while needed.
+	peakOutBits atomic.Uint32
+	peakOutOK   atomic.Bool
+	peakMicBits atomic.Uint32
+	peakMicOK   atomic.Bool
+	micMeterOn  atomic.Bool
 }
 
 func NewManager() *Manager {
@@ -96,8 +105,79 @@ func NewManager() *Manager {
 		pendingAppVol:   make(map[string]float32),
 		lastAppVolSetAt: make(map[string]time.Time),
 		volWakeCh:       make(chan struct{}, 1),
+		meterWakeCh:     make(chan struct{}, 1),
 		cmdCh:           make(chan mediaCmd, 16),
 		stopCh:          make(chan struct{}),
+	}
+}
+
+// OutputPeak returns the latest real-time audio output peak (0.0..1.0) from Core Audio IAudioMeterInformation.
+func (m *Manager) OutputPeak() (float32, bool) {
+	if m == nil {
+		return 0, false
+	}
+	if m.isDemo() {
+		sn := m.Snapshot()
+		if sn.Active != nil && sn.Active.Status == StatusPlaying && !sn.Muted {
+			t := float64(time.Now().UnixMilli()) / 240.0
+			v := float32(0.38 + 0.30*math.Sin(t) + 0.16*math.Sin(t*2.3+0.7))
+			if v < 0.05 {
+				v = 0.05
+			}
+			if v > 1 {
+				v = 1
+			}
+			return v, true
+		}
+		return 0, false
+	}
+	if !m.peakOutOK.Load() {
+		return 0, false
+	}
+	return math.Float32frombits(m.peakOutBits.Load()), true
+}
+
+// MicPeak returns the latest real-time microphone capture peak (0.0..1.0) from Core Audio IAudioMeterInformation.
+func (m *Manager) MicPeak() (float32, bool) {
+	if m == nil {
+		return 0, false
+	}
+	if m.isDemo() {
+		sn := m.Snapshot()
+		if sn.MicMuted {
+			return 0, true
+		}
+		t := float64(time.Now().UnixMilli()) / 190.0
+		v := float32(0.24 + 0.22*math.Sin(t) + 0.14*math.Sin(t*2.7+1.1))
+		if v < 0.02 {
+			v = 0.02
+		}
+		if v > 1 {
+			v = 1
+		}
+		return v, true
+	}
+	if !m.peakMicOK.Load() {
+		return 0, false
+	}
+	return math.Float32frombits(m.peakMicBits.Load()), true
+}
+
+// SetMicMeterActive enables or disables high-frequency microphone peak polling (used when the Mic drawer is open).
+func (m *Manager) SetMicMeterActive(active bool) {
+	if m == nil {
+		return
+	}
+	prev := m.micMeterOn.Swap(active)
+	if prev != active {
+		if !active {
+			m.peakMicBits.Store(0)
+			m.peakMicOK.Store(false)
+		}
+		select {
+		case m.meterWakeCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -398,15 +478,54 @@ func (m *Manager) SetOutput(outputID string) {
 
 // CycleOutput switches the Windows default audio output to the next active output in deterministic order.
 func (m *Manager) CycleOutput() (AudioOutput, bool) {
+	return m.CycleOutputFiltered(nil, nil)
+}
+
+// CycleOutputFiltered switches the Windows default audio output respecting user-favorited and hidden outputs:
+//   - If at least 2 active outputs are favorited, cycles exclusively among favorited outputs.
+//   - If 1 active output is favorited and it is not currently default, switches directly to it.
+//   - Otherwise, excludes hidden outputs and cycles among the remaining visible outputs.
+func (m *Manager) CycleOutputFiltered(favorites, hidden map[string]bool) (AudioOutput, bool) {
 	sn := m.Snapshot()
-	if len(sn.Outputs) < 2 {
-		if len(sn.Outputs) == 1 {
-			return sn.Outputs[0], false
+	if len(sn.Outputs) == 0 {
+		return AudioOutput{}, false
+	}
+
+	var favPool []AudioOutput
+	var visPool []AudioOutput
+	for _, o := range sn.Outputs {
+		if favorites[o.ID] {
+			favPool = append(favPool, o)
+		}
+		if !hidden[o.ID] {
+			visPool = append(visPool, o)
+		}
+	}
+
+	var pool []AudioOutput
+	switch {
+	case len(favPool) >= 2:
+		pool = favPool
+	case len(favPool) == 1 && favPool[0].ID != sn.OutputID && !favPool[0].IsDefault:
+		m.SetOutput(favPool[0].ID)
+		return favPool[0], true
+	case len(visPool) >= 2:
+		pool = visPool
+	case len(visPool) == 1 && visPool[0].ID != sn.OutputID && !visPool[0].IsDefault:
+		m.SetOutput(visPool[0].ID)
+		return visPool[0], true
+	default:
+		pool = sn.Outputs
+	}
+
+	if len(pool) < 2 {
+		if len(pool) == 1 {
+			return pool[0], false
 		}
 		return AudioOutput{}, false
 	}
-	ordered := make([]AudioOutput, len(sn.Outputs))
-	copy(ordered, sn.Outputs)
+	ordered := make([]AudioOutput, len(pool))
+	copy(ordered, pool)
 	sort.Slice(ordered, func(i, j int) bool {
 		li := strings.ToLower(ordered[i].ShortName)
 		lj := strings.ToLower(ordered[j].ShortName)
@@ -841,8 +960,77 @@ func (m *Manager) runLoop() {
 	}
 	defer stopFastTimer()
 
+	var meterTicker *time.Ticker
+	var meterC <-chan time.Time
+	stopMeterTicker := func() {
+		if meterTicker != nil {
+			meterTicker.Stop()
+			meterTicker = nil
+		}
+		meterC = nil
+	}
+	syncMeterTicker := func() {
+		if m.isDemo() {
+			stopMeterTicker()
+			return
+		}
+		m.mu.RLock()
+		playing := m.snap.Active != nil && m.snap.Active.Status == StatusPlaying && !m.snap.Muted
+		m.mu.RUnlock()
+		wantMic := m.micMeterOn.Load()
+		if playing || wantMic {
+			if meterTicker == nil {
+				meterTicker = time.NewTicker(75 * time.Millisecond)
+				meterC = meterTicker.C
+			}
+		} else {
+			stopMeterTicker()
+			m.peakOutBits.Store(0)
+			m.peakOutOK.Store(false)
+			m.peakMicBits.Store(0)
+			m.peakMicOK.Store(false)
+		}
+	}
+	sampleMeters := func() {
+		if m.isDemo() {
+			return
+		}
+		m.mu.RLock()
+		playing := m.snap.Active != nil && m.snap.Active.Status == StatusPlaying && !m.snap.Muted
+		micMuted := m.snap.MicMuted
+		m.mu.RUnlock()
+
+		if playing {
+			if p, ok := epCache.readPeak(); ok {
+				m.peakOutBits.Store(math.Float32bits(p))
+				m.peakOutOK.Store(true)
+			} else {
+				m.peakOutBits.Store(0)
+				m.peakOutOK.Store(false)
+			}
+		} else {
+			m.peakOutBits.Store(0)
+			m.peakOutOK.Store(false)
+		}
+
+		if m.micMeterOn.Load() {
+			if micMuted {
+				m.peakMicBits.Store(0)
+				m.peakMicOK.Store(true)
+			} else if p, ok := micCache.readPeak(); ok {
+				m.peakMicBits.Store(math.Float32bits(p))
+				m.peakMicOK.Store(true)
+			} else {
+				m.peakMicBits.Store(0)
+				m.peakMicOK.Store(false)
+			}
+		}
+	}
+	defer stopMeterTicker()
+
 	pollOnce()
 	armFastPoll()
+	syncMeterTicker()
 
 	ticker := time.NewTicker(1000 * time.Millisecond)
 	defer ticker.Stop()
@@ -853,15 +1041,24 @@ func (m *Manager) runLoop() {
 			return
 		case <-m.volWakeCh:
 			flushPendingVolumes()
+		case <-m.meterWakeCh:
+			syncMeterTicker()
+			if meterC != nil {
+				sampleMeters()
+			}
+		case <-meterC:
+			sampleMeters()
 		case <-fastC:
 			fastC = nil
 			flushPendingVolumes()
 			pollOnce()
 			armFastPoll()
+			syncMeterTicker()
 		case <-ticker.C:
 			flushPendingVolumes()
 			pollOnce()
 			armFastPoll()
+			syncMeterTicker()
 		case cmd := <-m.cmdCh:
 			flushPendingVolumes()
 			switch cmd.kind {
@@ -912,6 +1109,7 @@ func (m *Manager) runLoop() {
 			flushPendingVolumes()
 			pollOnce()
 			armFastPoll()
+			syncMeterTicker()
 		}
 	}
 }

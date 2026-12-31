@@ -178,6 +178,7 @@ type widgetPeer struct {
 	curY          int32
 	curW          int32
 	curH          int32
+	lastStyle     string
 }
 
 func (p *widgetPeer) windowSlot() taskbarWindowSlot {
@@ -245,6 +246,7 @@ type TaskbarWidget struct {
 	curH          int32
 	animTick      int
 	animRunning   bool
+	lastStyle     string
 
 	// Plug-in celebration state: detects discharging/sleeping -> charging transitions
 	lastDevStates  map[string]battery.ChargeState
@@ -1306,7 +1308,8 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 	}
 
 	// Slot 0 uses the primary widget window (w.hwnd)
-	syncTaskbarWindowSlot(
+	mainStyle := effectiveTaskbarRenderStyle(w.cfg, targets[0].Hwnd)
+	anyGeomChanged := syncTaskbarWindowSlot(
 		w.windowSlot(),
 		targets[0],
 		forceRedraw,
@@ -1318,7 +1321,13 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 			}
 			return layoutBarWindow(t, newScale, t0SavedX, t0HasSaved)
 		},
-		nil,
+		func(wasHiddenFS, geomChanged, wasVisible bool) bool {
+			if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || mainStyle != w.lastStyle {
+				w.lastStyle = mainStyle
+				return true
+			}
+			return false
+		},
 		w.updateLayeredSurface,
 	)
 
@@ -1328,7 +1337,8 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 		if p.hwnd == 0 {
 			continue
 		}
-		syncTaskbarWindowSlot(
+		peerStyle := effectiveTaskbarRenderStyle(w.cfg, targets[i].Hwnd)
+		if syncTaskbarWindowSlot(
 			p.windowSlot(),
 			targets[i],
 			forceRedraw,
@@ -1340,12 +1350,23 @@ func (w *TaskbarWidget) sync(forceRedraw bool) {
 				}
 				return layoutBarWindow(t, newScale, pSavedX, pHasSaved)
 			},
-			nil,
+			func(wasHiddenFS, geomChanged, wasVisible bool) bool {
+				if forceRedraw || wasHiddenFS || geomChanged || !wasVisible || peerStyle != p.lastStyle {
+					p.lastStyle = peerStyle
+					return true
+				}
+				return false
+			},
 			func() { w.updatePeerSurface(p, devices) },
-		)
+		) {
+			anyGeomChanged = true
+		}
 	}
 	w.hidePeersFrom(len(targets) - 1)
 	w.syncAnimTimer()
+	if anyGeomChanged {
+		coordinateLowerPriorityWidgets("battery")
+	}
 }
 
 func (w *TaskbarWidget) updatePeerSurfaces() {
@@ -1364,8 +1385,10 @@ func (w *TaskbarWidget) updatePeerSurface(p *widgetPeer, devices []battery.Devic
 	light := isEffectiveTaskbarLightTheme(w.cfg)
 	compact := w.isCompact() || p.autoCompact
 	draggingVis := p.dragging && p.dragMoved
+	style := effectiveTaskbarRenderStyle(w.cfg, p.taskbarHwnd)
+	p.lastStyle = style
 	presentLayeredCanvas(p.hwnd, p.curX, p.curY, p.curW, p.curH, func(c *canvas) {
-		w.renderToCanvasFullDrag(c, devices, light, compact, p.scale, p.hovered, p.hoverOnLogo, p.hoverOnDevice, p.edge.isVertical(), draggingVis)
+		w.renderToCanvasStyled(c, devices, light, compact, p.scale, p.hovered, p.hoverOnLogo, p.hoverOnDevice, p.edge.isVertical(), draggingVis, style)
 	})
 }
 
@@ -1381,8 +1404,10 @@ func (w *TaskbarWidget) updateLayeredSurface() {
 	light := isEffectiveTaskbarLightTheme(w.cfg)
 	compact := w.isCompact() || w.autoCompact
 	draggingVis := w.dragging && w.dragMoved
+	style := effectiveTaskbarRenderStyle(w.cfg, w.taskbarHwnd)
+	w.lastStyle = style
 	presentLayeredCanvas(w.hwnd, w.curX, w.curY, w.curW, w.curH, func(c *canvas) {
-		w.renderToCanvasFullDrag(c, devices, light, compact, w.scale, w.hovered, w.hoverOnLogo, w.hoverOnDevice, w.edge.isVertical(), draggingVis)
+		w.renderToCanvasStyled(c, devices, light, compact, w.scale, w.hovered, w.hoverOnLogo, w.hoverOnDevice, w.edge.isVertical(), draggingVis, style)
 	})
 }
 
@@ -1416,6 +1441,11 @@ func (w *TaskbarWidget) renderToCanvasFull(c *canvas, devices []battery.DeviceBa
 }
 
 func (w *TaskbarWidget) renderToCanvasFullDrag(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool, s float32, hovered bool, hoverOnLogo bool, hoverOnDevice bool, vertical bool, draggingVis bool) {
+	style := effectiveTaskbarRenderStyle(w.cfg, w.taskbarHwnd)
+	w.renderToCanvasStyled(c, devices, lightTaskbar, compact, s, hovered, hoverOnLogo, hoverOnDevice, vertical, draggingVis, style)
+}
+
+func (w *TaskbarWidget) renderToCanvasStyled(c *canvas, devices []battery.DeviceBattery, lightTaskbar bool, compact bool, s float32, hovered bool, hoverOnLogo bool, hoverOnDevice bool, vertical bool, draggingVis bool, style string) {
 	if s <= 0 {
 		s = 1.0
 	}
@@ -1429,27 +1459,9 @@ func (w *TaskbarWidget) renderToCanvasFullDrag(c *canvas, devices []battery.Devi
 	muted := pal.muted
 	accent := pal.accent
 	fullGreen := pal.success
-	hitAlpha := rgbaCol(255, 255, 255, 1) // 1/255 alpha keeps transparent surface clickable with ZERO visible box
-	if lightTaskbar {
-		hitAlpha = rgbaCol(0, 0, 0, 1)
-	}
 
-	c.Clear(rgbaCol(0, 0, 0, 0))
-	c.FillRect(0, 0, cw, ch, hitAlpha)
-
-	// Elevated accent frame while dragging, or subtle hover glass pill matching MediaWidget
-	if draggingVis {
-		drawTaskbarDragFrame(c, lightTaskbar, s)
-	} else if hovered {
-		bgHover := rgbaCol(255, 255, 255, 20)
-		bdrHover := rgbaCol(255, 255, 255, 34)
-		if lightTaskbar {
-			bgHover = rgbaCol(255, 255, 255, 165)
-			bdrHover = rgbaCol(148, 163, 184, 130)
-		}
-		c.FillRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, bgHover)
-		c.StrokeRoundedRect(0.5, 0.5, cw-1, ch-1, 8*s, 1*s, bdrHover)
-	}
+	drawTaskbarWidgetBackdrop(c, style, lightTaskbar, hovered, draggingVis, s, nil, vertical)
+	defer finishTaskbarWidgetCanvas(c, style, lightTaskbar, hovered, draggingVis, s)
 
 	sepCol := rgbaCol(255, 255, 255, 34)
 	if lightTaskbar {

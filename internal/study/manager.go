@@ -30,6 +30,9 @@ type Manager struct {
 	updatedAt    time.Time
 	taskSeq      uint64
 
+	focusSessionCommits int
+	focusSessionRepo    string
+
 	demoMode        bool
 	onChange        func()
 	onPhaseComplete func(PhaseCompleteEvent)
@@ -185,6 +188,8 @@ func (m *Manager) ToggleStartPause() {
 		m.totalSec = m.settings.FocusMin * 60
 		m.remainingSec = m.totalSec
 		m.running = true
+		m.focusSessionCommits = 0
+		m.focusSessionRepo = ""
 	} else if m.running {
 		m.running = false
 	} else {
@@ -208,6 +213,8 @@ func (m *Manager) StartFocus() {
 	m.totalSec = m.settings.FocusMin * 60
 	m.remainingSec = m.totalSec
 	m.running = true
+	m.focusSessionCommits = 0
+	m.focusSessionRepo = ""
 	m.updatedAt = m.now()
 	cb := m.onChange
 	m.mu.Unlock()
@@ -253,6 +260,8 @@ func (m *Manager) Reset() {
 	m.running = false
 	m.totalSec = m.settings.FocusMin * 60
 	m.remainingSec = m.totalSec
+	m.focusSessionCommits = 0
+	m.focusSessionRepo = ""
 	m.updatedAt = m.now()
 	cb := m.onChange
 	m.mu.Unlock()
@@ -314,6 +323,8 @@ func (m *Manager) ExtendFocus(minutes int) {
 		m.totalSec = addSec
 		m.remainingSec = addSec
 		m.running = true
+		m.focusSessionCommits = 0
+		m.focusSessionRepo = ""
 	}
 	m.updatedAt = m.now()
 	cb := m.onChange
@@ -387,10 +398,119 @@ func (m *Manager) SetAutoStart(enabled bool) {
 	}
 }
 
+// SetCustomDurations applies custom focus (5..120 min) and short break (1..60 min) durations,
+// switches the active preset to PresetCustom, and updates RemainingSec/TotalSec when idle
+// or paused at the beginning of a phase.
+func (m *Manager) SetCustomDurations(focusMin, shortBreakMin int) {
+	if focusMin < 5 {
+		focusMin = 5
+	} else if focusMin > 120 {
+		focusMin = 120
+	}
+	if shortBreakMin < 1 {
+		shortBreakMin = 1
+	} else if shortBreakMin > 60 {
+		shortBreakMin = 60
+	}
+
+	m.mu.Lock()
+	m.settings.Preset = string(PresetCustom)
+	m.settings.FocusMin = focusMin
+	m.settings.ShortBreakMin = shortBreakMin
+	if m.phase == PhaseIdle {
+		m.totalSec = focusMin * 60
+		m.remainingSec = m.totalSec
+	} else if !m.running && m.remainingSec == m.totalSec {
+		switch m.phase {
+		case PhaseFocus:
+			m.totalSec = focusMin * 60
+			m.remainingSec = m.totalSec
+		case PhaseShortBreak:
+			m.totalSec = shortBreakMin * 60
+			m.remainingSec = m.totalSec
+		}
+	}
+	m.updatedAt = m.now()
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// SetAmbient configures the procedural ambient sound mode and volume (0..100).
+func (m *Manager) SetAmbient(mode string, volumePct int) {
+	mode = NormalizeAmbientMode(mode)
+	if volumePct < 0 {
+		volumePct = 0
+	} else if volumePct > 100 {
+		volumePct = 100
+	}
+
+	m.mu.Lock()
+	m.settings.AmbientMode = mode
+	m.settings.AmbientVolume = volumePct
+	m.updatedAt = m.now()
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// SetAutoMedia enables or disables automatic media control with focus transitions.
+func (m *Manager) SetAutoMedia(enabled bool) {
+	m.mu.Lock()
+	m.settings.AutoMedia = enabled
+	m.updatedAt = m.now()
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// SetFocusDucking enables or disables lowering background audio during focus sessions.
+func (m *Manager) SetFocusDucking(enabled bool) {
+	m.mu.Lock()
+	m.settings.FocusDucking = enabled
+	m.updatedAt = m.now()
+	cb := m.onChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// RecordFocusSessionCommits accumulates commits recorded during an active focus session.
+func (m *Manager) RecordFocusSessionCommits(delta int, repo string) {
+	if m == nil || delta <= 0 {
+		return
+	}
+	repo = strings.TrimSpace(repo)
+	m.mu.Lock()
+	if m.phase == PhaseFocus && m.running {
+		m.focusSessionCommits += delta
+		if repo != "" {
+			m.focusSessionRepo = repo
+		}
+	}
+	m.mu.Unlock()
+}
+
 // AddTask appends a new study task, activates it if no task is active, and persists state.
 func (m *Manager) AddTask(title, subject string, estPomodoros int) Task {
+	return m.AddTaskWithLink(title, subject, estPomodoros, "", "")
+}
+
+// AddTaskWithLink appends a new study task optionally linked to an external reference/URL.
+// If externalURL is non-empty and an undone task with the same ExternalURL already exists,
+// that task is selected as active and returned without creating a duplicate.
+func (m *Manager) AddTaskWithLink(title, subject string, estPomodoros int, externalRef, externalURL string) Task {
 	title = strings.TrimSpace(title)
 	subject = strings.TrimSpace(subject)
+	externalRef = strings.TrimSpace(externalRef)
+	externalURL = strings.TrimSpace(externalURL)
 	if title == "" {
 		return Task{}
 	}
@@ -400,11 +520,31 @@ func (m *Manager) AddTask(title, subject string, estPomodoros int) Task {
 
 	m.mu.Lock()
 	now := m.now()
+	if externalURL != "" {
+		for _, existing := range m.tasks {
+			if !existing.Done && existing.ExternalURL == externalURL {
+				m.activeTaskID = existing.ID
+				m.updatedAt = now
+				st := m.cloneStateLocked()
+				cb := m.onChange
+				m.mu.Unlock()
+
+				m.persistState(st)
+				if cb != nil {
+					cb()
+				}
+				return existing
+			}
+		}
+	}
+
 	m.taskSeq++
 	task := Task{
 		ID:            fmt.Sprintf("task-%d-%d", now.UnixNano(), m.taskSeq),
 		Title:         title,
 		Subject:       subject,
+		ExternalRef:   externalRef,
+		ExternalURL:   externalURL,
 		Done:          false,
 		PomodorosDone: 0,
 		PomodorosEst:  estPomodoros,
@@ -478,6 +618,33 @@ func (m *Manager) SetActiveTask(id string) {
 	if cb != nil {
 		cb()
 	}
+}
+
+// RenameTask updates a task's title after trimming whitespace and persists state atomically.
+// Returns false if newTitle is empty or the task ID is not found.
+func (m *Manager) RenameTask(id, newTitle string) bool {
+	newTitle = strings.TrimSpace(newTitle)
+	if newTitle == "" {
+		return false
+	}
+
+	m.mu.Lock()
+	idx := m.findTaskIndexLocked(id)
+	if idx < 0 {
+		m.mu.Unlock()
+		return false
+	}
+	m.tasks[idx].Title = newTitle
+	m.updatedAt = m.now()
+	st := m.cloneStateLocked()
+	cb := m.onChange
+	m.mu.Unlock()
+
+	m.persistState(st)
+	if cb != nil {
+		cb()
+	}
+	return true
 }
 
 // DeleteTask removes a task by ID and persists state.
@@ -592,6 +759,7 @@ func (m *Manager) Snapshot() Snapshot {
 		DailyGoal:       m.settings.DailyGoal,
 		StreakDays:      ComputeStreakDays(m.history, now),
 		Last7Days:       BuildLast7Days(m.history, now),
+		Last28Days:      BuildLast28Days(m.history, now),
 		Tasks:           tasksCopy,
 		ActiveTaskID:    m.activeTaskID,
 		ActiveTaskTitle: activeTitle,
@@ -600,6 +768,10 @@ func (m *Manager) Snapshot() Snapshot {
 		SoundEnabled:    m.settings.SoundEnabled,
 		AutoStartNext:   m.settings.AutoStartNext,
 		MuteMicOnFocus:  m.settings.MuteMicOnFocus,
+		AmbientMode:     m.settings.AmbientMode,
+		AmbientVolume:   m.settings.AmbientVolume,
+		AutoMedia:       m.settings.AutoMedia,
+		FocusDucking:    m.settings.FocusDucking,
 		UpdatedAt:       m.updatedAt,
 	}
 }
@@ -629,10 +801,17 @@ func (m *Manager) tick() {
 	goalJustReached := false
 	needSave := false
 	var stToSave persistedState
+	sessionCommits := 0
+	sessionRepo := ""
 
 	activeTitle := m.activeTaskTitleLocked()
 
 	if completedPhase == PhaseFocus {
+		sessionCommits = m.focusSessionCommits
+		sessionRepo = m.focusSessionRepo
+		m.focusSessionCommits = 0
+		m.focusSessionRepo = ""
+
 		focusMin := int(math.Round(float64(m.totalSec) / 60.0))
 		if focusMin < 1 {
 			focusMin = 1
@@ -649,8 +828,10 @@ func (m *Manager) tick() {
 			goalJustReached = true
 		}
 
-		if idx := m.findTaskIndexLocked(m.activeTaskID); idx >= 0 && !m.tasks[idx].Done {
-			m.tasks[idx].PomodorosDone++
+		if idx := m.findTaskIndexLocked(m.activeTaskID); idx >= 0 {
+			if !m.tasks[idx].Done {
+				m.tasks[idx].PomodorosDone++
+			}
 		}
 
 		if m.cycleIndex >= m.settings.Cycles {
@@ -686,6 +867,8 @@ func (m *Manager) tick() {
 		DailyGoal:              m.settings.DailyGoal,
 		ActiveTaskTitle:        activeTitle,
 		GoalJustReached:        goalJustReached,
+		SessionCommits:         sessionCommits,
+		SessionRepo:            sessionRepo,
 	}
 
 	soundEnabled := m.settings.SoundEnabled

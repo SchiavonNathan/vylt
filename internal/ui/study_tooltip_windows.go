@@ -30,6 +30,10 @@ type StudyTooltip struct {
 	visible  bool
 }
 
+func (t *StudyTooltip) desiredLogicalHeight(_ study.Snapshot) float32 {
+	return studyTipHeightLog
+}
+
 var activeStudyTooltip *StudyTooltip
 
 func newStudyTooltip(hInstance uintptr, cfg *config.Store, studyMgr *study.Manager) (*StudyTooltip, error) {
@@ -117,7 +121,7 @@ func (t *StudyTooltip) Show(sn study.Snapshot, anchorCenterX, anchorTopY int32, 
 	t.applyStyling()
 
 	w := int32(studyTipWidthLog * scale)
-	h := int32(studyTipHeightLog * scale)
+	h := int32(t.desiredLogicalHeight(sn) * scale)
 	wa := workAreaForMonitor(monH)
 	edge := inferAnchorEdge(wa, anchorCenterX, anchorTopY)
 	x, y := computeAnchoredPopupPos(wa, w, h, anchorCenterX, anchorTopY, edge, int32(10*scale), int32(8*scale))
@@ -186,6 +190,9 @@ func (t *StudyTooltip) renderToCanvas(c *canvas, sn study.Snapshot, light bool) 
 	// Bottom summary card: Today's cycles + Streak pill
 	barY := padY + ringBox + 10*s
 	barH := ch - barY - 10*s
+	if barH < 28*s {
+		barH = 28 * s
+	}
 	c.FillRoundedRect(padX, barY, cw-padX*2, barH, 9*s, pal.cardBg)
 	c.StrokeRoundedRect(padX, barY, cw-padX*2, barH, 9*s, 1*s, pal.cardBorder)
 

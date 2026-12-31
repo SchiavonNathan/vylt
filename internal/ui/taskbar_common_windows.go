@@ -40,7 +40,8 @@ func createTaskbarOverlayWindow(className *uint16, title string, w, h int32, hIn
 }
 
 // applyTaskbarWidgetDWMStyling configures Windows 11 DWM attributes for a taskbar overlay window
-// (immersive dark/light hint, subtle rounded corners, invisible border, peek/transition exemptions).
+// (immersive dark/light hint, disabled DWM non-client frame/rounding so transparent taskbars never
+// display a phantom rectangular DWM drop shadow, invisible border, peek/transition exemptions).
 func applyTaskbarWidgetDWMStyling(hwnd uintptr, cfg *config.Store) {
 	if hwnd == 0 {
 		return
@@ -51,8 +52,14 @@ func applyTaskbarWidgetDWMStyling(hwnd uintptr, cfg *config.Store) {
 	}
 	procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
 
-	round := int32(dwmwcpRoundSm)
-	procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&round)), 4)
+	// Suppress DWM non-client rendering & corner rounding on WS_EX_LAYERED widgets:
+	// Vylt draws its own SDF-antialiased rounded pills; DWMWCP_ROUNDSMALL causes DWM to render
+	// a visible rectangular drop-shadow box around transparent taskbar widgets (TranslucentTB/Windhawk).
+	ncDisabled := int32(dwmncrpDisabled)
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaNCRenderingPolicy, uintptr(unsafe.Pointer(&ncDisabled)), 4)
+
+	noRound := int32(dwmwcpDoNotRound)
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&noRound)), 4)
 
 	// Blend border invisibly with Windows 11 taskbar (DWMWA_COLOR_NONE = 0xFFFFFFFE)
 	noBorder := uint32(0xFFFFFFFE)
@@ -63,6 +70,11 @@ func applyTaskbarWidgetDWMStyling(hwnd uintptr, cfg *config.Store) {
 // presentLayeredCanvas allocates an offscreen 32-bit RGBA canvas, invokes drawFn to paint it,
 // premultiplies alpha, and pushes it cleanly to a layered taskbar widget via UpdateLayeredWindow.
 func presentLayeredCanvas(hwnd uintptr, x, y, w, h int32, drawFn func(c *canvas)) {
+	presentLayeredCanvasAlpha(hwnd, x, y, w, h, 255, drawFn)
+}
+
+// presentLayeredCanvasAlpha is like presentLayeredCanvas with an additional constant alpha (0..255).
+func presentLayeredCanvasAlpha(hwnd uintptr, x, y, w, h int32, constAlpha uint8, drawFn func(c *canvas)) {
 	if hwnd == 0 || w <= 0 || h <= 0 || drawFn == nil {
 		return
 	}
@@ -87,7 +99,7 @@ func presentLayeredCanvas(hwnd uintptr, x, y, w, h int32, drawFn func(c *canvas)
 	bf := blendFunction{
 		BlendOp:             acSrcOver,
 		BlendFlags:          0,
-		SourceConstantAlpha: 255,
+		SourceConstantAlpha: constAlpha,
 		AlphaFormat:         acSrcAlpha,
 	}
 	procUpdateLayeredWindow.Call(
@@ -343,8 +355,9 @@ func (d *taskbarDragState) endDrag(
 	return true
 }
 
-// resolveTaskbarSlotLayout computes collision-free taskbar coordinates for a widget window,
-// automatically compacting when taskbar icons leave no clean slot for the full width.
+// resolveTaskbarSlotLayout computes deterministic, collision-free taskbar coordinates for a widget
+// window against Windows icons and strictly higher-priority sibling widgets, compacting in place
+// inside the widget's preferred taskbar zone before ever crossing Windows taskbar icons.
 func resolveTaskbarSlotLayout(
 	widgetKey string,
 	target taskbarTarget,
@@ -360,41 +373,68 @@ func resolveTaskbarSlotLayout(
 	hasAnchor bool,
 ) (x, y, width, height int32, autoComp bool) {
 	vert := target.isVertical()
-	gap := int32(10 * newScale)
-	sibs := siblingSpansForTaskbar(widgetKey, target.Hwnd, vert)
+	sibs := higherPrioritySiblingSpansForTaskbar(widgetKey, target.Hwnd, vert)
 
-	width, height = sizeFull()
-	extent := width
+	fw, fh := sizeFull()
+	fullExt := fw
 	if vert {
-		extent = height
+		fullExt = fh
 	}
-	bounds := probeTaskbarSafeBounds(target, extent, newScale)
+	boundsFull := probeTaskbarSafeBounds(target, fullExt, newScale)
+	defXFull, defYFull := defaultXY(fw, fh)
 
-	if canAutoCompact && sizeCompact != nil && len(bounds.OccupiedSpans) > 0 && !hasCleanTaskbarSlot(extent, bounds, sibs, gap) {
-		cw, ch := sizeCompact()
-		cExt := cw
+	var cw, ch, compExt int32
+	var boundsComp taskbarSafeBounds
+	var defXComp, defYComp int32
+	allowComp := canAutoCompact && sizeCompact != nil
+	if allowComp {
+		cw, ch = sizeCompact()
+		compExt = cw
 		if vert {
-			cExt = ch
+			compExt = ch
 		}
-		cBounds := probeTaskbarSafeBounds(target, cExt, newScale)
-		if hasCleanTaskbarSlot(cExt, cBounds, sibs, gap) {
-			width, height = cw, ch
-			extent = cExt
-			bounds = cBounds
-			autoComp = true
-		}
+		boundsComp = probeTaskbarSafeBounds(target, compExt, newScale)
+		defXComp, defYComp = defaultXY(cw, ch)
 	}
 
-	defX, defY := defaultXY(width, height)
-	obstacles := bounds.allObstacles(sibs)
+	var defPosFull, defPosComp int32
 	if vert {
-		x = defX
-		y = resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defY, bounds, newScale)
-		y = resolveNonOverlappingMulti(y, height, bounds.MinX, bounds.MaxX, obstacles, gap)
+		defPosFull, defPosComp = defYFull, defYComp
 	} else {
-		y = defY
-		x = resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defX, bounds, newScale)
-		x = resolveNonOverlappingMulti(x, width, bounds.MinX, bounds.MaxX, obstacles, gap)
+		defPosFull, defPosComp = defXFull, defXComp
+	}
+
+	pos, _, autoComp := resolveTaskbarAxisPlacement(
+		fullExt,
+		compExt,
+		allowComp,
+		boundsFull,
+		boundsComp,
+		defPosFull,
+		defPosComp,
+		posPreset,
+		savedPos,
+		hasSaved,
+		anchor,
+		hasAnchor,
+		sibs,
+		newScale,
+	)
+
+	if autoComp {
+		width, height = cw, ch
+		if vert {
+			x, y = defXComp, pos
+		} else {
+			x, y = pos, defYComp
+		}
+	} else {
+		width, height = fw, fh
+		if vert {
+			x, y = defXFull, pos
+		} else {
+			x, y = pos, defYFull
+		}
 	}
 	return x, y, width, height, autoComp
 }
@@ -418,7 +458,8 @@ type taskbarWindowSlot struct {
 
 // syncTaskbarWindowSlot synchronizes one layered taskbar overlay window (main or peer) against
 // target, handling fullscreen/auto-hide suppression, DPI scaling, layout, owner binding,
-// conditional surface redraw, and Z-order positioning.
+// conditional surface redraw, and Z-order positioning. Returns true when window geometry or
+// visibility changed so callers can cascade layout to lower-priority sibling widgets immediately.
 func syncTaskbarWindowSlot(
 	slot taskbarWindowSlot,
 	target taskbarTarget,
@@ -427,9 +468,9 @@ func syncTaskbarWindowSlot(
 	layoutFn func(target taskbarTarget, newScale float32) (x, y, width, height int32, autoComp bool),
 	shouldRedraw func(wasHiddenFS, geomChanged, wasVisible bool) bool,
 	renderFn func(),
-) {
+) bool {
 	if slot.hwnd == 0 {
-		return
+		return false
 	}
 	tEdge := target.edge()
 	*slot.targetIndex = target.Index
@@ -440,12 +481,13 @@ func syncTaskbarWindowSlot(
 			onHideFS()
 		}
 		*slot.hiddenFS = tFS
-		if isWinVisible(slot.hwnd) {
+		wasVisible := isWinVisible(slot.hwnd)
+		if wasVisible {
 			procShowWindow.Call(slot.hwnd, swHide)
 		}
 		*slot.taskbarHwnd = target.Hwnd
 		*slot.edge = tEdge
-		return
+		return wasVisible
 	}
 
 	wasHiddenFS := *slot.hiddenFS
@@ -475,4 +517,5 @@ func syncTaskbarWindowSlot(
 		renderFn()
 	}
 	syncOverlayWindowPos(slot.hwnd, target.Hwnd, x, y, width, height, geomChanged, ownerChanged, wasVisible)
+	return geomChanged || wasHiddenFS || !wasVisible
 }

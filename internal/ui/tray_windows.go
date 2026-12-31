@@ -16,6 +16,7 @@ import (
 	"vylt/internal/autostart"
 	"vylt/internal/battery"
 	"vylt/internal/config"
+	"vylt/internal/github"
 	"vylt/internal/hwmon"
 	"vylt/internal/i18n"
 	"vylt/internal/media"
@@ -57,6 +58,8 @@ const (
 	wmAppPawnIOStatus   = wmApp + 11
 	wmAppRefreshStudy   = wmApp + 12
 	wmAppStudyComplete  = wmApp + 13
+	wmAppRefreshGitHub  = wmApp + 14
+	wmAppGitHubCI       = wmApp + 15
 	wmSettingChange     = 0x001A
 	wmPowerBroadcast    = 0x0218
 	wmDwmColorChanged   = 0x0320
@@ -121,6 +124,19 @@ const (
 	cmdStudyPosLeftT  = 1045
 	cmdStudyPosRightT = 1046
 	cmdResetStudyPosT = 1047
+	cmdProfileFull    = 1048
+	cmdProfileStudy   = 1049
+	cmdProfileGame    = 1050
+	cmdDevMode        = 1051
+	cmdProfileDev     = 1052
+	cmdGHOpenT        = 1053
+	cmdGHRefreshT     = 1054
+	cmdGHWidgetT      = 1055
+	cmdGHCompactT     = 1056
+	cmdGHPosAutoT     = 1057
+	cmdGHPosLeftT     = 1058
+	cmdGHPosRightT    = 1059
+	cmdResetGHPosT    = 1060
 	cmdLockBarPos     = 1017
 	cmdWinTaskbarCfg  = 1006
 	cmdAutostart      = 1007
@@ -190,6 +206,10 @@ type App struct {
 	hwWidget         *HardwareWidget
 	hwFlyout         *HardwareFlyout
 	studyMgr         *study.Manager
+	ambientPlayer    *study.AmbientPlayer
+	ghMgr            *github.Manager
+	ghWidget         *GitHubWidget
+	ghFlyout         *GitHubFlyout
 	studyWidget      *StudyWidget
 	studyFlyout      *StudyFlyout
 	hotkeys          *HotkeyManager
@@ -211,9 +231,16 @@ type App struct {
 	deferredFull      []battery.DeviceBattery
 	toastActionQ      []toastActionMsg
 	studyCompleteQ    []study.PhaseCompleteEvent
+	ciAlertQueue      []github.CIStatus
+	deferredCI        []github.CIStatus
+	ghNoticeQueue     []string
+	ghImportErr       string
+	ghImportFinished  bool
 	studyAutoMutedMic bool
 	lastStudyFocusRun bool
-	updPhase         string
+	lastFocusRunning  bool
+	duckedApps        map[string]float32
+	updPhase          string
 	updPct           int
 	updShouldQuit    bool
 	updErrKind       updater.ErrorKind
@@ -282,6 +309,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.studyWidget != nil {
 			app.studyWidget.SyncAndShow()
 		}
+		if app.ghWidget != nil {
+			app.ghWidget.SyncAndShow()
+		}
 		coordinateTaskbarWidgets("")
 	})
 	if err != nil {
@@ -312,6 +342,12 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		if app.studyFlyout != nil {
 			app.studyFlyout.RefreshTheme()
 		}
+		if app.ghWidget != nil {
+			app.ghWidget.RefreshTheme()
+		}
+		if app.ghFlyout != nil {
+			app.ghFlyout.RefreshTheme()
+		}
 	}
 	flyout.onLangChanged = func() {
 		app.updateTrayFromSnapshot()
@@ -328,6 +364,13 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 		}
 		if app.studyFlyout != nil {
 			app.studyFlyout.RefreshUI()
+		}
+		if app.ghWidget != nil {
+			app.ghWidget.lastSig = ""
+			app.ghWidget.SyncAndShow()
+		}
+		if app.ghFlyout != nil {
+			app.ghFlyout.RefreshUI()
 		}
 	}
 	flyout.onMediaRefresh = func() {
@@ -357,11 +400,22 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	}
 	flyout.onStudyRefresh = func() {
 		app.syncStudySettingsFromConfig()
+		app.syncGitHubConfig()
 		if app.studyWidget != nil {
 			app.studyWidget.RefreshFromConfig()
 		}
 		if app.studyFlyout != nil {
 			app.studyFlyout.RefreshUI()
+		}
+		if app.ghWidget != nil {
+			app.ghWidget.RefreshFromConfig()
+		}
+		if app.ghFlyout != nil {
+			if cfg != nil && !cfg.Get().DevMode {
+				app.ghFlyout.Hide()
+			} else {
+				app.ghFlyout.RefreshUI()
+			}
 		}
 		if !app.isStudyDNDActive() {
 			app.flushDeferredAlerts()
@@ -395,6 +449,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			if app.studyFlyout != nil {
 				app.studyFlyout.Hide()
 			}
+			if app.ghFlyout != nil {
+				app.ghFlyout.Hide()
+			}
 			app.flyout.ToggleAt(anchorX, anchorY, monH)
 		}
 		widget.onOpenDeviceAt = func(anchorX, anchorY int32, monH uintptr, devID string) {
@@ -406,6 +463,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			}
 			if app.studyFlyout != nil {
 				app.studyFlyout.Hide()
+			}
+			if app.ghFlyout != nil {
+				app.ghFlyout.Hide()
 			}
 			app.flyout.ShowDeviceAt(anchorX, anchorY, monH, devID)
 		}
@@ -460,6 +520,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			}
 			if app.studyFlyout != nil {
 				app.studyFlyout.Hide()
+			}
+			if app.ghFlyout != nil {
+				app.ghFlyout.Hide()
 			}
 			if app.mediaFlyout != nil {
 				app.mediaFlyout.ToggleAt(anchorX, anchorY, monH)
@@ -536,6 +599,9 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			if app.studyFlyout != nil {
 				app.studyFlyout.Hide()
 			}
+			if app.ghFlyout != nil {
+				app.ghFlyout.Hide()
+			}
 			if app.hwFlyout != nil {
 				app.hwFlyout.ToggleAt(anchorX, anchorY, monH)
 				app.syncHardwarePause()
@@ -567,9 +633,19 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 	}
 	studyMgr := study.NewManager(studyDir)
 	app.studyMgr = studyMgr
+	app.ambientPlayer = study.NewAmbientPlayer()
 	app.syncStudySettingsFromConfig()
 	if mgr != nil && mgr.IsDemoMode() {
 		studyMgr.SetDemoMode(true)
+	}
+	defer app.ambientPlayer.Stop()
+	defer app.restoreDuckedApps()
+
+	ghMgr := github.NewManager()
+	app.ghMgr = ghMgr
+	app.syncGitHubConfig()
+	if mgr != nil && mgr.IsDemoMode() {
+		ghMgr.SetDemoMode(true)
 	}
 
 	if sf, err := newStudyFlyout(hInstance, studyMgr, cfg); err == nil {
@@ -591,6 +667,32 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			}
 			app.flyout.ShowSettings()
 		}
+		sf.onOpenGitHub = app.openGitHubFlyout
+		sf.onToggleDevMode = app.toggleDevMode
+		sf.onCustomDuration = func(focusMin, breakMin int) {
+			if cfg != nil {
+				cur := cfg.Get()
+				_ = cfg.SetStudyPreset(string(study.PresetCustom), focusMin, breakMin, cur.StudyLongBreakMin, cur.StudyCycles)
+			}
+			if app.studyMgr != nil {
+				app.studyMgr.SetCustomDurations(focusMin, breakMin)
+			}
+			if app.studyWidget != nil {
+				app.studyWidget.RefreshUI()
+			}
+		}
+		sf.onAmbientChange = func(mode string, vol int) {
+			if cfg != nil {
+				_ = cfg.SetStudyAmbient(mode, vol)
+			}
+			if app.studyMgr != nil {
+				app.studyMgr.SetAmbient(mode, vol)
+			}
+			if app.ambientPlayer != nil {
+				app.ambientPlayer.Configure(mode, vol)
+			}
+		}
+		sf.SetGitHubSnapshot(ghMgr.Snapshot())
 		app.studyFlyout = sf
 	}
 
@@ -608,13 +710,56 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			if app.hwFlyout != nil {
 				app.hwFlyout.Hide()
 			}
+			if app.ghFlyout != nil {
+				app.ghFlyout.Hide()
+			}
 			if app.studyFlyout != nil {
 				app.studyFlyout.ToggleAt(anchorX, anchorY, monH)
 			}
 		}
 		sw.onToggleStartPause = app.toggleStudyStartPauseWithOSD
+		sw.onToggleDevMode = app.toggleDevMode
 		app.studyWidget = sw
 	}
+
+	// GitHub 5th independent taskbar island, hover tooltip & dedicated flyout (DevMode)
+	if gf, err := newGitHubFlyout(hInstance, ghMgr, cfg); err == nil {
+		gf.onHide = app.scheduleMemoryTrim
+		gf.onImportGH = app.importGitHubFromCLIAsync
+		gf.onSaveGH = app.saveGitHubConfig
+		gf.onRefreshGH = app.refreshGitHubWithOSD
+		gf.onDisconnectGH = app.disconnectGitHub
+		gf.SetSnapshot(ghMgr.Snapshot())
+		gf.SetStudySnapshot(studyMgr.Snapshot())
+		app.ghFlyout = gf
+	}
+
+	if gw, err := newGitHubWidget(hInstance, ghMgr, cfg); err == nil {
+		if tip, err := newGitHubTooltip(hInstance, cfg, ghMgr); err == nil {
+			gw.tooltip = tip
+		}
+		gw.onToggleFlyout = func(anchorX, anchorY int32, monH uintptr) {
+			if app.flyout != nil {
+				app.flyout.Hide()
+			}
+			if app.mediaFlyout != nil {
+				app.mediaFlyout.Hide()
+			}
+			if app.hwFlyout != nil {
+				app.hwFlyout.Hide()
+			}
+			if app.studyFlyout != nil {
+				app.studyFlyout.Hide()
+			}
+			if app.ghFlyout != nil {
+				app.ghFlyout.ToggleAt(anchorX, anchorY, monH)
+			}
+		}
+		gw.onMiddleRefresh = app.refreshGitHubWithOSD
+		gw.SetSnapshot(ghMgr.Snapshot())
+		app.ghWidget = gw
+	}
+	coordinateTaskbarWidgets("")
 
 	studyMgr.SetOnChange(func() {
 		if app.hwnd != 0 {
@@ -629,8 +774,28 @@ func Run(mgr *battery.Manager, cfg *config.Store) error {
 			procPostMessageW.Call(app.hwnd, wmAppStudyComplete, 0, 0)
 		}
 	})
+	ghMgr.SetOnChange(func() {
+		if app.hwnd != 0 {
+			procPostMessageW.Call(app.hwnd, wmAppRefreshGitHub, 0, 0)
+		}
+	})
+	ghMgr.SetOnNewCommits(func(delta int, repo string) {
+		if app.studyMgr != nil {
+			app.studyMgr.RecordFocusSessionCommits(delta, repo)
+		}
+	})
+	ghMgr.SetOnCIChange(func(ci github.CIStatus) {
+		app.alertMu.Lock()
+		app.ciAlertQueue = append(app.ciAlertQueue, ci)
+		app.alertMu.Unlock()
+		if app.hwnd != 0 {
+			procPostMessageW.Call(app.hwnd, wmAppGitHubCI, 0, 0)
+		}
+	})
 	studyMgr.Start()
 	defer studyMgr.Stop()
+	ghMgr.Start()
+	defer ghMgr.Stop()
 
 	// Register display power notifications so hardware polling pauses automatically when screen turns off
 	if procRegisterPowerSettingNotification.Find() == nil {
@@ -750,6 +915,10 @@ func (a *App) handleForegroundChanged(fgHwnd uintptr) {
 		a.studyWidget.sync(false)
 		a.studyWidget.EnsureAboveTaskbar()
 	}
+	if a.ghWidget != nil && a.ghWidget.enabled && !a.ghWidget.anyDragging() {
+		a.ghWidget.sync(false)
+		a.ghWidget.EnsureAboveTaskbar()
+	}
 	if isTaskbarWindow(fgHwnd) && a.hwnd != 0 {
 		procSetTimer.Call(a.hwnd, timerZOrderSettle, 60, 0)
 	}
@@ -763,6 +932,10 @@ func winEventForegroundProc(_, event, hwnd, _, _, _, _ uintptr) uintptr {
 }
 
 func (a *App) Quit() {
+	a.restoreDuckedApps()
+	if a.ambientPlayer != nil {
+		a.ambientPlayer.Stop()
+	}
 	if a.hotkeys != nil {
 		a.hotkeys.UnregisterAll(a.hwnd)
 	}
@@ -805,7 +978,13 @@ func (a *App) handleGlobalHotkey(id uintptr) {
 		if a.mediaMgr == nil {
 			return
 		}
-		next, ok := a.mediaMgr.CycleOutput()
+		var favs, hidden map[string]bool
+		if a.cfg != nil {
+			c := a.cfg.Get()
+			favs = c.MediaFavoriteOutputs
+			hidden = c.MediaHiddenOutputs
+		}
+		next, ok := a.mediaMgr.CycleOutputFiltered(favs, hidden)
 		if !ok {
 			return
 		}
@@ -878,6 +1057,9 @@ func (a *App) handleGlobalHotkey(id uintptr) {
 		if a.studyFlyout != nil {
 			a.studyFlyout.Hide()
 		}
+		if a.ghFlyout != nil {
+			a.ghFlyout.Hide()
+		}
 		if a.mediaWidget != nil && a.mediaWidget.curW > 0 {
 			ax, ay := widgetAnchorPoint(a.mediaWidget.curX, a.mediaWidget.curY, a.mediaWidget.curW, a.mediaWidget.curH, a.mediaWidget.edge)
 			a.mediaFlyout.ToggleAt(ax, ay, a.mediaWidget.monitorH)
@@ -892,6 +1074,12 @@ func (a *App) handleGlobalHotkey(id uintptr) {
 		a.toggleStudyFlyout()
 	case hotkeySlotStudyDND:
 		a.toggleStudyDNDWithOSD()
+	case hotkeySlotCycleProfile:
+		if a.cfg != nil {
+			if prof, err := a.cfg.CycleTaskbarProfile(); err == nil {
+				a.syncWidgetsForProfile(prof, true)
+			}
+		}
 	}
 }
 
@@ -911,11 +1099,343 @@ func (a *App) syncStudySettingsFromConfig() {
 		SoundEnabled:   c.StudySound,
 		DNDEnabled:     c.StudyDND,
 		MuteMicOnFocus: c.StudyMuteMic,
+		AmbientMode:    c.StudyAmbientMode,
+		AmbientVolume:  c.StudyAmbientVolume,
+		AutoMedia:      c.StudyAutoMedia,
+		FocusDucking:   c.StudyFocusDucking,
 	})
+	if a.ambientPlayer != nil {
+		a.ambientPlayer.Configure(c.StudyAmbientMode, c.StudyAmbientVolume)
+	}
+}
+
+func (a *App) syncGitHubConfig() {
+	if a == nil || a.ghMgr == nil || a.cfg == nil {
+		return
+	}
+	c := a.cfg.Get()
+	token, _ := github.UnprotectToken(c.GitHubTokenEnc)
+	a.ghMgr.ApplyConfig(c.DevMode && c.GitHubEnabled, c.GitHubUsername, token, c.GitHubPollMin)
+}
+
+func (a *App) refreshGitHubWithOSD() {
+	if a == nil {
+		return
+	}
+	if a.ghMgr != nil {
+		a.ghMgr.RefreshNow()
+	}
+	if a.osd != nil {
+		tr := i18n.T()
+		a.osd.Show(osdIconGitHub, "", tr.GitHubTitle, tr.GitHubRefreshingOSD, "")
+	}
+}
+
+func (a *App) openGitHubFlyout() {
+	if a == nil || a.ghFlyout == nil {
+		return
+	}
+	if a.flyout != nil {
+		a.flyout.Hide()
+	}
+	if a.mediaFlyout != nil {
+		a.mediaFlyout.Hide()
+	}
+	if a.hwFlyout != nil {
+		a.hwFlyout.Hide()
+	}
+	if a.studyFlyout != nil {
+		a.studyFlyout.Hide()
+	}
+	if a.ghWidget != nil && a.ghWidget.enabled && a.ghWidget.curW > 0 {
+		ax, ay := widgetAnchorPoint(a.ghWidget.curX, a.ghWidget.curY, a.ghWidget.curW, a.ghWidget.curH, a.ghWidget.edge)
+		a.ghFlyout.ToggleAt(ax, ay, a.ghWidget.monitorH)
+		return
+	}
+	if a.studyWidget != nil && a.studyWidget.curW > 0 {
+		ax, ay := widgetAnchorPoint(a.studyWidget.curX, a.studyWidget.curY, a.studyWidget.curW, a.studyWidget.curH, a.studyWidget.edge)
+		a.ghFlyout.ToggleAt(ax, ay, a.studyWidget.monitorH)
+		return
+	}
+	var wa rect
+	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&wa)), 0)
+	a.ghFlyout.ToggleAt(wa.Left+260, wa.Bottom, 0)
+}
+
+func (a *App) toggleDevMode() {
+	if a == nil || a.cfg == nil {
+		return
+	}
+	next := !a.cfg.Get().DevMode
+	_ = a.cfg.SetDevMode(next)
+	a.syncGitHubConfig()
+	if a.ghWidget != nil {
+		a.ghWidget.RefreshFromConfig()
+	}
+	if !next && a.ghFlyout != nil {
+		a.ghFlyout.Hide()
+	}
+	if a.studyFlyout != nil {
+		a.studyFlyout.RefreshUI()
+	}
+	if a.flyout != nil {
+		a.flyout.RefreshUI()
+	}
+	coordinateTaskbarWidgets("")
+	if a.osd != nil {
+		tr := i18n.T()
+		statusTxt := "Disabled"
+		if i18n.Current() == i18n.LangPT {
+			if next {
+				statusTxt = "Ativado"
+			} else {
+				statusTxt = "Desativado"
+			}
+		} else if next {
+			statusTxt = "Enabled"
+		}
+		a.osd.Show(osdIconGitHub, "", tr.DevModeLabel, statusTxt, "")
+	}
+}
+
+func (a *App) importGitHubFromCLIAsync() {
+	if a == nil || a.cfg == nil || a.ghMgr == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		token, user, err := github.ImportTokenFromGHCLI(ctx)
+		if err != nil {
+			a.alertMu.Lock()
+			a.ghImportErr = i18n.T().GitHubGHCLINotFound
+			a.ghImportFinished = true
+			a.alertMu.Unlock()
+			if a.hwnd != 0 {
+				procPostMessageW.Call(a.hwnd, wmAppRefreshGitHub, 0, 0)
+			}
+			return
+		}
+		enc, encErr := github.ProtectToken(token)
+		if encErr != nil {
+			enc = ""
+		}
+		_ = a.cfg.SetGitHubUsername(user)
+		_ = a.cfg.SetGitHubTokenEnc(enc)
+		_ = a.cfg.SetGitHubEnabled(true)
+		a.syncGitHubConfig()
+		a.ghMgr.RefreshNow()
+
+		a.alertMu.Lock()
+		a.ghImportErr = ""
+		a.ghImportFinished = true
+		a.ghNoticeQueue = append(a.ghNoticeQueue, "@"+user)
+		a.alertMu.Unlock()
+		if a.hwnd != 0 {
+			procPostMessageW.Call(a.hwnd, wmAppRefreshGitHub, 0, 0)
+		}
+	}()
+}
+
+func (a *App) saveGitHubConfig(username, token string) {
+	if a == nil || a.cfg == nil || a.ghMgr == nil {
+		return
+	}
+	user := sanitizeGitHubUsername(username)
+	if !isValidGitHubUsername(user) {
+		if a.ghFlyout != nil {
+			a.ghFlyout.SetFormError(i18n.T().GitHubInvalidUser)
+		}
+		return
+	}
+	_ = a.cfg.SetGitHubUsername(user)
+	tok := strings.TrimSpace(token)
+	if tok != "" {
+		if enc, err := github.ProtectToken(tok); err == nil {
+			_ = a.cfg.SetGitHubTokenEnc(enc)
+		}
+	}
+	_ = a.cfg.SetGitHubEnabled(true)
+	a.syncGitHubConfig()
+	a.ghMgr.RefreshNow()
+	sn := a.ghMgr.Snapshot()
+	if a.ghFlyout != nil {
+		a.ghFlyout.SetSnapshot(sn)
+	}
+	if a.ghWidget != nil {
+		a.ghWidget.SetSnapshot(sn)
+	}
+	if a.studyFlyout != nil {
+		a.studyFlyout.SetGitHubSnapshot(sn)
+	}
+	if a.flyout != nil {
+		a.flyout.RefreshUI()
+	}
+	if a.osd != nil {
+		a.osd.Show(osdIconGitHub, "", i18n.T().GitHubTitle, "@"+user, "")
+	}
+}
+
+func (a *App) disconnectGitHub() {
+	if a == nil || a.cfg == nil || a.ghMgr == nil {
+		return
+	}
+	_ = a.cfg.SetGitHubEnabled(false)
+	_ = a.cfg.SetGitHubUsername("")
+	_ = a.cfg.SetGitHubTokenEnc("")
+	a.syncGitHubConfig()
+	sn := a.ghMgr.Snapshot()
+	if a.ghFlyout != nil {
+		a.ghFlyout.SetSnapshot(sn)
+	}
+	if a.ghWidget != nil {
+		a.ghWidget.SetSnapshot(sn)
+	}
+	if a.studyFlyout != nil {
+		a.studyFlyout.SetGitHubSnapshot(sn)
+	}
+	if a.flyout != nil {
+		a.flyout.RefreshUI()
+	}
 }
 
 func (a *App) isStudyDNDActive() bool {
 	return a != nil && a.studyMgr != nil && a.studyMgr.IsDNDActive()
+}
+
+var distractingAppKeywords = []string{
+	"discord",
+	"chrome",
+	"msedge",
+	"firefox",
+	"opera",
+	"brave",
+	"whatsapp",
+	"telegram",
+	"teams",
+	"slack",
+}
+
+// isDistractingApp reports whether an audio session key or display name matches
+// a known distracting browser or chat application for Focus Ducking.
+func isDistractingApp(key, name string) bool {
+	lk := strings.ToLower(strings.TrimSpace(key))
+	ln := strings.ToLower(strings.TrimSpace(name))
+	for _, kw := range distractingAppKeywords {
+		if strings.Contains(lk, kw) || strings.Contains(ln, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) restoreDuckedApps() {
+	if a == nil || len(a.duckedApps) == 0 {
+		return
+	}
+	if a.mediaMgr != nil {
+		for key, origVol := range a.duckedApps {
+			a.mediaMgr.SetAppVolume(key, origVol)
+		}
+	}
+	a.duckedApps = nil
+}
+
+func (a *App) syncFocusMediaState() {
+	if a == nil || a.studyMgr == nil {
+		return
+	}
+	sn := a.studyMgr.Snapshot()
+	focusRunning := sn.Phase == study.PhaseFocus && sn.Running
+	var cfg config.Config
+	if a.cfg != nil {
+		cfg = a.cfg.Get()
+	}
+
+	if focusRunning && !a.lastFocusRunning {
+		if cfg.StudyAutoMedia && a.mediaMgr != nil {
+			ms := a.mediaMgr.Snapshot()
+			if ms.Active != nil && ms.Active.Status == media.StatusPaused {
+				a.mediaMgr.TogglePlayPause()
+			}
+		}
+		if cfg.StudyFocusDucking && a.mediaMgr != nil {
+			ms := a.mediaMgr.Snapshot()
+			for _, sess := range ms.AppSessions {
+				if isDistractingApp(sess.Key, sess.Name) && sess.Volume > 0.20 {
+					if a.duckedApps == nil {
+						a.duckedApps = make(map[string]float32)
+					}
+					if _, already := a.duckedApps[sess.Key]; !already {
+						a.duckedApps[sess.Key] = sess.Volume
+					}
+					a.mediaMgr.SetAppVolume(sess.Key, 0.20)
+				}
+			}
+		}
+	} else if !focusRunning && a.lastFocusRunning {
+		a.restoreDuckedApps()
+		if cfg.StudyAutoMedia && a.mediaMgr != nil {
+			ms := a.mediaMgr.Snapshot()
+			if ms.Active != nil && ms.Active.Status == media.StatusPlaying {
+				a.mediaMgr.TogglePlayPause()
+			}
+		}
+	}
+	a.lastFocusRunning = focusRunning
+}
+
+func profileDisplayLabel(profile string, tr i18n.Strings) string {
+	switch config.NormalizeTaskbarProfile(profile) {
+	case "study":
+		return tr.ProfileStudy
+	case "dev":
+		return tr.ProfileDev
+	case "game":
+		return tr.ProfileGame
+	default:
+		return tr.ProfileFull
+	}
+}
+
+func (a *App) syncWidgetsForProfile(profile string, showOSD bool) {
+	if a == nil || a.cfg == nil {
+		return
+	}
+	c := a.cfg.Get()
+	if a.widget != nil {
+		a.widget.SetEnabled(c.TaskbarWidget)
+	}
+	if a.mediaWidget != nil {
+		a.mediaWidget.SetEnabled(c.MediaWidget)
+	}
+	if a.hwWidget != nil {
+		a.hwWidget.SetEnabled(c.HardwareWidget)
+	}
+	if a.studyWidget != nil {
+		a.studyWidget.SetEnabled(c.StudyWidget)
+	}
+	a.syncGitHubConfig()
+	if a.ghWidget != nil {
+		a.ghWidget.RefreshFromConfig()
+	}
+	a.syncHardwarePause()
+	coordinateTaskbarWidgets("")
+	if a.flyout != nil {
+		a.flyout.RefreshUI()
+	}
+	if showOSD && a.osd != nil {
+		tr := i18n.T()
+		a.osd.Show(osdIconPomodoro, "", tr.ProfileOSDTitle, profileDisplayLabel(profile, tr), "")
+	}
+}
+
+func (a *App) applyTaskbarProfile(profile string, showOSD bool) {
+	if a == nil || a.cfg == nil {
+		return
+	}
+	_ = a.cfg.ApplyTaskbarProfile(profile)
+	a.syncWidgetsForProfile(profile, showOSD)
 }
 
 func (a *App) syncStudyFocusSideEffects(sn study.Snapshot) {
@@ -969,6 +1489,9 @@ func (a *App) toggleStudyFlyout() {
 	if a.hwFlyout != nil {
 		a.hwFlyout.Hide()
 	}
+	if a.ghFlyout != nil {
+		a.ghFlyout.Hide()
+	}
 	if a.studyWidget != nil && a.studyWidget.curW > 0 {
 		ax, ay := widgetAnchorPoint(a.studyWidget.curX, a.studyWidget.curY, a.studyWidget.curW, a.studyWidget.curH, a.studyWidget.edge)
 		a.studyFlyout.ToggleAt(ax, ay, a.studyWidget.monitorH)
@@ -986,6 +1509,7 @@ func (a *App) toggleStudyStartPauseWithOSD() {
 	a.studyMgr.ToggleStartPause()
 	sn := a.studyMgr.Snapshot()
 	a.syncStudyFocusSideEffects(sn)
+	a.syncFocusMediaState()
 	if a.studyWidget != nil {
 		a.studyWidget.SetSnapshot(sn)
 	}
@@ -1039,7 +1563,26 @@ func (a *App) showStudyCompleteToast(ev study.PhaseCompleteEvent) {
 	if ev.CompletedPhase == study.PhaseFocus {
 		title := tr.StudyToastFocusDoneTitle
 		body := tr.StudyToastFocusDoneBody
-		if ev.ActiveTaskTitle != "" {
+		if ev.SessionCommits > 0 {
+			focusMin := 25
+			if a.studyMgr != nil {
+				if fm := a.studyMgr.Snapshot().FocusMin; fm > 0 {
+					focusMin = fm
+				}
+			} else if a.cfg != nil {
+				if fm := a.cfg.Get().StudyFocusMin; fm > 0 {
+					focusMin = fm
+				}
+			}
+			repo := strings.TrimSpace(ev.SessionRepo)
+			if idx := strings.IndexByte(repo, '/'); idx >= 0 && idx+1 < len(repo) {
+				repo = repo[idx+1:]
+			}
+			if repo == "" {
+				repo = tr.GitHubTitle
+			}
+			body = fmt.Sprintf(tr.StudyFocusWithCommitsFmt, focusMin, ev.SessionCommits, repo)
+		} else if ev.ActiveTaskTitle != "" {
 			body = ev.ActiveTaskTitle + " — " + body
 		}
 		buttons := []toastButton{
@@ -1058,6 +1601,58 @@ func (a *App) showStudyCompleteToast(ev study.PhaseCompleteEvent) {
 		{Label: tr.StudyToastStartFocus, Arguments: "study_focus:start"},
 	}
 	showNativeWin11Toast("study_break_done", title, body, buttons)
+}
+
+func (a *App) handleGitHubCIAlert(ci github.CIStatus) {
+	if a == nil {
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(ci.Status))
+	switch status {
+	case "failure":
+		// CI failures always notify immediately, even during Study DND!
+		a.deliverGitHubCIAlert(ci, false)
+	case "success":
+		if (a.cfg != nil && a.cfg.Get().GameModeSilence && isNotificationSuppressedByGameMode()) || a.isStudyDNDActive() {
+			a.alertMu.Lock()
+			a.deferredCI = append(a.deferredCI, ci)
+			a.alertMu.Unlock()
+			if a.hwnd != 0 {
+				procSetTimer.Call(a.hwnd, timerDeferredAlerts, 5000, 0)
+			}
+			return
+		}
+		a.deliverGitHubCIAlert(ci, true)
+	}
+}
+
+func (a *App) deliverGitHubCIAlert(ci github.CIStatus, passed bool) {
+	tr := i18n.T()
+	title := tr.GitHubCIToastFailTitle
+	tagPrefix := "ghci_fail_"
+	if passed {
+		title = tr.GitHubCIToastPassTitle
+		tagPrefix = "ghci_pass_"
+	}
+	body := strings.TrimSpace(ci.Repo)
+	if wf := strings.TrimSpace(ci.Workflow); wf != "" {
+		if body != "" {
+			body += " · " + wf
+		} else {
+			body = wf
+		}
+	}
+	if a.osd != nil {
+		a.osd.Show(osdIconGitHub, "", title, body, "")
+	}
+	var buttons []toastButton
+	if strings.HasPrefix(strings.TrimSpace(ci.URL), "https://github.com/") {
+		buttons = []toastButton{
+			{Label: tr.GitHubCIToastOpenLogs, Arguments: "gh_open_url:" + strings.TrimSpace(ci.URL)},
+		}
+	}
+	tag := fmt.Sprintf("%s%d", tagPrefix, ci.RunID)
+	showNativeWin11Toast(tag, title, body, buttons)
 }
 
 func (a *App) toggleTaskbarWidget() {
@@ -1372,8 +1967,10 @@ func (a *App) flushDeferredAlerts() {
 	a.alertMu.Lock()
 	lows := a.deferredLow
 	fulls := a.deferredFull
+	cis := a.deferredCI
 	a.deferredLow = nil
 	a.deferredFull = nil
+	a.deferredCI = nil
 	a.alertMu.Unlock()
 
 	procKillTimer.Call(a.hwnd, timerDeferredAlerts)
@@ -1401,6 +1998,9 @@ func (a *App) flushDeferredAlerts() {
 	}
 	for _, dev := range fulls {
 		a.deliverFullChargeNotification(dev)
+	}
+	for _, ci := range cis {
+		a.deliverGitHubCIAlert(ci, true)
 	}
 }
 
@@ -1520,6 +2120,10 @@ func (a *App) handleToastActions() {
 		case "study_focus":
 			if a.studyMgr != nil {
 				a.studyMgr.StartFocus()
+			}
+		case "gh_open_url":
+			if strings.HasPrefix(act.deviceID, "https://github.com/") {
+				openURLInBrowser(act.deviceID)
 			}
 		}
 	}
@@ -1646,6 +2250,43 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 		appendTo(studySub, mfString, cmdResetStudyPosT, tr.StudyResetPos)
 		appendTo(menu, mfPopup|mfString, studySub, tr.TrayStudySubmenu)
 	}
+
+	// Submenu: GitHub Bar (only visible when Developer Mode is active)
+	if c.DevMode {
+		if ghSub, _, _ := procCreatePopupMenu.Call(); ghSub != 0 {
+			defer procDestroyMenu.Call(ghSub)
+			appendTo(ghSub, mfString, cmdGHOpenT, tr.MenuOpenPanel)
+			appendTo(ghSub, mfString, cmdGHRefreshT, tr.GitHubRefreshNow)
+			appendTo(ghSub, mfSeparator, 0, "")
+			appendTo(ghSub, chk(c.GitHubWidget), cmdGHWidgetT, tr.GitHubWidgetLabel)
+			appendTo(ghSub, chk(c.GitHubCompact), cmdGHCompactT, tr.UltraCompactMode)
+			appendTo(ghSub, mfSeparator, 0, "")
+			if posSub, _, _ := procCreatePopupMenu.Call(); posSub != 0 {
+				defer procDestroyMenu.Call(posSub)
+				appendTo(posSub, chk(c.GitHubPosPreset == "" && !a.cfg.HasCustomGitHubPos()), cmdGHPosAutoT, tr.MenuPosAuto)
+				appendTo(posSub, chk(c.GitHubPosPreset == "left"), cmdGHPosLeftT, tr.MenuPosLeft)
+				appendTo(posSub, chk(c.GitHubPosPreset == "right"), cmdGHPosRightT, tr.MenuPosRight)
+				appendTo(ghSub, mfPopup|mfString, posSub, tr.MenuSubPosition)
+			}
+			appendTo(ghSub, mfString, cmdResetGHPosT, tr.GitHubResetPos)
+			appendTo(menu, mfPopup|mfString, ghSub, tr.TrayGitHubSubmenu)
+		}
+	}
+
+	// Submenu: Taskbar Profiles
+	if profSub, _, _ := procCreatePopupMenu.Call(); profSub != 0 {
+		defer procDestroyMenu.Call(profSub)
+		curProf := config.NormalizeTaskbarProfile(c.TaskbarProfile)
+		appendTo(profSub, chk(curProf == "full"), cmdProfileFull, tr.ProfileFull)
+		appendTo(profSub, chk(curProf == "study"), cmdProfileStudy, tr.ProfileStudy)
+		if c.DevMode {
+			appendTo(profSub, chk(curProf == "dev"), cmdProfileDev, tr.ProfileDev)
+		}
+		appendTo(profSub, chk(curProf == "game"), cmdProfileGame, tr.ProfileGame)
+		appendTo(menu, mfPopup|mfString, profSub, tr.ProfileSubmenu)
+	}
+
+	appendTo(menu, chk(c.DevMode), cmdDevMode, tr.DevModeLabel)
 
 	appendTo(menu, chk(c.TaskbarLocked), cmdLockBarPos, tr.MenuLockBarPos)
 	appendTo(menu, mfString, cmdWinTaskbarCfg, tr.MenuWinTrayCfg)
@@ -1852,6 +2493,50 @@ func (a *App) showContextMenuWithAnchor(hasAnchor bool, anchorX, anchorY int32, 
 			a.studyWidget.ResetPosition()
 		}
 		a.flyout.RefreshUI()
+	case cmdProfileFull:
+		a.applyTaskbarProfile("full", true)
+	case cmdProfileStudy:
+		a.applyTaskbarProfile("study", true)
+	case cmdProfileDev:
+		a.applyTaskbarProfile("dev", true)
+	case cmdProfileGame:
+		a.applyTaskbarProfile("game", true)
+	case cmdDevMode:
+		a.toggleDevMode()
+	case cmdGHOpenT:
+		a.openGitHubFlyout()
+	case cmdGHRefreshT:
+		a.refreshGitHubWithOSD()
+	case cmdGHWidgetT:
+		if a.ghWidget != nil {
+			a.ghWidget.SetEnabled(!a.cfg.Get().GitHubWidget)
+		}
+		a.flyout.RefreshUI()
+	case cmdGHCompactT:
+		if a.ghWidget != nil {
+			a.ghWidget.ToggleCompact()
+		}
+		a.flyout.RefreshUI()
+	case cmdGHPosAutoT:
+		if a.ghWidget != nil {
+			a.ghWidget.SetPositionPreset("")
+		}
+		a.flyout.RefreshUI()
+	case cmdGHPosLeftT:
+		if a.ghWidget != nil {
+			a.ghWidget.SetPositionPreset("left")
+		}
+		a.flyout.RefreshUI()
+	case cmdGHPosRightT:
+		if a.ghWidget != nil {
+			a.ghWidget.SetPositionPreset("right")
+		}
+		a.flyout.RefreshUI()
+	case cmdResetGHPosT:
+		if a.ghWidget != nil {
+			a.ghWidget.ResetPosition()
+		}
+		a.flyout.RefreshUI()
 	case cmdLockBarPos:
 		_ = a.cfg.SetTaskbarLocked(!a.cfg.Get().TaskbarLocked)
 		a.flyout.RefreshUI()
@@ -1907,6 +2592,7 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 	if a.taskbarCreatedId != 0 && msg == a.taskbarCreatedId {
 		invalidateTaskbarProbeCache()
+		invalidateTransparentTaskbarCache()
 		a.trayAdded = false
 		a.addTrayIcon()
 		a.updateTrayFromSnapshot()
@@ -1921,6 +2607,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.studyWidget != nil {
 			a.studyWidget.HandleTaskbarCreated()
+		}
+		if a.ghWidget != nil {
+			a.ghWidget.HandleTaskbarCreated()
 		}
 		return 0
 	}
@@ -1937,6 +2626,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			if a.studyFlyout != nil {
 				a.studyFlyout.Hide()
+			}
+			if a.ghFlyout != nil {
+				a.ghFlyout.Hide()
 			}
 			a.flyout.Toggle()
 		case wmRButtonUp:
@@ -1967,8 +2659,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if a.studyMgr != nil {
 			sn := a.studyMgr.Snapshot()
 			a.syncStudyFocusSideEffects(sn)
+			a.syncFocusMediaState()
 			if a.studyWidget != nil {
 				a.studyWidget.SetSnapshot(sn)
+			}
+			if a.ghFlyout != nil {
+				a.ghFlyout.SetStudySnapshot(sn)
 			}
 		}
 		if a.studyFlyout != nil {
@@ -1986,12 +2682,55 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if a.studyMgr != nil {
 			sn := a.studyMgr.Snapshot()
 			a.syncStudyFocusSideEffects(sn)
+			a.syncFocusMediaState()
 			if a.studyWidget != nil {
 				a.studyWidget.SetSnapshot(sn)
+			}
+			if a.ghFlyout != nil {
+				a.ghFlyout.SetStudySnapshot(sn)
 			}
 		}
 		if a.studyFlyout != nil {
 			a.studyFlyout.RefreshUI()
+		}
+		return 0
+	case wmAppRefreshGitHub:
+		a.alertMu.Lock()
+		notices := a.ghNoticeQueue
+		a.ghNoticeQueue = nil
+		importErr := a.ghImportErr
+		importDone := a.ghImportFinished
+		a.ghImportErr = ""
+		a.ghImportFinished = false
+		a.alertMu.Unlock()
+		if a.ghMgr != nil {
+			ghSn := a.ghMgr.Snapshot()
+			if a.ghFlyout != nil {
+				if importDone {
+					a.ghFlyout.SetImportResult(importErr)
+				}
+				a.ghFlyout.SetSnapshot(ghSn)
+			}
+			if a.ghWidget != nil {
+				a.ghWidget.SetSnapshot(ghSn)
+			}
+			if a.studyFlyout != nil {
+				a.studyFlyout.SetGitHubSnapshot(ghSn)
+			}
+		} else if importDone && a.ghFlyout != nil {
+			a.ghFlyout.SetImportResult(importErr)
+		}
+		if a.osd != nil && len(notices) > 0 {
+			a.osd.Show(osdIconGitHub, "", i18n.T().GitHubTitle, notices[len(notices)-1], "")
+		}
+		return 0
+	case wmAppGitHubCI:
+		a.alertMu.Lock()
+		cis := a.ciAlertQueue
+		a.ciAlertQueue = nil
+		a.alertMu.Unlock()
+		for _, ci := range cis {
+			a.handleGitHubCIAlert(ci)
 		}
 		return 0
 	case wmAppPawnIOStatus:
@@ -2060,6 +2799,7 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmDisplayChange, wmDpiChanged:
 		// Resolution, DPI scale, or monitor topology changed: clear cached icon rects, dismiss popups, and resync taskbar widgets cleanly
 		invalidateTaskbarProbeCache()
+		invalidateTransparentTaskbarCache()
 		if a.flyout != nil {
 			a.flyout.Hide()
 		}
@@ -2072,21 +2812,28 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if a.studyFlyout != nil {
 			a.studyFlyout.Hide()
 		}
+		if a.ghFlyout != nil {
+			a.ghFlyout.Hide()
+		}
 		if a.widget != nil {
 			a.widget.SyncAndShow()
-		}
-		if a.mediaWidget != nil {
-			a.mediaWidget.SyncAndShow()
 		}
 		if a.hwWidget != nil {
 			a.hwWidget.SyncAndShow()
 		}
+		if a.mediaWidget != nil {
+			a.mediaWidget.SyncAndShow()
+		}
 		if a.studyWidget != nil {
 			a.studyWidget.SyncAndShow()
 		}
+		if a.ghWidget != nil {
+			a.ghWidget.SyncAndShow()
+		}
 		return 0
 	case wmSettingChange, wmDwmColorChanged:
-		// Windows Light/Dark theme or Accent Color switch broadcast
+		// Windows Light/Dark theme, Accent Color, or taskbar transparency change broadcast
+		invalidateTransparentTaskbarCache()
 		if a.flyout != nil {
 			a.flyout.RefreshTheme()
 		}
@@ -2110,6 +2857,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		if a.studyFlyout != nil {
 			a.studyFlyout.RefreshTheme()
+		}
+		if a.ghWidget != nil {
+			a.ghWidget.RefreshTheme()
+		}
+		if a.ghFlyout != nil {
+			a.ghFlyout.RefreshTheme()
 		}
 		return 0
 	case wmPowerBroadcast:
@@ -2172,6 +2925,9 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if a.studyWidget != nil {
 				a.studyWidget.EnsureAboveTaskbar()
 			}
+			if a.ghWidget != nil {
+				a.ghWidget.EnsureAboveTaskbar()
+			}
 		case timerFirstRunShow:
 			procKillTimer.Call(hwnd, timerFirstRunShow)
 			if a.flyout != nil {
@@ -2183,6 +2939,10 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		a.Quit()
 		return 0
 	case wmDestroy:
+		a.restoreDuckedApps()
+		if a.ambientPlayer != nil {
+			a.ambientPlayer.Stop()
+		}
 		if a.hotkeys != nil {
 			a.hotkeys.UnregisterAll(hwnd)
 		}

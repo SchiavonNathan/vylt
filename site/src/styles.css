@@ -2897,6 +2897,74 @@ button {
   background: rgba(255, 255, 255, 0.09);
 }
 
+.study-ambient-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  background: rgba(56, 189, 248, 0.045);
+}
+
+.study-ambient-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.study-ambient-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+}
+
+.study-ambient-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.study-ambient-btn {
+  border: 1px solid var(--border);
+  background: rgba(6, 11, 20, 0.72);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 7px 6px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.study-ambient-btn:hover {
+  border-color: var(--border-hi);
+  color: #ffffff;
+}
+
+.study-ambient-btn.is-on {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(56, 189, 248, 0.18);
+  color: #e0f2fe;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.16);
+}
+
+.study-ambient-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
 .study-tasks-box {
   display: flex;
   flex-direction: column;
@@ -3147,6 +3215,434 @@ button {
 .sw-col.is-today em {
   color: #c4b5fd;
   font-weight: 600;
+}
+
+/* Study Flyout GitHub Subtle Badge (Hero) */
+.hf-study-badges {
+  margin-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hf-gh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  color: #a7f3d0;
+}
+
+/* GitHub 28-day Mini Heatmap Card inside Study Flyout */
+.gh-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+}
+
+.gh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gh-head-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.gh-ci-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  color: #a7f3d0;
+  white-space: nowrap;
+}
+
+.gh-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.gh-handle {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.gh-optin-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #bae6fd;
+  white-space: nowrap;
+}
+
+.gh-stats {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gh-stats-nums {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.gh-stats-nums span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gh-stats-nums strong {
+  color: #ffffff;
+}
+
+.gh-commit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  background: rgba(52, 211, 153, 0.14);
+  color: #d1fae5;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.gh-commit-btn:hover {
+  background: rgba(52, 211, 153, 0.24);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.gh-commit-btn:active {
+  transform: scale(0.96);
+}
+
+.gh-heatmap {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(14, 1fr);
+  gap: 4px;
+}
+
+.gh-cell {
+  position: relative;
+  padding: 0;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  transition: transform 0.15s ease, background 0.2s ease, border-color 0.15s ease;
+}
+
+.gh-cell:hover,
+.gh-cell:focus-visible {
+  transform: scale(1.22);
+  z-index: 6;
+  border-color: rgba(224, 242, 254, 0.85);
+}
+
+.gh-tooltip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: #040811;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.65);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.gh-tooltip strong {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.gh-tooltip--left {
+  left: 0;
+  transform: none;
+}
+
+.gh-tooltip--right {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.gh-cell--1 {
+  background: rgba(99, 102, 241, 0.35);
+  border-color: rgba(129, 140, 248, 0.3);
+}
+
+.gh-cell--2 {
+  background: rgba(52, 211, 153, 0.38);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.gh-cell--3 {
+  background: rgba(52, 211, 153, 0.68);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.gh-cell--4 {
+  background: linear-gradient(135deg, #34d399 0%, #38bdf8 100%);
+  border-color: rgba(167, 243, 208, 0.7);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.4);
+}
+
+/* Unified 28-day Heatmap Modes: Commits (Emerald), Focus (Indigo), All (Combined) */
+.gh-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.gh-mode-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.gh-mode-tab:hover {
+  color: #ffffff;
+}
+
+.gh-mode-tab--commits.is-on {
+  background: rgba(52, 211, 153, 0.22);
+  color: #a7f3d0;
+}
+
+.gh-mode-tab--focus.is-on {
+  background: rgba(99, 102, 241, 0.28);
+  color: #c7d2fe;
+}
+
+.gh-mode-tab--all.is-on {
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.26) 0%, rgba(99, 102, 241, 0.28) 100%);
+  color: #e0f2fe;
+}
+
+.gh-cell--0 {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.05);
+}
+
+/* Emerald Commits Scale */
+.gh-cell--commits-1 {
+  background: rgba(52, 211, 153, 0.22);
+  border-color: rgba(52, 211, 153, 0.24);
+}
+
+.gh-cell--commits-2 {
+  background: rgba(52, 211, 153, 0.44);
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+.gh-cell--commits-3 {
+  background: rgba(52, 211, 153, 0.72);
+  border-color: rgba(52, 211, 153, 0.62);
+}
+
+.gh-cell--commits-4 {
+  background: #34d399;
+  border-color: rgba(167, 243, 208, 0.78);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.42);
+}
+
+/* Indigo Focus Minutes Scale */
+.gh-cell--focus-1 {
+  background: rgba(99, 102, 241, 0.24);
+  border-color: rgba(129, 140, 248, 0.26);
+}
+
+.gh-cell--focus-2 {
+  background: rgba(99, 102, 241, 0.46);
+  border-color: rgba(129, 140, 248, 0.44);
+}
+
+.gh-cell--focus-3 {
+  background: rgba(129, 140, 248, 0.74);
+  border-color: rgba(165, 180, 252, 0.65);
+}
+
+.gh-cell--focus-4 {
+  background: linear-gradient(135deg, #818cf8 0%, #a78bfa 100%);
+  border-color: rgba(199, 210, 254, 0.8);
+  box-shadow: 0 0 8px rgba(129, 140, 248, 0.45);
+}
+
+/* Combined (Commits + Focus) Scale */
+.gh-cell--all-1 {
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.34) 0%, rgba(99, 102, 241, 0.36) 100%);
+  border-color: rgba(125, 211, 252, 0.32);
+}
+
+.gh-cell--all-2 {
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.56) 0%, rgba(99, 102, 241, 0.56) 100%);
+  border-color: rgba(125, 211, 252, 0.46);
+}
+
+.gh-cell--all-3 {
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.82) 0%, rgba(129, 140, 248, 0.82) 100%);
+  border-color: rgba(186, 230, 253, 0.62);
+}
+
+.gh-cell--all-4 {
+  background: linear-gradient(135deg, #34d399 0%, #38bdf8 52%, #818cf8 100%);
+  border-color: rgba(224, 242, 254, 0.82);
+  box-shadow: 0 0 9px rgba(56, 189, 248, 0.46);
+}
+
+/* Developer Mode Toggle & Dev Context Strip */
+.study-dev-row {
+  margin-top: 10px;
+}
+
+.study-dev-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.study-dev-switch.is-on {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.16);
+  color: #a7f3d0;
+}
+
+.study-dev-context {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(52, 211, 153, 0.07);
+  border: 1px solid rgba(52, 211, 153, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.study-dev-context-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.study-dev-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.study-dev-import-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.study-dev-import-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+.study-dev-import-btn.is-done {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.12);
+  color: #a7f3d0;
+  cursor: default;
+}
+
+.study-tb-islands {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.deck-tb--github {
+  border-color: rgba(52, 211, 153, 0.32);
+}
+
+.gh-cell.is-today {
+  outline: 1.5px solid #e0f2fe;
+  outline-offset: 1px;
 }
 
 /* ==========================================================================

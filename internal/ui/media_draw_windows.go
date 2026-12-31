@@ -5,8 +5,11 @@ package ui
 import (
 	"image"
 	"math"
+	"strings"
 	"sync"
 	"time"
+
+	"vylt/internal/media"
 )
 
 type cachedAlbumAccent struct {
@@ -439,6 +442,13 @@ func (c *canvas) DrawFallbackAlbumArt(x, y, sz, r float32, accent rgba) {
 
 // DrawMediaEqualizer draws a crisp 3-bar audio equalizer.
 func (c *canvas) DrawMediaEqualizer(x, y, sz float32, tick int, playing bool, col rgba) {
+	c.DrawMediaEqualizerWithPeak(x, y, sz, tick, playing, 0, false, col)
+}
+
+// DrawMediaEqualizerWithPeak draws a crisp 3-bar audio equalizer. When hasPeak is true and
+// playing is true, bar heights respond dynamically to the real-time Core Audio peak level (0..1)
+// with subtle per-bar phase variation; otherwise it falls back to a smooth synthetic wave.
+func (c *canvas) DrawMediaEqualizerWithPeak(x, y, sz float32, tick int, playing bool, peak float32, hasPeak bool, col rgba) {
 	barW := sz * 0.21
 	gap := sz * 0.14
 	totalW := barW*3 + gap*2
@@ -446,9 +456,18 @@ func (c *canvas) DrawMediaEqualizer(x, y, sz float32, tick int, playing bool, co
 	baseY := y + sz
 
 	phases := [3]float64{0.0, 1.9, 3.6}
+	peakWeights := [3]float32{0.82, 1.0, 0.76}
 	for i := 0; i < 3; i++ {
 		var hFrac float32
-		if playing {
+		if playing && hasPeak {
+			// Perceptual curve (sqrt) makes normal listening volumes dance clearly without pegging at 100%
+			p := float32(math.Sqrt(float64(clamp01(peak))))
+			mod := float32(0.74 + 0.26*math.Sin(float64(tick)*0.85+phases[i]))
+			hFrac = 0.18 + p*peakWeights[i]*mod*0.82
+			if hFrac > 1.0 {
+				hFrac = 1.0
+			}
+		} else if playing {
 			wave := 0.5 + 0.5*math.Sin(float64(tick)*0.55+phases[i])
 			hFrac = 0.28 + float32(wave)*0.68
 		} else {
@@ -1069,5 +1088,372 @@ func (c *canvas) DrawMediaMicIcon(x, y, sz float32, muted bool, col rgba) {
 	// Diagonal mute slash when muted
 	if muted {
 		c.DrawLine(x+2.0*u, y+2.0*u, x+14.0*u, y+14.0*u, max32(1.85*u, 1.5), col)
+	}
+}
+
+// DrawStarIcon draws a crisp 5-point star centered at (cx, cy) with outer radius r.
+func (c *canvas) DrawStarIcon(cx, cy, r float32, filled bool, col rgba) {
+	if r <= 1.5 {
+		return
+	}
+	innerR := r * 0.44
+	var pts [10][2]float32
+	for i := 0; i < 10; i++ {
+		ang := -math.Pi/2 + float64(i)*math.Pi/5.0
+		rad := r
+		if i%2 == 1 {
+			rad = innerR
+		}
+		pts[i][0] = cx + rad*float32(math.Cos(ang))
+		pts[i][1] = cy + rad*float32(math.Sin(ang))
+	}
+	if filled {
+		for i := 0; i < 10; i++ {
+			next := (i + 1) % 10
+			c.fillTriangle(cx, cy, pts[i][0], pts[i][1], pts[next][0], pts[next][1], col)
+		}
+		return
+	}
+	sw := max32(1.05, r*0.20)
+	for i := 0; i < 10; i++ {
+		next := (i + 1) % 10
+		c.DrawLine(pts[i][0], pts[i][1], pts[next][0], pts[next][1], sw, col)
+	}
+}
+
+// DrawEyeIcon draws a crisp eye (visible) or eye-with-slash (hidden) icon centered at (cx, cy).
+func (c *canvas) DrawEyeIcon(cx, cy, sz float32, slashed bool, col rgba) {
+	if sz <= 2 {
+		return
+	}
+	hw := sz * 0.46
+	hh := sz * 0.28
+	sw := max32(1.1, sz*0.105)
+
+	// Upper and lower eyelid arcs
+	const segs = 8
+	prevUX, prevUY := cx-hw, cy
+	prevLX, prevLY := cx-hw, cy
+	for i := 1; i <= segs; i++ {
+		t := float64(i) / float64(segs)
+		nx := cx - hw + float32(t)*hw*2
+		arc := float32(math.Sin(t * math.Pi))
+		uy := cy - hh*arc
+		ly := cy + hh*arc
+		c.DrawLine(prevUX, prevUY, nx, uy, sw, col)
+		c.DrawLine(prevLX, prevLY, nx, ly, sw, col)
+		prevUX, prevUY = nx, uy
+		prevLX, prevLY = nx, ly
+	}
+	// Pupil
+	c.FillCircle(cx, cy, sz*0.14, col)
+
+	if slashed {
+		c.DrawLine(cx-hw*0.85, cy-hh*1.15, cx+hw*0.85, cy+hh*1.15, max32(1.3, sz*0.12), col)
+	}
+}
+
+// ResolveMediaAppBadge determines the best brand icon key and compact pill label for a media session.
+// For browser sessions playing YouTube / YouTube Music / Spotify / SoundCloud, it surfaces the service logo.
+func ResolveMediaAppBadge(sess media.SessionInfo) (iconKey string, label string) {
+	idLow := strings.ToLower(sess.ID)
+	appLow := strings.ToLower(sess.AppName)
+	albumLow := strings.ToLower(sess.Album)
+	titleLow := strings.ToLower(sess.Title)
+
+	// 1. Direct app match by AUMID / friendly app name
+	switch {
+	case strings.Contains(idLow, "spotify") || appLow == "spotify":
+		return "spotify", "Spotify"
+	case strings.Contains(idLow, "youtubemusic") || strings.Contains(idLow, "ytmusic") || strings.Contains(idLow, "cinhimbnkkae") || appLow == "youtube music":
+		return "ytmusic", "YT Music"
+	case strings.Contains(idLow, "youtube") || appLow == "youtube":
+		return "youtube", "YouTube"
+	case strings.Contains(idLow, "applemusic") || strings.Contains(idLow, "itunes") || appLow == "apple music":
+		return "applemusic", "Apple Music"
+	case strings.Contains(idLow, "tidal") || appLow == "tidal":
+		return "tidal", "TIDAL"
+	case strings.Contains(idLow, "deezer") || appLow == "deezer":
+		return "deezer", "Deezer"
+	case strings.Contains(idLow, "soundcloud") || appLow == "soundcloud":
+		return "soundcloud", "SoundCloud"
+	case strings.Contains(idLow, "amazonmusic") || appLow == "amazon music":
+		return "amazonmusic", "Amazon"
+	case strings.Contains(idLow, "vlc") || appLow == "vlc":
+		return "vlc", "VLC"
+	case strings.Contains(idLow, "discord") || appLow == "discord":
+		return "discord", "Discord"
+	}
+
+	// 2. Browser session playing a recognizable streaming service (e.g. YouTube Music / YouTube in Chrome)
+	isBrowser := strings.Contains(idLow, "chrome") || strings.Contains(idLow, "edge") ||
+		strings.Contains(idLow, "firefox") || strings.Contains(idLow, "308046b0af4a39cb") ||
+		strings.Contains(idLow, "opera") || strings.Contains(idLow, "brave") ||
+		strings.Contains(idLow, "vivaldi") || strings.Contains(idLow, "zen")
+	if isBrowser {
+		switch {
+		case strings.Contains(albumLow, "youtube music") || strings.Contains(titleLow, "youtube music"):
+			return "ytmusic", "YT Music"
+		case albumLow == "youtube" || strings.Contains(albumLow, "youtube") || strings.HasSuffix(titleLow, " - youtube"):
+			return "youtube", "YouTube"
+		case strings.Contains(albumLow, "spotify") || strings.Contains(titleLow, "spotify"):
+			return "spotify", "Spotify"
+		case strings.Contains(albumLow, "soundcloud") || strings.Contains(titleLow, "soundcloud"):
+			return "soundcloud", "SoundCloud"
+		}
+		switch {
+		case strings.Contains(idLow, "chrome") || appLow == "chrome":
+			return "chrome", "Chrome"
+		case strings.Contains(idLow, "edge") || appLow == "edge":
+			return "edge", "Edge"
+		case strings.Contains(idLow, "firefox") || idLow == "308046b0af4a39cb" || appLow == "firefox":
+			return "firefox", "Firefox"
+		case strings.Contains(idLow, "opera") || appLow == "opera":
+			return "opera", "Opera"
+		case strings.Contains(idLow, "brave") || appLow == "brave":
+			return "brave", "Brave"
+		}
+	}
+
+	lbl := strings.TrimSpace(sess.AppName)
+	if lbl == "" {
+		lbl = "Media"
+	}
+	return "generic", lbl
+}
+
+// DrawMediaAppLogo renders a crisp, SDF-antialiased vector brand logo for common media apps
+// and browsers inside (x, y, sz, sz).
+func (c *canvas) DrawMediaAppLogo(iconKey string, x, y, sz float32, fallbackCol rgba) {
+	if sz <= 2 {
+		return
+	}
+	cx := x + sz*0.5
+	cy := y + sz*0.5
+	r := sz * 0.48
+	u := sz / 16.0
+
+	drawArc := func(acx, acy, ar, a0, a1, sw float32, col rgba) {
+		const segs = 10
+		px := acx + ar*float32(math.Cos(float64(a0)))
+		py := acy + ar*float32(math.Sin(float64(a0)))
+		for i := 1; i <= segs; i++ {
+			t := float32(i) / float32(segs)
+			a := a0 + (a1-a0)*t
+			nx := acx + ar*float32(math.Cos(float64(a)))
+			ny := acy + ar*float32(math.Sin(float64(a)))
+			c.DrawLine(px, py, nx, ny, sw, col)
+			px, py = nx, ny
+		}
+	}
+
+	switch iconKey {
+	case "spotify":
+		// Spotify vibrant green circle + 3 curved soundwaves
+		c.FillCircle(cx, cy, r, rgb(29, 185, 84))
+		waveCol := rgb(14, 18, 22)
+		drawArc(cx-0.4*u, cy+6.2*u, 9.6*u, -1.96, -1.06, max32(1.25*u, 1.0), waveCol)
+		drawArc(cx-0.3*u, cy+5.8*u, 7.1*u, -1.96, -1.08, max32(1.10*u, 0.9), waveCol)
+		drawArc(cx-0.2*u, cy+5.4*u, 4.8*u, -1.94, -1.10, max32(0.95*u, 0.8), waveCol)
+
+	case "ytmusic":
+		// YouTube Music red disc + crisp white inner ring + white play triangle
+		c.FillCircle(cx, cy, r, rgb(255, 0, 51))
+		c.StrokeCircle(cx, cy, r*0.64, max32(1.0*u, 0.85), rgb(255, 255, 255))
+		c.fillTriangle(
+			cx-1.6*u, cy-2.4*u,
+			cx+2.8*u, cy,
+			cx-1.6*u, cy+2.4*u,
+			rgb(255, 255, 255),
+		)
+
+	case "youtube":
+		// YouTube red rounded rectangle + white play triangle
+		rw := sz * 0.94
+		rh := sz * 0.68
+		rx := cx - rw/2
+		ry := cy - rh/2
+		c.FillRoundedRect(rx, ry, rw, rh, 3.2*u, rgb(255, 0, 51))
+		c.fillTriangle(
+			cx-1.7*u, cy-2.5*u,
+			cx+2.7*u, cy,
+			cx-1.7*u, cy+2.5*u,
+			rgb(255, 255, 255),
+		)
+
+	case "chrome":
+		// Chrome 3-sector wheel (Red top, Yellow right, Green bottom-left) + white ring + blue core
+		minX := int(math.Floor(float64(cx - r - 1)))
+		maxX := int(math.Ceil(float64(cx + r + 1)))
+		minY := int(math.Floor(float64(cy - r - 1)))
+		maxY := int(math.Ceil(float64(cy + r + 1)))
+		if minX < 0 {
+			minX = 0
+		}
+		if minY < 0 {
+			minY = 0
+		}
+		if maxX > c.w {
+			maxX = c.w
+		}
+		if maxY > c.h {
+			maxY = c.h
+		}
+		cRed := rgb(234, 67, 53)
+		cYel := rgb(251, 188, 5)
+		cGrn := rgb(52, 168, 83)
+		for py := minY; py < maxY; py++ {
+			dy := float32(py) + 0.5 - cy
+			for px := minX; px < maxX; px++ {
+				dx := float32(px) + 0.5 - cx
+				dist := float32(math.Hypot(float64(dx), float64(dy)))
+				cov := clamp01(r - dist + 0.5)
+				if cov <= 0.004 {
+					continue
+				}
+				ang := math.Atan2(float64(dy), float64(dx)) // -pi..pi
+				var col rgba
+				switch {
+				case ang >= -2.62 && ang < -0.52:
+					col = cRed
+				case ang >= -0.52 && ang < 1.57:
+					col = cYel
+				default:
+					col = cGrn
+				}
+				c.blendPixel(px, py, col, cov)
+			}
+		}
+		c.FillCircle(cx, cy, r*0.50, rgb(255, 255, 255))
+		c.FillCircle(cx, cy, r*0.38, rgb(66, 133, 244))
+
+	case "edge":
+		// Edge teal-to-blue swirl
+		c.FillCircle(cx, cy, r, rgb(0, 120, 215))
+		drawArc(cx, cy, r*0.62, -2.5, 0.4, max32(2.4*u, 1.8), rgb(56, 224, 180))
+		c.FillCircle(cx-0.6*u, cy+1.0*u, r*0.34, rgb(14, 165, 233))
+
+	case "firefox":
+		// Firefox purple globe + fiery orange crescent
+		c.FillCircle(cx, cy, r*0.82, rgb(117, 66, 229))
+		drawArc(cx, cy, r*0.76, -0.7, 3.6, max32(2.4*u, 1.8), rgb(255, 113, 57))
+		drawArc(cx+0.6*u, cy-0.8*u, r*0.58, -1.3, 0.2, max32(1.7*u, 1.3), rgb(255, 204, 51))
+
+	case "opera":
+		// Opera red O ring
+		c.FillCircle(cx, cy, r, rgb(255, 27, 45))
+		c.FillRoundedRect(cx-r*0.36, cy-r*0.58, r*0.72, r*1.16, r*0.36, rgb(255, 255, 255))
+
+	case "brave":
+		// Brave orange rounded crest + white geometric mark
+		c.FillRoundedRect(x+1.2*u, y+1.0*u, sz-2.4*u, sz-2.0*u, 4.0*u, rgb(251, 84, 43))
+		c.fillTriangle(cx, cy-3.8*u, cx+3.4*u, cy+0.4*u, cx, cy+4.2*u, rgb(255, 255, 255))
+		c.fillTriangle(cx, cy-3.8*u, cx-3.4*u, cy+0.4*u, cx, cy+4.2*u, rgb(255, 255, 255))
+
+	case "applemusic":
+		// Apple Music pink-red rounded tile + white double note
+		c.FillRoundedRect(x+0.8*u, y+0.8*u, sz-1.6*u, sz-1.6*u, 3.6*u, rgb(250, 36, 60))
+		wCol := rgb(255, 255, 255)
+		c.FillCircle(x+5.8*u, y+11.2*u, 1.5*u, wCol)
+		c.FillCircle(x+10.4*u, y+10.2*u, 1.5*u, wCol)
+		c.DrawLine(x+7.0*u, y+10.8*u, x+7.0*u, y+5.0*u, max32(1.25*u, 1.0), wCol)
+		c.DrawLine(x+11.6*u, y+9.8*u, x+11.6*u, y+4.0*u, max32(1.25*u, 1.0), wCol)
+		c.DrawLine(x+6.8*u, y+5.0*u, x+11.8*u, y+4.0*u, max32(1.6*u, 1.2), wCol)
+
+	case "deezer":
+		// Deezer purple tile + bright equalizer bars
+		c.FillRoundedRect(x+0.8*u, y+0.8*u, sz-1.6*u, sz-1.6*u, 3.6*u, rgb(162, 56, 255))
+		wCol := rgb(255, 255, 255)
+		c.FillRoundedRect(x+3.6*u, y+8.6*u, 1.9*u, 3.8*u, 0.9*u, wCol)
+		c.FillRoundedRect(x+6.8*u, y+5.2*u, 1.9*u, 7.2*u, 0.9*u, wCol)
+		c.FillRoundedRect(x+10.0*u, y+6.8*u, 1.9*u, 5.6*u, 0.9*u, wCol)
+
+	case "tidal":
+		// TIDAL black disc + 4 white diamonds
+		c.FillCircle(cx, cy, r, rgb(15, 17, 22))
+		dR := 1.65 * u
+		drawDiamond := func(dx, dy float32) {
+			c.fillTriangle(dx, dy-dR, dx+dR, dy, dx, dy+dR, rgb(255, 255, 255))
+			c.fillTriangle(dx, dy-dR, dx-dR, dy, dx, dy+dR, rgb(255, 255, 255))
+		}
+		drawDiamond(cx-3.1*u, cy-1.2*u)
+		drawDiamond(cx, cy-1.2*u)
+		drawDiamond(cx+3.1*u, cy-1.2*u)
+		drawDiamond(cx, cy+2.0*u)
+
+	case "soundcloud":
+		// SoundCloud orange disc + white wave bars
+		c.FillCircle(cx, cy, r, rgb(255, 85, 0))
+		wCol := rgb(255, 255, 255)
+		c.FillRoundedRect(x+3.8*u, y+7.6*u, 1.3*u, 3.6*u, 0.6*u, wCol)
+		c.FillRoundedRect(x+5.8*u, y+6.2*u, 1.3*u, 5.0*u, 0.6*u, wCol)
+		c.FillRoundedRect(x+7.8*u, y+5.2*u, 4.4*u, 6.0*u, 2.2*u, wCol)
+
+	case "vlc":
+		// VLC orange traffic cone + white stripe
+		c.fillTriangle(cx, y+1.6*u, cx+5.6*u, y+13.6*u, cx-5.6*u, y+13.6*u, rgb(255, 136, 0))
+		c.FillRoundedRect(cx-3.4*u, y+7.4*u, 6.8*u, 2.1*u, 0.6*u, rgb(255, 255, 255))
+		c.FillRoundedRect(cx-6.2*u, y+12.4*u, 12.4*u, 2.0*u, 0.9*u, rgb(230, 112, 0))
+
+	case "discord":
+		// Discord blurple badge + white Clyde eyes
+		c.FillRoundedRect(x+0.8*u, y+1.4*u, sz-1.6*u, sz-2.8*u, 4.0*u, rgb(88, 101, 242))
+		c.FillCircle(cx-2.4*u, cy+0.3*u, 1.5*u, rgb(255, 255, 255))
+		c.FillCircle(cx+2.4*u, cy+0.3*u, 1.5*u, rgb(255, 255, 255))
+
+	case "amazonmusic":
+		// Amazon Music cyan disc + white smile arc
+		c.FillCircle(cx, cy, r, rgb(0, 168, 225))
+		drawArc(cx, cy-1.8*u, 5.2*u, 0.45, 2.68, max32(1.5*u, 1.15), rgb(255, 255, 255))
+
+	default:
+		// Generic accent disc + crisp white music note
+		c.FillCircle(cx, cy, r, fallbackCol)
+		wCol := rgb(255, 255, 255)
+		c.FillCircle(cx-1.4*u, cy+2.0*u, 1.6*u, wCol)
+		c.DrawLine(cx-0.1*u, cy+1.6*u, cx-0.1*u, cy-3.6*u, max32(1.3*u, 1.0), wCol)
+		c.DrawLine(cx-0.2*u, cy-3.6*u, cx+3.2*u, cy-2.4*u, max32(1.4*u, 1.0), wCol)
+	}
+}
+
+// DrawVoiceLevelMeter renders a sleek segmented live audio level meter inside (x, y, w, h).
+func (c *canvas) DrawVoiceLevelMeter(x, y, w, h float32, peak float32, muted bool, trackCol, lowCol, midCol, highCol rgba) {
+	if w <= 8 || h <= 1.5 {
+		return
+	}
+	const segs = 16
+	gap := max32(1.5, h*0.45)
+	segW := (w - gap*float32(segs-1)) / float32(segs)
+	if segW < 2 {
+		// Fallback to continuous bar on very narrow widths
+		c.FillRoundedRect(x, y, w, h, h/2, trackCol)
+		if !muted && peak > 0.01 {
+			p := float32(math.Sqrt(float64(clamp01(peak))))
+			c.FillRoundedRect(x, y, w*p, h, h/2, lowCol)
+		}
+		return
+	}
+	// Perceptual boost so normal speech illuminates the meter clearly
+	level := float32(0)
+	if !muted && peak > 0.005 {
+		level = float32(math.Sqrt(float64(clamp01(peak))))
+	}
+	lit := int(math.Round(float64(level * float32(segs))))
+	r := h / 2
+	for i := 0; i < segs; i++ {
+		sx := x + float32(i)*(segW+gap)
+		col := trackCol
+		if i < lit {
+			frac := float32(i+1) / float32(segs)
+			switch {
+			case frac > 0.82:
+				col = highCol
+			case frac > 0.60:
+				col = midCol
+			default:
+				col = lowCol
+			}
+		}
+		c.FillRoundedRect(sx, y, segW, h, r, col)
 	}
 }

@@ -1,12 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AudioLines,
   BellOff,
   BellRing,
   Check,
+  CheckCircle2,
+  CloudRain,
+  Code2,
   Cpu,
   Disc3,
   Flame,
   Gamepad2,
+  GitBranch,
+  GitCommitHorizontal,
+  GitPullRequest,
   HardDrive,
   Headphones,
   Keyboard,
@@ -30,6 +37,7 @@ import {
   Thermometer,
   Timer,
   Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import { Translation } from '../i18n';
@@ -45,6 +53,8 @@ type MetricKey = 'cpu' | 'ram' | 'gpu' | 'vram' | 'ssd';
 type OsdKind = 'mic_muted' | 'mic_live' | 'output' | 'input' | 'media';
 type StudyPresetId = 'classic' | 'deep' | 'sprint';
 type StudyPhase = 'focus' | 'short_break' | 'long_break';
+type AmbientSoundId = 'off' | 'brown' | 'pink' | 'rain';
+type HeatmapMode = 'commits' | 'focus' | 'all';
 
 interface StudyTask {
   id: string;
@@ -66,6 +76,35 @@ const WEEK_HISTORY = [
   { day: 'S', mins: 60 },
   { day: 'S', mins: 85 },
 ];
+
+const GITHUB_28D_HISTORY = [
+  1, 2, 0, 3, 2, 1, 0,
+  2, 4, 3, 1, 2, 0, 1,
+  3, 2, 4, 3, 1, 2, 0,
+  2, 3, 1, 4, 2, 3,
+];
+
+const GITHUB_28D_COMMIT_COUNTS = [
+  1, 3, 0, 6, 4, 2, 0,
+  3, 8, 5, 1, 4, 0, 2,
+  6, 3, 9, 5, 2, 3, 0,
+  4, 6, 1, 8, 3, 5,
+];
+
+const GITHUB_28D_FOCUS_MINS = [
+  25, 50, 50, 75, 0, 25, 0,
+  50, 100, 75, 25, 50, 50, 0,
+  75, 50, 125, 75, 0, 50, 25,
+  50, 75, 25, 100, 50, 75,
+];
+
+function focusMinutesToLevel(mins: number): number {
+  if (mins <= 0) return 0;
+  if (mins <= 25) return 1;
+  if (mins <= 50) return 2;
+  if (mins <= 75) return 3;
+  return 4;
+}
 
 function formatTimer(totalSec: number): string {
   const safe = Math.max(0, totalSec);
@@ -159,6 +198,12 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
   ]);
   const [activeTaskId, setActiveTaskId] = useState('t1');
   const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [commitsToday, setCommitsToday] = useState(4);
+  const [devMode, setDevMode] = useState(true);
+  const [heatmapMode, setHeatmapMode] = useState<HeatmapMode>('all');
+  const [prImported, setPrImported] = useState(false);
+  const [ambientSound, setAmbientSound] = useState<AmbientSoundId>('brown');
+  const [hoveredHeatmapIdx, setHoveredHeatmapIdx] = useState<number | null>(null);
 
   useEffect(() => {
     setStudyTasks((prev) =>
@@ -246,6 +291,48 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
   const toggleStudyTask = (id: string) => {
     setStudyTasks((prev) => prev.map((task) => (task.id === id ? { ...task, done: !task.done } : task)));
   };
+
+  const importSamplePr = () => {
+    if (prImported) return;
+    const id = 't-pr42';
+    setStudyTasks((prev) => [{ id, title: t.study.devContextPrTask, done: false }, ...prev]);
+    setActiveTaskId(id);
+    setPrImported(true);
+  };
+
+  const githubTodayCommitLevel = Math.min(4, Math.max(0, Math.ceil(commitsToday / 2)));
+  const githubTodayFocusLevel = focusMinutesToLevel(todayFocusMin);
+  const githubPastDates = useMemo(() => {
+    const now = new Date();
+    return GITHUB_28D_HISTORY.map((_, idx) => {
+      const d = new Date(now);
+      d.setDate(now.getDate() - (GITHUB_28D_HISTORY.length - idx));
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      return `${dd}/${mm}`;
+    });
+  }, []);
+  const githubHeatmapDays = [
+    ...GITHUB_28D_HISTORY.map((commitLevel, idx) => {
+      const focusMins = GITHUB_28D_FOCUS_MINS[idx];
+      return {
+        commitLevel,
+        focusLevel: focusMinutesToLevel(focusMins),
+        commits: GITHUB_28D_COMMIT_COUNTS[idx],
+        focusMins,
+        dateLabel: githubPastDates[idx],
+        isToday: false,
+      };
+    }),
+    {
+      commitLevel: githubTodayCommitLevel,
+      focusLevel: githubTodayFocusLevel,
+      commits: commitsToday,
+      focusMins: todayFocusMin,
+      dateLabel: t.study.githubToday,
+      isToday: true,
+    },
+  ];
 
   const activeTask = studyTasks.find((task) => task.id === activeTaskId) ?? studyTasks[0];
   const studyPhaseLabel =
@@ -940,6 +1027,33 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                   </div>
                 </div>
 
+                <div className="study-ambient-box">
+                  <div className="ctrl-row-head">
+                    <span className="study-ambient-label">
+                      <AudioLines size={12} className="c-cyan" aria-hidden="true" />
+                      {t.study.ambientLabel}
+                    </span>
+                    <span className="study-ambient-badge">{t.study.ambientBadge}</span>
+                  </div>
+                  <div className="study-ambient-strip" role="group" aria-label={t.study.ambientLabel}>
+                    {(['off', 'brown', 'pink', 'rain'] as AmbientSoundId[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={ambientSound === mode}
+                        className={`study-ambient-btn ${ambientSound === mode ? 'is-on' : ''}`}
+                        onClick={() => setAmbientSound(mode)}
+                      >
+                        {mode === 'off' && <VolumeX size={11} aria-hidden="true" />}
+                        {mode === 'rain' && <CloudRain size={11} aria-hidden="true" />}
+                        {(mode === 'brown' || mode === 'pink') && <AudioLines size={11} aria-hidden="true" />}
+                        <span>{t.study.ambientOptions[mode]}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="study-ambient-hint">{t.study.ambientHint}</p>
+                </div>
+
                 <div className="study-tasks-box">
                   <div className="ctrl-row-head">
                     <span>{t.study.tasksTitle}</span>
@@ -1006,6 +1120,25 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                     <span>{studyDnd ? t.study.dndOn : t.study.dndOff}</span>
                   </button>
                 </div>
+
+                <div className="study-dnd-row study-dev-row">
+                  <div>
+                    <div className="study-dev-title-row">
+                      <strong>{t.study.devModeLabel}</strong>
+                      <span className="gh-optin-pill">{t.study.devModeBadge}</span>
+                    </div>
+                    <p>{t.study.devModeHint}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`game-switch study-dev-switch ${devMode ? 'is-on' : ''}`}
+                    aria-pressed={devMode}
+                    onClick={() => setDevMode((v) => !v)}
+                  >
+                    <Code2 size={12} aria-hidden="true" />
+                    <span>{devMode ? t.study.devModeOn : t.study.devModeOff}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Right: Live Study Flyout Preview + Pomodoro Taskbar Island */}
@@ -1043,6 +1176,30 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                     </div>
                   </div>
 
+                  {devMode && (
+                    <div className="study-dev-context">
+                      <div className="study-dev-context-info">
+                        <span className="study-dev-repo">
+                          <GitBranch size={11} className="c-emerald" aria-hidden="true" />
+                          {t.study.devContextRepo}
+                        </span>
+                        <span className="gh-ci-pill">
+                          <CheckCircle2 size={10} aria-hidden="true" />
+                          {t.study.devContextCi}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`study-dev-import-btn ${prImported ? 'is-done' : ''}`}
+                        onClick={importSamplePr}
+                        disabled={prImported}
+                      >
+                        <GitPullRequest size={10} aria-hidden="true" />
+                        <span>{prImported ? t.study.devContextPrImported : t.study.devContextImportPr}</span>
+                      </button>
+                    </div>
+                  )}
+
                   <div className="study-goal-bar">
                     <div className="study-goal-head">
                       <span>{t.study.goalLabel}</span>
@@ -1073,21 +1230,147 @@ export const WorkbenchSection: React.FC<WorkbenchSectionProps> = ({ t }) => {
                       })}
                     </div>
                   </div>
+
+                  {devMode && (
+                    <div className="gh-card">
+                      <div className="gh-head">
+                        <span className="gh-title">
+                          <GitCommitHorizontal size={12} className="c-emerald" aria-hidden="true" />
+                          <span>{t.study.githubTitle}</span>
+                          <span className="gh-handle">{t.study.githubHandle}</span>
+                        </span>
+                        <div className="gh-mode-tabs" role="tablist" aria-label={t.study.heatmapAriaMode}>
+                          {(['commits', 'focus', 'all'] as HeatmapMode[]).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              role="tab"
+                              aria-selected={heatmapMode === mode}
+                              className={`gh-mode-tab gh-mode-tab--${mode} ${heatmapMode === mode ? 'is-on' : ''}`}
+                              onClick={() => setHeatmapMode(mode)}
+                            >
+                              {t.study.heatmapModes[mode]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="gh-stats">
+                        <div className="gh-stats-nums">
+                          <span><strong>{commitsToday}</strong> {t.study.githubCommitsToday}</span>
+                          <span>
+                            <GitPullRequest size={11} className="c-cyan" aria-hidden="true" /> <strong>2</strong> {t.study.githubOpenPrs}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="gh-commit-btn"
+                          onClick={() => setCommitsToday((c) => c + 1)}
+                        >
+                          <Plus size={11} aria-hidden="true" /> {t.study.githubAddCommit}
+                        </button>
+                      </div>
+                      <div className="gh-heatmap" role="list" aria-label={t.study.githubHeatmapAria}>
+                        {githubHeatmapDays.map((day, idx) => {
+                          const col = idx % 14;
+                          const alignClass =
+                            col <= 2 ? 'gh-tooltip--left' : col >= 11 ? 'gh-tooltip--right' : '';
+                          const commitText =
+                            day.commits === 0
+                              ? t.study.githubNoCommits
+                              : `${day.commits} ${day.commits === 1 ? t.study.githubCommitSingular : t.study.githubCommitPlural}`;
+                          const focusText =
+                            day.focusMins === 0
+                              ? t.study.heatmapNoFocus
+                              : `${day.focusMins} ${t.study.heatmapFocusUnit}`;
+
+                          let cellClass = 'gh-cell--0';
+                          let tooltipDetail = '';
+                          if (heatmapMode === 'commits') {
+                            cellClass = `gh-cell--commits-${day.commitLevel}`;
+                            tooltipDetail = commitText;
+                          } else if (heatmapMode === 'focus') {
+                            cellClass = `gh-cell--focus-${day.focusLevel}`;
+                            tooltipDetail = focusText;
+                          } else {
+                            if (day.commits > 0 && day.focusMins > 0) {
+                              const combinedLevel = Math.min(4, Math.max(1, Math.round((day.commitLevel + day.focusLevel) / 2)));
+                              cellClass = `gh-cell--all-${combinedLevel}`;
+                              tooltipDetail = `${commitText} · ${focusText}`;
+                            } else if (day.commits > 0) {
+                              cellClass = `gh-cell--commits-${day.commitLevel}`;
+                              tooltipDetail = commitText;
+                            } else if (day.focusMins > 0) {
+                              cellClass = `gh-cell--focus-${day.focusLevel}`;
+                              tooltipDetail = focusText;
+                            } else {
+                              cellClass = 'gh-cell--0';
+                              tooltipDetail = t.study.heatmapNoActivity;
+                            }
+                          }
+
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              role="listitem"
+                              className={`gh-cell ${cellClass} ${day.isToday ? 'is-today' : ''}`}
+                              aria-label={`${day.dateLabel}: ${tooltipDetail}`}
+                              onMouseEnter={() => setHoveredHeatmapIdx(idx)}
+                              onMouseLeave={() => setHoveredHeatmapIdx((cur) => (cur === idx ? null : cur))}
+                              onFocus={() => setHoveredHeatmapIdx(idx)}
+                              onBlur={() => setHoveredHeatmapIdx((cur) => (cur === idx ? null : cur))}
+                            >
+                              {hoveredHeatmapIdx === idx && (
+                                <span className={`gh-tooltip ${alignClass}`} role="tooltip">
+                                  <strong>{day.dateLabel}</strong> · {tooltipDetail}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="deck-tb-wrap">
                   <span className="deck-tb-cap">{t.study.taskbarLabel}</span>
-                  <div className="deck-tb">
-                    <VyltMark size={15} mood="focus" />
-                    <span className="tb-sep" aria-hidden="true" />
-                    <span className="tb-val tb-val--violet">
-                      <Timer size={12} aria-hidden="true" /> {formatTimer(studyRemainingSec)}
-                    </span>
-                    <span className="tb-val">{studyPhaseLabel}</span>
-                    {studyDnd && (
+                  <div className="study-tb-islands">
+                    <div className="deck-tb">
+                      <VyltMark size={15} mood="focus" />
+                      <span className="tb-sep" aria-hidden="true" />
                       <span className="tb-val tb-val--violet">
-                        <BellOff size={11} aria-hidden="true" /> DND
+                        <Timer size={12} aria-hidden="true" /> {formatTimer(studyRemainingSec)}
                       </span>
+                      <span className="tb-val">{studyPhaseLabel}</span>
+                      {ambientSound !== 'off' && (
+                        <span className="tb-val tb-val--cyan">
+                          {ambientSound === 'rain' ? (
+                            <CloudRain size={11} aria-hidden="true" />
+                          ) : (
+                            <AudioLines size={11} aria-hidden="true" />
+                          )}{' '}
+                          {t.study.ambientOptions[ambientSound]}
+                        </span>
+                      )}
+                      {studyDnd && (
+                        <span className="tb-val tb-val--violet">
+                          <BellOff size={11} aria-hidden="true" /> DND
+                        </span>
+                      )}
+                    </div>
+                    {devMode && (
+                      <div className="deck-tb deck-tb--github">
+                        <span className="tb-val tb-val--emerald">
+                          <GitCommitHorizontal size={12} aria-hidden="true" /> {commitsToday}
+                        </span>
+                        <span className="tb-val tb-val--emerald">
+                          <CheckCircle2 size={11} aria-hidden="true" /> CI ✓
+                        </span>
+                        <span className="tb-val tb-val--cyan">
+                          <GitPullRequest size={11} aria-hidden="true" /> 2
+                        </span>
+                      </div>
                     )}
                   </div>
                 </div>

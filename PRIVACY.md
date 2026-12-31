@@ -20,8 +20,13 @@ Vylt is a local Windows 11 desktop utility that monitors wireless peripheral bat
 - **Startup Task:** Optional, user-controlled setting allowing Vylt to start automatically when you sign in to Windows.
 
 ### Network Access
-- The **Microsoft Store (MSIX)** version of Vylt makes **zero network requests**; updates are managed exclusively by the Microsoft Store and external driver downloads are disabled.
+- The **Microsoft Store (MSIX)** version of Vylt makes **zero background network requests** by default; updates are managed exclusively by the Microsoft Store and external driver downloads are disabled.
 - The standalone (portable / MSI) edition optionally queries GitHub's public Releases API only when checking for Vylt updates (verified with SHA-256) or when you explicitly click to install the optional signed **PawnIO** CPU temperature driver (verified over HTTPS against official GitHub release hosts and Windows Authenticode `WinVerifyTrust`), without sending any personal or device identifiers.
+
+### Optional Developer Mode & GitHub Integration (Opt-in)
+- **Developer Mode** (the 5th dedicated GitHub taskbar island, GitHub Actions CI alerts, PR/Issue Pomodoro import, and unified 28-day heatmap) is **disabled by default**. Until you explicitly enable Developer Mode and configure a GitHub `@username` (`-github-user` or Settings), Vylt makes **zero external calls** to GitHub.
+- When enabled, Vylt makes **direct HTTPS requests exclusively to `api.github.com`** — no proxy, backend, or third-party server ever sits between your PC and GitHub.
+- If you choose to supply an optional Personal Access Token (PAT, e.g., from `gh auth token`) for private contribution counts or higher rate limits, Vylt encrypts it locally at rest using **Windows DPAPI (`CryptProtectData`)**, bound to your local Windows user profile. The token is never logged, exported in diagnostics, or sent anywhere except `api.github.com`.
 
 ### Contact
 For privacy questions or support, open an issue at:  
@@ -47,8 +52,13 @@ O **Vylt** é um utilitário local para Windows 11 que monitora o nível de bate
 - **Inicialização com o Windows (`StartupTask`):** opcional e controlado pelo usuário.
 
 ### Acesso à Rede
-- A versão da **Microsoft Store (MSIX)** do Vylt **não faz nenhuma requisição de rede**; as atualizações são gerenciadas exclusivamente pela Microsoft Store e downloads externos ficam desativados.
+- A versão da **Microsoft Store (MSIX)** do Vylt **não faz nenhuma requisição de rede em segundo plano** por padrão; as atualizações são gerenciadas exclusivamente pela Microsoft Store e downloads externos ficam desativados.
 - A versão avulsa (portátil / MSI) consulta opcionalmente a API pública de Releases do GitHub apenas para verificar atualizações do Vylt (verificadas com SHA-256) ou quando você solicita explicitamente a instalação opcional do driver assinado **PawnIO** para temperatura da CPU (verificado via HTTPS nos domínios oficiais do GitHub e assinatura Authenticode `WinVerifyTrust`), sem enviar dados pessoais ou identificadores do dispositivo.
+
+### Modo Desenvolvedor e Integração Opcional com GitHub (Opt-in)
+- O **Modo Desenvolvedor / GitHub** (5ª ilha dedicada do GitHub na barra de tarefas, alertas de CI do GitHub Actions, importação de PRs/Issues no Pomodoro e heatmap unificado de 28 dias) vem **desligado por padrão**. Enquanto não for ativado explicitamente pelo usuário (com um `@username` via `-github-user` ou nas Configurações), o Vylt faz **zero chamadas externas** ao GitHub.
+- Quando ativado pelo usuário, o Vylt faz **requisições HTTPS diretas exclusivamente para `api.github.com`** — sem nenhum servidor intermediário, proxy ou telemetria.
+- Caso você opte por informar um Personal Access Token (PAT, por exemplo via `gh auth token`), ele é armazenado localmente criptografado com **Windows DPAPI (`CryptProtectData`)**, vinculado à sua conta local do Windows. O token nunca é gravado em texto puro, nunca aparece em diagnósticos e nunca é enviado para nenhum destino além de `api.github.com`.
 
 ### Contato
 Dúvidas sobre privacidade ou suporte:  

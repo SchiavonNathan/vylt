@@ -91,6 +91,7 @@ func (s horizSpan) valid() bool {
 type taskbarSafeBounds struct {
 	MinX          int32
 	MaxX          int32
+	UsableRight   int32 // Usable end coordinate along the primary axis (rightEdge for horiz, bottomEdge for vert)
 	TrayLeft      int32 // TrayNotifyWnd / ClockButton start along the primary axis (Left for horiz, Top for vert)
 	CenterSpan    horizSpan
 	OccupiedSpans []horizSpan // Hard exclusion spans (Windows taskbar icons, Start, Search, Widgets)
@@ -98,6 +99,14 @@ type taskbarSafeBounds struct {
 	Centered      bool
 	Vertical      bool
 	Edge          taskbarEdge
+}
+
+// usableEnd returns the exclusive end coordinate along the taskbar's primary axis.
+func (b taskbarSafeBounds) usableEnd(extent int32) int32 {
+	if b.UsableRight > b.MinX {
+		return b.UsableRight
+	}
+	return b.MaxX + extent
 }
 
 // allObstacles combines Windows taskbar occupied spans (higher priority) with sibling Vylt widget spans.
@@ -185,6 +194,7 @@ func probeTaskbarSafeBoundsEx(target taskbarTarget, extent int32, scale float32,
 		return taskbarSafeBounds{
 			MinX:          minY,
 			MaxX:          maxY,
+			UsableRight:   bottomEdge,
 			TrayLeft:      trayTop,
 			OccupiedSpans: occ,
 			LiveUIA:       live,
@@ -264,6 +274,7 @@ func probeTaskbarSafeBoundsEx(target taskbarTarget, extent int32, scale float32,
 	return taskbarSafeBounds{
 		MinX:          minX,
 		MaxX:          maxX,
+		UsableRight:   rightEdge,
 		TrayLeft:      trayLeft,
 		CenterSpan:    centerSpan,
 		OccupiedSpans: occ,
@@ -510,18 +521,17 @@ func resolveNonOverlappingMulti(x, width, minX, maxX int32, obstacles []horizSpa
 	return bestFallback
 }
 
-// hasCleanTaskbarSlot reports whether a widget of primary-axis extent `width` has at least one
-// collision-free placement inside [bounds.MinX, bounds.MaxX] avoiding Windows icons and sibling widgets.
-func hasCleanTaskbarSlot(width int32, bounds taskbarSafeBounds, siblings []horizSpan, gap int32) bool {
-	if width <= 0 || bounds.MaxX < bounds.MinX {
+// hasCleanSlotInRange reports whether a widget of primary-axis extent `width` has at least one
+// collision-free placement inside [minX, maxX] avoiding all obstacle spans in `obstacles`.
+func hasCleanSlotInRange(width, minX, maxX int32, obstacles []horizSpan, gap int32) bool {
+	if width <= 0 || maxX < minX {
 		return false
 	}
-	obstacles := bounds.allObstacles(siblings)
 	if len(obstacles) == 0 {
 		return true
 	}
 	overlapsAny := func(pos int32) bool {
-		if pos < bounds.MinX || pos > bounds.MaxX {
+		if pos < minX || pos > maxX {
 			return true
 		}
 		for _, s := range obstacles {
@@ -534,7 +544,7 @@ func hasCleanTaskbarSlot(width int32, bounds taskbarSafeBounds, siblings []horiz
 		}
 		return false
 	}
-	if !overlapsAny(bounds.MinX) || !overlapsAny(bounds.MaxX) {
+	if !overlapsAny(minX) || !overlapsAny(maxX) {
 		return true
 	}
 	for _, s := range obstacles {
@@ -549,6 +559,194 @@ func hasCleanTaskbarSlot(width int32, bounds taskbarSafeBounds, siblings []horiz
 		}
 	}
 	return false
+}
+
+// hasCleanTaskbarSlot reports whether a widget of primary-axis extent `width` has at least one
+// collision-free placement inside [bounds.MinX, bounds.MaxX] avoiding Windows icons and sibling widgets.
+func hasCleanTaskbarSlot(width int32, bounds taskbarSafeBounds, siblings []horizSpan, gap int32) bool {
+	return hasCleanSlotInRange(width, bounds.MinX, bounds.MaxX, bounds.allObstacles(siblings), gap)
+}
+
+// computeOSFreeZones subtracts Windows taskbar occupied spans (with `gap` clearance on each side)
+// from [minX, usableRight) and returns the resulting disjoint usable zones along the primary axis.
+func computeOSFreeZones(minX, usableRight int32, occupied []horizSpan, gap int32) []horizSpan {
+	if usableRight <= minX {
+		return nil
+	}
+	if len(occupied) == 0 {
+		return []horizSpan{{Left: minX, Right: usableRight}}
+	}
+	merged := mergeTaskbarSpans(occupied, 0)
+	if len(merged) == 0 {
+		return []horizSpan{{Left: minX, Right: usableRight}}
+	}
+	zones := make([]horizSpan, 0, len(merged)+1)
+	cur := minX
+	for _, s := range merged {
+		segRight := s.Left - gap
+		if segRight > usableRight {
+			segRight = usableRight
+		}
+		if segRight > cur {
+			zones = append(zones, horizSpan{Left: cur, Right: segRight})
+		}
+		nextCur := s.Right + gap
+		if nextCur > cur {
+			cur = nextCur
+		}
+		if cur >= usableRight {
+			break
+		}
+	}
+	if cur < usableRight {
+		zones = append(zones, horizSpan{Left: cur, Right: usableRight})
+	}
+	return zones
+}
+
+// selectPreferredOSZone chooses the OS free zone closest to refPoint, skipping narrow slivers
+// smaller than minExtent whenever at least one zone can fit minExtent.
+func selectPreferredOSZone(zones []horizSpan, refPoint, minExtent int32) (horizSpan, bool) {
+	if len(zones) == 0 {
+		return horizSpan{}, false
+	}
+	distToZone := func(z horizSpan) int32 {
+		if refPoint < z.Left {
+			return z.Left - refPoint
+		}
+		if refPoint > z.Right {
+			return refPoint - z.Right
+		}
+		return 0
+	}
+	bestIdx := -1
+	bestDist := int32(1 << 30)
+	for i, z := range zones {
+		if minExtent > 0 && z.Right-z.Left < minExtent {
+			continue
+		}
+		d := distToZone(z)
+		if d < bestDist {
+			bestDist = d
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return zones[bestIdx], true
+	}
+	for i, z := range zones {
+		d := distToZone(z)
+		if d < bestDist {
+			bestDist = d
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return zones[bestIdx], true
+	}
+	return horizSpan{}, false
+}
+
+// resolveZoneReferencePoint computes the anchor reference point along the primary axis used to
+// determine which Windows taskbar free zone (e.g. left vs right of centered icons) a widget belongs to.
+func resolveZoneReferencePoint(preset string, anchor config.WidgetAnchor, hasAnchor bool, savedPos int, hasSaved bool, defaultPos, extent int32, bounds taskbarSafeBounds, scale float32) int32 {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	usableEnd := bounds.usableEnd(extent)
+	switch preset {
+	case "left":
+		return bounds.MinX
+	case "right":
+		return usableEnd
+	}
+	if hasAnchor {
+		off := int32(math.Round(float64(anchor.OffsetLog) * float64(scale)))
+		if anchor.Side == "right" {
+			return usableEnd - off
+		}
+		return bounds.MinX + off
+	}
+	if hasSaved && savedPos >= 0 {
+		return int32(savedPos) + extent/2
+	}
+	return defaultPos + extent/2
+}
+
+// resolveTaskbarAxisPlacement computes a deterministic primary-axis coordinate, extent, and
+// autoCompact flag for a widget against Windows icons and strictly higher-priority sibling spans.
+// It prefers keeping the widget in its own OS taskbar zone (auto-compacting in place when tight)
+// rather than flinging it across centered Windows taskbar icons to the opposite side.
+func resolveTaskbarAxisPlacement(
+	fullExt int32,
+	compactExt int32,
+	canAutoCompact bool,
+	boundsFull taskbarSafeBounds,
+	boundsCompact taskbarSafeBounds,
+	defaultPosFull int32,
+	defaultPosCompact int32,
+	posPreset string,
+	savedPos int,
+	hasSaved bool,
+	anchor config.WidgetAnchor,
+	hasAnchor bool,
+	higherSibs []horizSpan,
+	scale float32,
+) (pos, extent int32, autoComp bool) {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	gap := int32(10 * scale)
+	usableEnd := boundsFull.usableEnd(fullExt)
+	osZones := computeOSFreeZones(boundsFull.MinX, usableEnd, boundsFull.OccupiedSpans, gap)
+
+	minExt := fullExt
+	if canAutoCompact && compactExt > 0 && compactExt < minExt {
+		minExt = compactExt
+	}
+	refPt := resolveZoneReferencePoint(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosFull, fullExt, boundsFull, scale)
+	prefZone, hasPrefZone := selectPreferredOSZone(osZones, refPt, minExt)
+
+	// Step 1: Full size inside preferred OS zone (keeps widget on its own side of Windows icons)
+	if hasPrefZone && hasCleanSlotInRange(fullExt, prefZone.Left, prefZone.Right-fullExt, higherSibs, gap) {
+		zMax := prefZone.Right - fullExt
+		desired := resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosFull, boundsFull, scale)
+		pos = resolveNonOverlappingMulti(desired, fullExt, prefZone.Left, zMax, higherSibs, gap)
+		return pos, fullExt, false
+	}
+
+	// Step 2: Auto-compact in place inside preferred OS zone before ever crossing Windows icons
+	if hasPrefZone && canAutoCompact && compactExt > 0 && hasCleanSlotInRange(compactExt, prefZone.Left, prefZone.Right-compactExt, higherSibs, gap) {
+		zMax := prefZone.Right - compactExt
+		desired := resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosCompact, boundsCompact, scale)
+		pos = resolveNonOverlappingMulti(desired, compactExt, prefZone.Left, zMax, higherSibs, gap)
+		return pos, compactExt, true
+	}
+
+	// Step 3: Preferred zone cannot hold even compact mode; fall back across full taskbar
+	fullObs := boundsFull.allObstacles(higherSibs)
+	if hasCleanTaskbarSlot(fullExt, boundsFull, higherSibs, gap) {
+		desired := resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosFull, boundsFull, scale)
+		pos = resolveNonOverlappingMulti(desired, fullExt, boundsFull.MinX, boundsFull.MaxX, fullObs, gap)
+		return pos, fullExt, false
+	}
+	if canAutoCompact && compactExt > 0 && hasCleanTaskbarSlot(compactExt, boundsCompact, higherSibs, gap) {
+		compObs := boundsCompact.allObstacles(higherSibs)
+		desired := resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosCompact, boundsCompact, scale)
+		pos = resolveNonOverlappingMulti(desired, compactExt, boundsCompact.MinX, boundsCompact.MaxX, compObs, gap)
+		return pos, compactExt, true
+	}
+
+	// Step 4: Extremely crowded taskbar fallback — prefer compact to minimize overlap
+	if canAutoCompact && compactExt > 0 && compactExt < fullExt && len(fullObs) > 0 {
+		compObs := boundsCompact.allObstacles(higherSibs)
+		desired := resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosCompact, boundsCompact, scale)
+		pos = resolveNonOverlappingMulti(desired, compactExt, boundsCompact.MinX, boundsCompact.MaxX, compObs, gap)
+		return pos, compactExt, true
+	}
+	desired := resolveAnchoredPos(posPreset, anchor, hasAnchor, savedPos, hasSaved, defaultPosFull, boundsFull, scale)
+	pos = resolveNonOverlappingMulti(desired, fullExt, boundsFull.MinX, boundsFull.MaxX, fullObs, gap)
+	return pos, fullExt, false
 }
 
 // snapTaskbarDragMulti applies smooth magnetic snapping and HARD anti-collision against BOTH
@@ -660,9 +858,38 @@ func resolveAnchoredPos(preset string, anchor config.WidgetAnchor, hasAnchor boo
 	return pos
 }
 
+// widgetLayoutPriority defines the strict acyclic layout priority order across taskbar widgets
+// (Battery -> Hardware -> Media -> Study -> GitHub). Each widget only treats Windows icons and
+// strictly higher-priority siblings as obstacles during automatic layout, preventing widgets from
+// swapping order or ping-ponging across the taskbar when a higher-priority widget resizes.
+func widgetLayoutPriority(key string) int {
+	switch key {
+	case "battery":
+		return 0
+	case "hardware":
+		return 1
+	case "media":
+		return 2
+	case "study":
+		return 3
+	case "github":
+		return 4
+	default:
+		return 100
+	}
+}
+
+var coordinatingWidgets bool
+
 // coordinateTaskbarWidgets runs a deterministic layout pass across all active taskbar widgets
-// (Battery -> Hardware -> Media -> Study) whenever a widget moves, resizes, toggles, or changes preset.
+// (Battery -> Hardware -> Media -> Study -> GitHub) whenever a widget moves, resizes, toggles, or changes preset.
 func coordinateTaskbarWidgets(exclude string) {
+	if coordinatingWidgets {
+		return
+	}
+	coordinatingWidgets = true
+	defer func() { coordinatingWidgets = false }()
+
 	if exclude != "battery" && activeWidget != nil && activeWidget.enabled && !activeWidget.anyDragging() {
 		activeWidget.sync(false)
 	}
@@ -675,13 +902,66 @@ func coordinateTaskbarWidgets(exclude string) {
 	if exclude != "study" && activeStudyWidget != nil && activeStudyWidget.enabled && !activeStudyWidget.anyDragging() {
 		activeStudyWidget.sync(false)
 	}
+	if exclude != "github" && activeGitHubWidget != nil && activeGitHubWidget.enabled && !activeGitHubWidget.anyDragging() {
+		activeGitHubWidget.sync(false)
+	}
+}
+
+// coordinateLowerPriorityWidgets updates only active taskbar widgets strictly lower in layout
+// priority than sourceKey so resize/visibility changes cascade immediately in a single DAG pass.
+func coordinateLowerPriorityWidgets(sourceKey string) {
+	if coordinatingWidgets {
+		return
+	}
+	srcRank := widgetLayoutPriority(sourceKey)
+	if srcRank >= widgetLayoutPriority("github") {
+		return
+	}
+	coordinatingWidgets = true
+	defer func() { coordinatingWidgets = false }()
+
+	if srcRank < widgetLayoutPriority("battery") && activeWidget != nil && activeWidget.enabled && !activeWidget.anyDragging() {
+		activeWidget.sync(false)
+	}
+	if srcRank < widgetLayoutPriority("hardware") && activeHwWidget != nil && activeHwWidget.enabled && !activeHwWidget.anyDragging() {
+		activeHwWidget.sync(false)
+	}
+	if srcRank < widgetLayoutPriority("media") && activeMediaWidget != nil && activeMediaWidget.enabled && !activeMediaWidget.anyDragging() {
+		activeMediaWidget.sync(false)
+	}
+	if srcRank < widgetLayoutPriority("study") && activeStudyWidget != nil && activeStudyWidget.enabled && !activeStudyWidget.anyDragging() {
+		activeStudyWidget.sync(false)
+	}
+	if srcRank < widgetLayoutPriority("github") && activeGitHubWidget != nil && activeGitHubWidget.enabled && !activeGitHubWidget.anyDragging() {
+		activeGitHubWidget.sync(false)
+	}
 }
 
 // siblingSpansForTaskbar returns the primary-axis spans of all OTHER active Vylt taskbar widgets
-// on the given taskbar HWND. exclude must be "battery", "media", "hardware", or "study".
+// on the given taskbar HWND. Used during interactive dragging for magnetic snap and anti-collision.
 func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) []horizSpan {
+	return collectSiblingSpansForTaskbar(exclude, taskbarHwnd, vertical, false)
+}
+
+// higherPrioritySiblingSpansForTaskbar returns the primary-axis spans of active Vylt taskbar widgets
+// with strictly higher layout priority than `forWidget` on the given taskbar HWND.
+func higherPrioritySiblingSpansForTaskbar(forWidget string, taskbarHwnd uintptr, vertical bool) []horizSpan {
+	return collectSiblingSpansForTaskbar(forWidget, taskbarHwnd, vertical, true)
+}
+
+func collectSiblingSpansForTaskbar(widgetKey string, taskbarHwnd uintptr, vertical bool, onlyHigherPriority bool) []horizSpan {
 	if taskbarHwnd == 0 {
 		return nil
+	}
+	myRank := widgetLayoutPriority(widgetKey)
+	include := func(otherKey string) bool {
+		if otherKey == widgetKey {
+			return false
+		}
+		if onlyHigherPriority {
+			return widgetLayoutPriority(otherKey) < myRank
+		}
+		return true
 	}
 	spanOf := func(x, y, w, h int32) horizSpan {
 		if vertical {
@@ -696,7 +976,7 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 		return horizSpan{Left: x, Right: x + w}
 	}
 	var out []horizSpan
-	if exclude != "battery" {
+	if include("battery") {
 		if w := activeWidget; w != nil && w.enabled {
 			if !w.hiddenFS && w.taskbarHwnd == taskbarHwnd && isWinVisible(w.hwnd) {
 				if sp := spanOf(w.curX, w.curY, w.curW, w.curH); sp.valid() {
@@ -712,7 +992,7 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 			}
 		}
 	}
-	if exclude != "media" {
+	if include("media") {
 		if mw := activeMediaWidget; mw != nil && mw.enabled {
 			if !mw.hiddenFS && mw.taskbarHwnd == taskbarHwnd && isWinVisible(mw.hwnd) {
 				if sp := spanOf(mw.curX, mw.curY, mw.curW, mw.curH); sp.valid() {
@@ -728,7 +1008,7 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 			}
 		}
 	}
-	if exclude != "hardware" {
+	if include("hardware") {
 		if hw := activeHwWidget; hw != nil && hw.enabled {
 			if !hw.hiddenFS && hw.taskbarHwnd == taskbarHwnd && isWinVisible(hw.hwnd) {
 				if sp := spanOf(hw.curX, hw.curY, hw.curW, hw.curH); sp.valid() {
@@ -744,7 +1024,7 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 			}
 		}
 	}
-	if exclude != "study" {
+	if include("study") {
 		if sw := activeStudyWidget; sw != nil && sw.enabled {
 			if !sw.hiddenFS && sw.taskbarHwnd == taskbarHwnd && isWinVisible(sw.hwnd) {
 				if sp := spanOf(sw.curX, sw.curY, sw.curW, sw.curH); sp.valid() {
@@ -752,6 +1032,22 @@ func siblingSpansForTaskbar(exclude string, taskbarHwnd uintptr, vertical bool) 
 				}
 			}
 			for _, p := range sw.peers {
+				if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
+						out = append(out, sp)
+					}
+				}
+			}
+		}
+	}
+	if include("github") {
+		if gw := activeGitHubWidget; gw != nil && gw.enabled {
+			if !gw.hiddenFS && gw.taskbarHwnd == taskbarHwnd && isWinVisible(gw.hwnd) {
+				if sp := spanOf(gw.curX, gw.curY, gw.curW, gw.curH); sp.valid() {
+					out = append(out, sp)
+				}
+			}
+			for _, p := range gw.peers {
 				if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
 					if sp := spanOf(p.curX, p.curY, p.curW, p.curH); sp.valid() {
 						out = append(out, sp)
@@ -819,6 +1115,16 @@ func siblingAxisSpanForTaskbar(forMedia bool, taskbarHwnd uintptr, vertical bool
 			return spanOf(sw.curX, sw.curY, sw.curW, sw.curH)
 		}
 		for _, p := range sw.peers {
+			if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
+				return spanOf(p.curX, p.curY, p.curW, p.curH)
+			}
+		}
+	}
+	if gw := activeGitHubWidget; gw != nil && gw.enabled {
+		if !gw.hiddenFS && gw.taskbarHwnd == taskbarHwnd && isWinVisible(gw.hwnd) {
+			return spanOf(gw.curX, gw.curY, gw.curW, gw.curH)
+		}
+		for _, p := range gw.peers {
 			if !p.hiddenFS && p.taskbarHwnd == taskbarHwnd && isWinVisible(p.hwnd) {
 				return spanOf(p.curX, p.curY, p.curW, p.curH)
 			}

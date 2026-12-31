@@ -103,6 +103,42 @@ func TestRenderBentoBotFocusMood(t *testing.T) {
 	}
 }
 
+func TestRenderBentoBotTierDistinctAndSafe(t *testing.T) {
+	// tier=0 must match RenderBentoBotFrame bit-for-bit (zero regression on golden sprites)
+	base := RenderBentoBotFrame(48, MoodFocus, 0)
+	t0 := RenderBentoBotTier(MoodFocus, 48, 0, 0)
+	if !bytes.Equal(base.Pix, t0.Pix) {
+		t.Fatal("RenderBentoBotTier(..., tier=0) must match RenderBentoBotFrame bit-for-bit")
+	}
+
+	t1 := RenderBentoBotTier(MoodFocus, 48, 0, 1)
+	t2 := RenderBentoBotTier(MoodFocus, 48, 0, 2)
+
+	for tier, img := range []*image.NRGBA{t0, t1, t2} {
+		if img.Bounds().Dx() != 48 || img.Bounds().Dy() != 48 {
+			t.Fatalf("tier %d: unexpected bounds %v", tier, img.Bounds())
+		}
+		if img.NRGBAAt(0, 0).A != 0 {
+			t.Fatalf("tier %d: expected transparent corner, got alpha=%d", tier, img.NRGBAAt(0, 0).A)
+		}
+	}
+
+	if bytes.Equal(t0.Pix, t1.Pix) {
+		t.Fatal("tier 1 (Rank B-A aura) must render pixels distinct from tier 0")
+	}
+	if bytes.Equal(t0.Pix, t2.Pix) {
+		t.Fatal("tier 2 (Rank S halo/crown) must render pixels distinct from tier 0")
+	}
+	if bytes.Equal(t1.Pix, t2.Pix) {
+		t.Fatal("tier 1 and tier 2 must render distinct pixels")
+	}
+
+	// Edge cases: negative frame, negative/high tier, zero/negative size must not panic
+	_ = RenderBentoBotTier(MoodDefault, 0, -1, -1)
+	_ = RenderBentoBotTier(MoodDefault, -8, 99, 5)
+	_ = RenderBentoBotTier(MoodCelebrate, 20, 3, 2)
+}
+
 func TestRenderBentoBotRectAspect(t *testing.T) {
 	img := RenderBentoBotRect(310, 150, 0.66, MoodDefault)
 	if img.Bounds().Dx() != 310 || img.Bounds().Dy() != 150 {

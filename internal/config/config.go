@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -20,6 +21,7 @@ type WidgetAnchor struct {
 type Config struct {
 	Language           string                `json:"language"` // "auto", "pt", "en"
 	Theme              string                `json:"theme"`    // "auto", "dark", or "light"
+	TaskbarStyle       string                `json:"taskbar_style,omitempty"` // "auto", "transparent", or "glass"
 	PollIntervalSec    int                   `json:"poll_interval_sec"`
 	LowBatteryAlert    bool                  `json:"low_battery_alert"`
 	LowBatteryPercent  int                   `json:"low_battery_percent"`
@@ -37,16 +39,19 @@ type Config struct {
 	TaskbarPosPreset   string                `json:"taskbar_pos_preset,omitempty"` // "", "auto", "left", "right"
 	TaskbarAnchors     map[int]WidgetAnchor  `json:"taskbar_anchors,omitempty"`
 	TaskbarLocked      bool                  `json:"taskbar_locked"` // prevent accidental taskbar widget dragging
+	TaskbarProfile     string                `json:"taskbar_profile,omitempty"` // "full", "study", "dev", "game", "custom"
 	MediaWidget        bool                  `json:"media_widget"`
 	MediaCompact       bool                  `json:"media_compact"`
 	MediaAutoHide      bool                  `json:"media_auto_hide"`
 	MediaVinylMode     bool                  `json:"media_vinyl_mode"`     // spinning vinyl record cover, progress ring & tonearm
 	MediaAudioBattery  bool                  `json:"media_audio_battery"`  // show active wireless headset/audio battery pill on media bar
 	MediaShowMicBadge  bool                  `json:"media_show_mic_badge"` // show muted-microphone badge on taskbar media bar
-	MediaWidgetX       int                   `json:"media_widget_x"`       // -1 = auto (left side of taskbar)
-	MediaPeerX         map[int]int           `json:"media_peer_x,omitempty"`
-	MediaPosPreset     string                `json:"media_pos_preset,omitempty"`
-	MediaAnchors       map[int]WidgetAnchor  `json:"media_anchors,omitempty"`
+	MediaWidgetX         int                   `json:"media_widget_x"`       // -1 = auto (left side of taskbar)
+	MediaPeerX           map[int]int           `json:"media_peer_x,omitempty"`
+	MediaPosPreset       string                `json:"media_pos_preset,omitempty"`
+	MediaAnchors         map[int]WidgetAnchor  `json:"media_anchors,omitempty"`
+	MediaFavoriteOutputs map[string]bool       `json:"media_favorite_outputs,omitempty"`
+	MediaHiddenOutputs   map[string]bool       `json:"media_hidden_outputs,omitempty"`
 	HotkeyMicMute      string                `json:"hotkey_mic_mute,omitempty"`
 	HotkeyCycleOutput  string                `json:"hotkey_cycle_output,omitempty"`
 	HotkeyCycleInput   string                `json:"hotkey_cycle_input,omitempty"`
@@ -54,6 +59,7 @@ type Config struct {
 	HotkeyPomodoro     string                `json:"hotkey_pomodoro,omitempty"`
 	HotkeyOpenStudy    string                `json:"hotkey_open_study,omitempty"`
 	HotkeyStudyDND     string                `json:"hotkey_study_dnd,omitempty"`
+	HotkeyCycleProfile string                `json:"hotkey_cycle_profile,omitempty"`
 	StudyWidget        bool                  `json:"study_widget"`
 	StudyCompact       bool                  `json:"study_compact"`
 	StudyPreset        string                `json:"study_preset"`
@@ -66,6 +72,22 @@ type Config struct {
 	StudySound         bool                  `json:"study_sound"`
 	StudyDND           bool                  `json:"study_dnd"`
 	StudyMuteMic       bool                  `json:"study_mute_mic"`
+	StudyAmbientMode   string                `json:"study_ambient_mode,omitempty"` // "off", "brown", "pink", "rain"
+	StudyAmbientVolume int                   `json:"study_ambient_volume"`         // 0..100
+	StudyAutoMedia     bool                  `json:"study_auto_media"`
+	StudyFocusDucking  bool                  `json:"study_focus_ducking"`
+	DevMode            bool                  `json:"dev_mode"`
+	GitHubEnabled      bool                  `json:"github_enabled"`
+	GitHubUsername     string                `json:"github_username,omitempty"`
+	GitHubTokenEnc     string                `json:"github_token_enc,omitempty"`
+	GitHubPollMin      int                   `json:"github_poll_min"`
+	GitHubShowInBar    bool                  `json:"github_show_in_bar"`
+	GitHubWidget       bool                  `json:"github_widget"`
+	GitHubCompact      bool                  `json:"github_compact"`
+	GitHubWidgetX      int                   `json:"github_widget_x"` // -1 = auto
+	GitHubPeerX        map[int]int           `json:"github_peer_x,omitempty"`
+	GitHubPosPreset    string                `json:"github_pos_preset,omitempty"`
+	GitHubAnchors      map[int]WidgetAnchor  `json:"github_anchors,omitempty"`
 	StudyWidgetX       int                   `json:"study_widget_x"` // -1 = auto
 	StudyPeerX         map[int]int           `json:"study_peer_x,omitempty"`
 	StudyPosPreset     string                `json:"study_pos_preset,omitempty"`
@@ -108,6 +130,7 @@ func Default() Config {
 	return Config{
 		Language:           "auto",
 		Theme:              "auto",
+		TaskbarStyle:       "auto",
 		PollIntervalSec:    15,
 		LowBatteryAlert:    true,
 		LowBatteryPercent:  20,
@@ -124,15 +147,18 @@ func Default() Config {
 		TaskbarPeerX:       map[int]int{},
 		TaskbarAnchors:     map[int]WidgetAnchor{},
 		TaskbarLocked:      false,
+		TaskbarProfile:     "full",
 		MediaWidget:        true,
 		MediaCompact:       false,
 		MediaAutoHide:      true,
 		MediaVinylMode:     false,
 		MediaAudioBattery:  true,
 		MediaShowMicBadge:  true,
-		MediaWidgetX:       -1,
-		MediaPeerX:         map[int]int{},
-		MediaAnchors:       map[int]WidgetAnchor{},
+		MediaWidgetX:         -1,
+		MediaPeerX:           map[int]int{},
+		MediaAnchors:         map[int]WidgetAnchor{},
+		MediaFavoriteOutputs: map[string]bool{},
+		MediaHiddenOutputs:   map[string]bool{},
 		StudyWidget:        true,
 		StudyCompact:       false,
 		StudyPreset:        "classic",
@@ -145,6 +171,19 @@ func Default() Config {
 		StudySound:         true,
 		StudyDND:           true,
 		StudyMuteMic:       false,
+		StudyAmbientMode:   "off",
+		StudyAmbientVolume: 35,
+		StudyAutoMedia:     false,
+		StudyFocusDucking:  false,
+		DevMode:            false,
+		GitHubEnabled:      false,
+		GitHubPollMin:      10,
+		GitHubShowInBar:    true,
+		GitHubWidget:       true,
+		GitHubCompact:      false,
+		GitHubWidgetX:      -1,
+		GitHubPeerX:        map[int]int{},
+		GitHubAnchors:      map[int]WidgetAnchor{},
 		StudyWidgetX:       -1,
 		StudyPeerX:         map[int]int{},
 		StudyAnchors:       map[int]WidgetAnchor{},
@@ -201,6 +240,8 @@ func LoadFromDir(dir string) *Store {
 				loaded.LowBatteryPercent = 20
 			}
 			loaded.Theme = NormalizeThemeID(loaded.Theme)
+			loaded.TaskbarStyle = NormalizeTaskbarStyle(loaded.TaskbarStyle)
+			loaded.TaskbarProfile = NormalizeTaskbarProfile(loaded.TaskbarProfile)
 			if loaded.TaskbarMonitor == "" {
 				loaded.TaskbarMonitor = "primary"
 			}
@@ -219,6 +260,12 @@ func LoadFromDir(dir string) *Store {
 			if loaded.MediaAnchors == nil {
 				loaded.MediaAnchors = map[int]WidgetAnchor{}
 			}
+			if loaded.MediaFavoriteOutputs == nil {
+				loaded.MediaFavoriteOutputs = map[string]bool{}
+			}
+			if loaded.MediaHiddenOutputs == nil {
+				loaded.MediaHiddenOutputs = map[string]bool{}
+			}
 			if loaded.HardwareAnchors == nil {
 				loaded.HardwareAnchors = map[int]WidgetAnchor{}
 			}
@@ -228,6 +275,12 @@ func LoadFromDir(dir string) *Store {
 			if loaded.StudyAnchors == nil {
 				loaded.StudyAnchors = map[int]WidgetAnchor{}
 			}
+			if loaded.GitHubPeerX == nil {
+				loaded.GitHubPeerX = map[int]int{}
+			}
+			if loaded.GitHubAnchors == nil {
+				loaded.GitHubAnchors = map[int]WidgetAnchor{}
+			}
 			if loaded.StudyPreset == "" {
 				loaded.StudyPreset = "classic"
 			}
@@ -236,6 +289,10 @@ func LoadFromDir(dir string) *Store {
 			loaded.StudyLongBreakMin = clampInt(loaded.StudyLongBreakMin, 5, 60)
 			loaded.StudyCycles = clampInt(loaded.StudyCycles, 2, 8)
 			loaded.StudyDailyGoal = clampInt(loaded.StudyDailyGoal, 1, 16)
+			loaded.StudyAmbientMode = NormalizeStudyAmbientMode(loaded.StudyAmbientMode)
+			loaded.StudyAmbientVolume = clampInt(loaded.StudyAmbientVolume, 0, 100)
+			loaded.GitHubUsername = strings.TrimSpace(loaded.GitHubUsername)
+			loaded.GitHubPollMin = clampInt(loaded.GitHubPollMin, 5, 60)
 			if loaded.HardwarePollSec < 1 || loaded.HardwarePollSec > 10 {
 				loaded.HardwarePollSec = 2
 			}
@@ -327,10 +384,14 @@ func cloneConfig(c Config) Config {
 	c.TaskbarAnchors = cloneAnchorMap(c.TaskbarAnchors)
 	c.MediaPeerX = cloneIntMap(c.MediaPeerX)
 	c.MediaAnchors = cloneAnchorMap(c.MediaAnchors)
+	c.MediaFavoriteOutputs = cloneBoolMap(c.MediaFavoriteOutputs)
+	c.MediaHiddenOutputs = cloneBoolMap(c.MediaHiddenOutputs)
 	c.HardwarePeerX = cloneIntMap(c.HardwarePeerX)
 	c.HardwareAnchors = cloneAnchorMap(c.HardwareAnchors)
 	c.StudyPeerX = cloneIntMap(c.StudyPeerX)
 	c.StudyAnchors = cloneAnchorMap(c.StudyAnchors)
+	c.GitHubPeerX = cloneIntMap(c.GitHubPeerX)
+	c.GitHubAnchors = cloneAnchorMap(c.GitHubAnchors)
 	c.DeviceOrder = slices.Clone(c.DeviceOrder)
 	c.CustomNames = cloneStringMap(c.CustomNames)
 	c.CustomIcons = cloneStringMap(c.CustomIcons)
@@ -417,6 +478,7 @@ const (
 	widgetMedia
 	widgetHardware
 	widgetStudy
+	widgetGitHub
 )
 
 type widgetLayoutRefs struct {
@@ -448,6 +510,13 @@ func (s *Store) widgetLayoutLocked(k widgetKind) widgetLayoutRefs {
 			peerX:   &s.cfg.StudyPeerX,
 			anchors: &s.cfg.StudyAnchors,
 			preset:  &s.cfg.StudyPosPreset,
+		}
+	case widgetGitHub:
+		return widgetLayoutRefs{
+			x:       &s.cfg.GitHubWidgetX,
+			peerX:   &s.cfg.GitHubPeerX,
+			anchors: &s.cfg.GitHubAnchors,
+			preset:  &s.cfg.GitHubPosPreset,
 		}
 	default:
 		return widgetLayoutRefs{
@@ -696,6 +765,13 @@ func (s *Store) SetHotkeyStudyDND(combo string) error {
 	return s.Save()
 }
 
+func (s *Store) SetHotkeyCycleProfile(combo string) error {
+	s.mu.Lock()
+	s.cfg.HotkeyCycleProfile = combo
+	s.mu.Unlock()
+	return s.Save()
+}
+
 func (s *Store) HotkeyFor(slot string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -714,6 +790,8 @@ func (s *Store) HotkeyFor(slot string) string {
 		return s.cfg.HotkeyOpenStudy
 	case "study_dnd":
 		return s.cfg.HotkeyStudyDND
+	case "cycle_profile":
+		return s.cfg.HotkeyCycleProfile
 	default:
 		return ""
 	}
@@ -735,6 +813,8 @@ func (s *Store) SetHotkeyFor(slot, combo string) error {
 		return s.SetHotkeyOpenStudy(combo)
 	case "study_dnd":
 		return s.SetHotkeyStudyDND(combo)
+	case "cycle_profile":
+		return s.SetHotkeyCycleProfile(combo)
 	default:
 		return nil
 	}
@@ -918,6 +998,234 @@ func (s *Store) SetStudyMuteMic(enabled bool) error {
 	return s.Save()
 }
 
+// NormalizeStudyAmbientMode maps ambient sound modes to "off", "brown", "pink", or "rain".
+func NormalizeStudyAmbientMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "off", "brown", "pink", "rain":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "off"
+	}
+}
+
+func (s *Store) SetStudyAmbient(mode string, volume int) error {
+	mode = NormalizeStudyAmbientMode(mode)
+	volume = clampInt(volume, 0, 100)
+	s.mu.Lock()
+	s.cfg.StudyAmbientMode = mode
+	s.cfg.StudyAmbientVolume = volume
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyAutoMedia(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudyAutoMedia = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetStudyFocusDucking(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.StudyFocusDucking = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// NormalizeTaskbarProfile maps taskbar profile names to "full", "study", "dev", "game", or "custom".
+func NormalizeTaskbarProfile(profile string) string {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "full", "study", "dev", "game", "custom":
+		return strings.ToLower(strings.TrimSpace(profile))
+	default:
+		return "full"
+	}
+}
+
+func (s *Store) applyTaskbarProfileLocked(profile string) string {
+	p := NormalizeTaskbarProfile(profile)
+	switch p {
+	case "study":
+		s.cfg.TaskbarWidget = false
+		s.cfg.MediaWidget = true
+		s.cfg.HardwareWidget = false
+		s.cfg.StudyWidget = true
+		s.cfg.GitHubWidget = false
+		s.cfg.TaskbarProfile = "study"
+	case "dev":
+		s.cfg.DevMode = true
+		s.cfg.TaskbarWidget = false
+		s.cfg.MediaWidget = true
+		s.cfg.HardwareWidget = false
+		s.cfg.StudyWidget = true
+		s.cfg.GitHubWidget = true
+		s.cfg.TaskbarProfile = "dev"
+	case "game":
+		s.cfg.TaskbarWidget = true
+		s.cfg.MediaWidget = false
+		s.cfg.HardwareWidget = true
+		s.cfg.StudyWidget = false
+		s.cfg.GitHubWidget = false
+		s.cfg.TaskbarProfile = "game"
+	case "custom":
+		s.cfg.TaskbarProfile = "custom"
+	default:
+		s.cfg.TaskbarWidget = true
+		s.cfg.MediaWidget = true
+		s.cfg.HardwareWidget = true
+		s.cfg.StudyWidget = true
+		s.cfg.GitHubWidget = s.cfg.DevMode
+		s.cfg.TaskbarProfile = "full"
+	}
+	return s.cfg.TaskbarProfile
+}
+
+// ApplyTaskbarProfile applies a named taskbar widget layout profile ("full", "study", "dev", "game", or "custom").
+func (s *Store) ApplyTaskbarProfile(profile string) error {
+	s.mu.Lock()
+	s.applyTaskbarProfileLocked(profile)
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// CycleTaskbarProfile cycles through "full" -> "study" -> ("dev" when DevMode) -> "game" -> "full"
+// (and transitions from "custom" to "study"), applying and persisting the new profile.
+func (s *Store) CycleTaskbarProfile() (string, error) {
+	s.mu.Lock()
+	var next string
+	switch NormalizeTaskbarProfile(s.cfg.TaskbarProfile) {
+	case "full":
+		next = "study"
+	case "study":
+		if s.cfg.DevMode {
+			next = "dev"
+		} else {
+			next = "game"
+		}
+	case "dev":
+		next = "game"
+	case "game":
+		next = "full"
+	default:
+		next = "study"
+	}
+	applied := s.applyTaskbarProfileLocked(next)
+	s.mu.Unlock()
+	return applied, s.Save()
+}
+
+func (s *Store) SetDevMode(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.DevMode = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubEnabled(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.GitHubEnabled = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubUsername(username string) error {
+	s.mu.Lock()
+	s.cfg.GitHubUsername = strings.TrimSpace(username)
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubTokenEnc(tokenEnc string) error {
+	s.mu.Lock()
+	s.cfg.GitHubTokenEnc = tokenEnc
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubPollMin(mins int) error {
+	s.mu.Lock()
+	s.cfg.GitHubPollMin = clampInt(mins, 5, 60)
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubShowInBar(show bool) error {
+	s.mu.Lock()
+	s.cfg.GitHubShowInBar = show
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubWidget(enabled bool) error {
+	s.mu.Lock()
+	s.cfg.GitHubWidget = enabled
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubCompact(compact bool) error {
+	s.mu.Lock()
+	s.cfg.GitHubCompact = compact
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetGitHubWidgetX(x int) error { return s.setWidgetX(widgetGitHub, x) }
+
+func (s *Store) GitHubPeerX(targetIdx int) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if x, ok := s.cfg.GitHubPeerX[targetIdx]; ok {
+		return x
+	}
+	return -1
+}
+
+func (s *Store) SetGitHubPeerX(targetIdx, x int) error {
+	s.mu.Lock()
+	if s.cfg.GitHubPeerX == nil {
+		s.cfg.GitHubPeerX = map[int]int{}
+	}
+	if x < 0 {
+		delete(s.cfg.GitHubPeerX, targetIdx)
+	} else {
+		s.cfg.GitHubPeerX[targetIdx] = x
+	}
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) GitHubAnchor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetGitHub, targetIdx)
+}
+
+func (s *Store) SetGitHubAnchor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetGitHub, targetIdx, a)
+}
+
+func (s *Store) GitHubAnchorFor(targetIdx int) (WidgetAnchor, bool) {
+	return s.widgetAnchorFor(widgetGitHub, targetIdx)
+}
+
+func (s *Store) SetGitHubAnchorFor(targetIdx int, a WidgetAnchor) error {
+	return s.setWidgetAnchorFor(widgetGitHub, targetIdx, a)
+}
+
+func (s *Store) GitHubWidgetXFor(targetIdx int, isPrimary bool) (int, bool) {
+	return s.widgetXFor(widgetGitHub, targetIdx, isPrimary)
+}
+
+func (s *Store) SetGitHubWidgetXFor(targetIdx int, isPrimary bool, x int) error {
+	return s.setWidgetXFor(widgetGitHub, targetIdx, isPrimary, x)
+}
+
+func (s *Store) SetGitHubPosPreset(preset string) error {
+	return s.setWidgetPosPreset(widgetGitHub, preset)
+}
+
+func (s *Store) ResetGitHubWidgetPos() error { return s.setWidgetX(widgetGitHub, -1) }
+func (s *Store) HasCustomGitHubPos() bool    { return s.hasCustomWidgetPos(widgetGitHub) }
+
 func (s *Store) SetStudyWidgetX(x int) error { return s.setWidgetX(widgetStudy, x) }
 
 func (s *Store) StudyPeerX(targetIdx int) int {
@@ -1095,10 +1403,28 @@ func NormalizeThemeID(theme string) string {
 	}
 }
 
+// NormalizeTaskbarStyle maps transparent taskbar surface preferences to "auto", "transparent", or "glass".
+func NormalizeTaskbarStyle(style string) string {
+	switch style {
+	case "transparent", "glass", "auto":
+		return style
+	default:
+		return "auto"
+	}
+}
+
 func (s *Store) SetTheme(theme string) error {
 	theme = NormalizeThemeID(theme)
 	s.mu.Lock()
 	s.cfg.Theme = theme
+	s.mu.Unlock()
+	return s.Save()
+}
+
+func (s *Store) SetTaskbarStyle(style string) error {
+	style = NormalizeTaskbarStyle(style)
+	s.mu.Lock()
+	s.cfg.TaskbarStyle = style
 	s.mu.Unlock()
 	return s.Save()
 }
@@ -1232,6 +1558,62 @@ func (s *Store) LinkedAliases(canonicalID string) []string {
 		}
 	}
 	return out
+}
+
+// ToggleMediaFavoriteOutput toggles whether an audio output ID is pinned/favorited
+// (favorited outputs appear first and are prioritized by CycleOutput).
+func (s *Store) ToggleMediaFavoriteOutput(id string) (bool, error) {
+	if s == nil || id == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	if s.cfg.MediaFavoriteOutputs == nil {
+		s.cfg.MediaFavoriteOutputs = map[string]bool{}
+	}
+	next := !s.cfg.MediaFavoriteOutputs[id]
+	if next {
+		s.cfg.MediaFavoriteOutputs[id] = true
+		if s.cfg.MediaHiddenOutputs != nil {
+			delete(s.cfg.MediaHiddenOutputs, id)
+		}
+	} else {
+		delete(s.cfg.MediaFavoriteOutputs, id)
+	}
+	s.mu.Unlock()
+	return next, s.Save()
+}
+
+// ToggleMediaHiddenOutput toggles whether an audio output ID is hidden from the outputs list and CycleOutput.
+func (s *Store) ToggleMediaHiddenOutput(id string) (bool, error) {
+	if s == nil || id == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	if s.cfg.MediaHiddenOutputs == nil {
+		s.cfg.MediaHiddenOutputs = map[string]bool{}
+	}
+	next := !s.cfg.MediaHiddenOutputs[id]
+	if next {
+		s.cfg.MediaHiddenOutputs[id] = true
+		if s.cfg.MediaFavoriteOutputs != nil {
+			delete(s.cfg.MediaFavoriteOutputs, id)
+		}
+	} else {
+		delete(s.cfg.MediaHiddenOutputs, id)
+	}
+	s.mu.Unlock()
+	return next, s.Save()
+}
+
+// RestoreAllHiddenOutputs unhides every previously hidden audio output.
+func (s *Store) RestoreAllHiddenOutputs() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.cfg.MediaHiddenOutputs = map[string]bool{}
+	s.mu.Unlock()
+	return s.Save()
 }
 
 func (s *Store) Save() error {

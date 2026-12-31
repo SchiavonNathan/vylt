@@ -141,10 +141,22 @@ func ComputeStreakDays(history map[string]DayRecord, now time.Time) int {
 
 // BuildLast7Days returns exactly 7 DayRecords ordered from now-6d through today.
 func BuildLast7Days(history map[string]DayRecord, now time.Time) []DayRecord {
+	return buildLastNDays(history, now, 7)
+}
+
+// BuildLast28Days returns exactly 28 DayRecords ordered from now-27d through today.
+func BuildLast28Days(history map[string]DayRecord, now time.Time) []DayRecord {
+	return buildLastNDays(history, now, 28)
+}
+
+func buildLastNDays(history map[string]DayRecord, now time.Time, days int) []DayRecord {
+	if days <= 0 {
+		return nil
+	}
 	base := localDateOnly(now)
-	out := make([]DayRecord, 7)
-	for i := 0; i < 7; i++ {
-		day := base.AddDate(0, 0, -(6 - i))
+	out := make([]DayRecord, days)
+	for i := 0; i < days; i++ {
+		day := base.AddDate(0, 0, -((days - 1) - i))
 		key := day.Format(dateLayout)
 		rec := history[key]
 		rec.Date = key

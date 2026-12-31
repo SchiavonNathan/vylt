@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -29,9 +30,10 @@ const (
 	mediaPanelInputs  = 3
 
 	mediaOutRowHLog       float32 = 34
+	mediaOutHiddenRowHLog float32 = 26
 	mediaOutMaxVisRows            = 5
 	mediaInMaxVisRows             = 4
-	mediaMicVolHeaderHLog float32 = 34
+	mediaMicVolHeaderHLog float32 = 48
 	mediaMixerRowHLog     float32 = 44
 	mediaMixerMaxVisRows          = 4
 
@@ -65,6 +67,9 @@ type MediaFlyout struct {
 	seekRect          rectF
 	seekPreviewActive bool
 	seekPreviewFrac   float32
+	seekHoverActive   bool
+	seekHoverFrac     float32
+	seekHoverX        float32
 	volRect           rectF
 	micVolRect        rectF
 	dragTarget     string // "", "seek", "vol", "micvol", "appvol"
@@ -83,8 +88,9 @@ type MediaFlyout struct {
 	appVolRects    []rectF
 
 	// Expandable section inside Audio Output card: Outputs Dropdown or Per-App Volume Mixer
-	panelMode     int
-	listScrollY   float32
+	panelMode         int
+	showHiddenOutputs bool
+	listScrollY       float32
 	maxListScroll float32
 	listViewport  rectF
 	lastMouseX    float32
@@ -158,19 +164,38 @@ func (f *MediaFlyout) isVinylMode() bool {
 	return f != nil && f.cfg != nil && f.cfg.Get().MediaVinylMode
 }
 
+func (f *MediaFlyout) syncTickTimer() {
+	if f == nil || f.hwnd == 0 {
+		return
+	}
+	vis := f.IsVisible()
+	if f.mediaMgr != nil {
+		f.mediaMgr.SetMicMeterActive(vis && f.panelMode == mediaPanelInputs)
+	}
+	if !vis {
+		return
+	}
+	tickMs := uintptr(125)
+	if !systemAnimationsEnabled() {
+		tickMs = 500
+		if f.panelMode == mediaPanelInputs {
+			tickMs = 120
+		}
+	} else if f.isVinylMode() {
+		tickMs = 40
+	} else if f.panelMode == mediaPanelInputs {
+		tickMs = 55
+	}
+	procSetTimer.Call(f.hwnd, timerMediaFlyoutTick, tickMs, 0)
+}
+
 func (f *MediaFlyout) RefreshTheme() {
 	if f == nil {
 		return
 	}
 	f.applyDWMStyling()
 	if f.IsVisible() {
-		tickMs := uintptr(125)
-		if !systemAnimationsEnabled() {
-			tickMs = 500 // reduced motion: keep seekbar progress updated without 8 FPS mascot animation
-		} else if f.isVinylMode() {
-			tickMs = 40
-		}
-		procSetTimer.Call(f.hwnd, timerMediaFlyoutTick, tickMs, 0)
+		f.syncTickTimer()
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 	}
 }
@@ -200,6 +225,9 @@ func (f *MediaFlyout) Hide() {
 		return
 	}
 	procKillTimer.Call(f.hwnd, timerMediaFlyoutTick)
+	if f.mediaMgr != nil {
+		f.mediaMgr.SetMicMeterActive(false)
+	}
 	procShowWindow.Call(f.hwnd, swHide)
 	f.lastHideTime = time.Now()
 	f.hoverID = ""
@@ -208,6 +236,7 @@ func (f *MediaFlyout) Hide() {
 	f.dragAppKey = ""
 	f.lastDragVal = -1
 	f.seekPreviewActive = false
+	f.seekHoverActive = false
 	f.releaseBackbuf()
 	if f.onHide != nil {
 		f.onHide()
@@ -358,6 +387,8 @@ func (f *MediaFlyout) ShowAt(anchorX, anchorY int32, monH uintptr) {
 	f.anchorY = anchorY
 	f.anchorMonH = monH
 	f.panelMode = mediaPanelClosed
+	f.showHiddenOutputs = false
+	f.seekHoverActive = false
 	f.listScrollY = 0
 	f.maxListScroll = 0
 	f.applyDWMStyling()
@@ -389,13 +420,7 @@ func (f *MediaFlyout) ShowAt(anchorX, anchorY int32, monH uintptr) {
 		f.vinyl.armPos = 0.0
 	}
 	f.vinyl.lastTick = time.Now()
-	tickMs := uintptr(125)
-	if !systemAnimationsEnabled() {
-		tickMs = 500
-	} else if f.isVinylMode() {
-		tickMs = 40
-	}
-	procSetTimer.Call(f.hwnd, timerMediaFlyoutTick, tickMs, 0)
+	f.syncTickTimer()
 }
 
 func (f *MediaFlyout) RefreshUI() {
@@ -407,19 +432,68 @@ func (f *MediaFlyout) RefreshUI() {
 	}
 }
 
+func (f *MediaFlyout) outputFilterMaps() (favs, hidden map[string]bool) {
+	if f == nil || f.cfg == nil {
+		return nil, nil
+	}
+	c := f.cfg.Get()
+	return c.MediaFavoriteOutputs, c.MediaHiddenOutputs
+}
+
+// sortedVisibleOutputs returns outputs sorted with Default first, then Favorites,
+// then visible outputs, and optionally hidden outputs when f.showHiddenOutputs is true.
+func (f *MediaFlyout) sortedVisibleOutputs(sn media.Snapshot) (visible []media.AudioOutput, visibleCount int, hiddenCount int) {
+	favs, hidden := f.outputFilterMaps()
+	out := make([]media.AudioOutput, 0, len(sn.Outputs))
+	for _, o := range sn.Outputs {
+		isHid := hidden[o.ID] && !o.IsDefault
+		if isHid {
+			hiddenCount++
+			if !f.showHiddenOutputs {
+				continue
+			}
+		} else {
+			visibleCount++
+		}
+		out = append(out, o)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].IsDefault != out[j].IsDefault {
+			return out[i].IsDefault
+		}
+		hi := hidden[out[i].ID] && !out[i].IsDefault
+		hj := hidden[out[j].ID] && !out[j].IsDefault
+		if hi != hj {
+			return !hi
+		}
+		fi := favs[out[i].ID]
+		fj := favs[out[j].ID]
+		if fi != fj {
+			return fi
+		}
+		return strings.ToLower(out[i].ShortName) < strings.ToLower(out[j].ShortName)
+	})
+	return out, visibleCount, hiddenCount
+}
+
 func (f *MediaFlyout) expandedSectionHeightLog(sn media.Snapshot) (listVisH float32, totalContentH float32) {
 	switch f.panelMode {
 	case mediaPanelOutputs:
-		n := len(sn.Outputs)
+		outs, _, hiddenCount := f.sortedVisibleOutputs(sn)
+		n := len(outs)
+		extraH := float32(0)
+		if hiddenCount > 0 {
+			extraH = mediaOutHiddenRowHLog
+		}
 		if n <= 0 {
-			return 36, 36
+			return 36 + extraH, 36
 		}
 		totalContentH = float32(n) * mediaOutRowHLog
 		visRows := n
 		if visRows > mediaOutMaxVisRows {
 			visRows = mediaOutMaxVisRows
 		}
-		return float32(visRows) * mediaOutRowHLog, totalContentH
+		return float32(visRows)*mediaOutRowHLog + extraH, totalContentH
 	case mediaPanelInputs:
 		n := len(sn.Inputs)
 		if n <= 0 {
@@ -555,7 +629,7 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	c.StrokeRoundedRect(cfgR.X, cfgR.Y, cfgR.W, cfgR.H, pal.btnRadius*s, pal.borderWidth*s, pal.cardBorder)
 	c.DrawGearIcon(cfgR.X+cfgR.W/2, cfgR.Y+cfgR.H/2, 6.0*s, cfgCol)
 
-	// Session switcher pills (up to 2 sessions — Estilo A white active pill + translucent idle pill)
+	// Session switcher pills (up to 2 sessions — Estilo A white active pill + app logo + translucent idle pill)
 	chipRight := cfgR.X - 6*s
 	maxChips := len(sn.Sessions)
 	if maxChips > 2 {
@@ -563,20 +637,25 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	}
 	for i := maxChips - 1; i >= 0; i-- {
 		sess := sn.Sessions[i]
-		lbl := sess.AppName
+		iconKey, lbl := ResolveMediaAppBadge(sess)
 		if len([]rune(lbl)) > 10 {
 			lbl = string([]rune(lbl)[:9]) + "…"
 		}
-		cw := c.MeasureUIText(lbl, 10.2*s, fwBold) + 18*s
-		if cw < 50*s {
-			cw = 50 * s
+		icSz := 13.5 * s
+		padL := 5.5 * s
+		icGap := 4.5 * s
+		padR := 8.5 * s
+		txtW := c.MeasureUIText(lbl, 10.2*s, fwBold)
+		cw := padL + icSz + icGap + txtW + padR
+		if cw < 58*s {
+			cw = 58 * s
 		}
-		if cw > 86*s {
-			cw = 86 * s
+		if cw > 104*s {
+			cw = 104 * s
 		}
 		ch := 23 * s
 		cr := rectF{X: chipRight - cw, Y: (headerH - ch) / 2, W: cw, H: ch}
-		if cr.X < padX+116*s {
+		if cr.X < padX+112*s {
 			break
 		}
 		idx := len(f.sessionIDs)
@@ -585,9 +664,14 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 		f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: cr})
 
 		isActive := sn.Active != nil && sn.Active.ID == sess.ID
+		icX := cr.X + padL
+		icY := cr.Y + (cr.H-icSz)/2
+		txtX := icX + icSz + icGap
+		txtAvail := cr.X + cr.W - padR - txtX
 		if isActive {
 			c.FillRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, pal.pillActiveBg)
-			c.DrawUIText(lbl, cr.X, cr.Y, cr.W, cr.H, 10.2*s, fwBold, pal.pillActiveFg, dtCenter)
+			c.DrawMediaAppLogo(iconKey, icX, icY, icSz, pal.accent)
+			c.DrawUIText(lbl, txtX, cr.Y, txtAvail, cr.H, 10.2*s, fwBold, pal.pillActiveFg, dtLeft)
 		} else {
 			bg := pal.pillIdleBg
 			if f.hoverID == id {
@@ -595,7 +679,8 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			}
 			c.FillRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, bg)
 			c.StrokeRoundedRect(cr.X, cr.Y, cr.W, cr.H, ch/2, 0.9*s, pal.pillIdleBdr)
-			c.DrawUIText(lbl, cr.X, cr.Y, cr.W, cr.H, 10.2*s, fwMedium, pal.pillIdleFg, dtCenter)
+			c.DrawMediaAppLogo(iconKey, icX, icY, icSz, pal.accent)
+			c.DrawUIText(lbl, txtX, cr.Y, txtAvail, cr.H, 10.2*s, fwMedium, pal.pillIdleFg, dtLeft)
 		}
 		chipRight = cr.X - 5*s
 	}
@@ -723,7 +808,12 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	}
 	pillH := 18 * s
 	c.FillRoundedRect(metaX, covY+1*s, pillW, pillH, pillH/2, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, 34))
-	c.DrawMediaEqualizer(metaX+7*s, covY+5*s, 9*s, f.eqTick, playing, statusCol)
+	var eqPeak float32
+	var hasEqPeak bool
+	if playing && f.mediaMgr != nil {
+		eqPeak, hasEqPeak = f.mediaMgr.OutputPeak()
+	}
+	c.DrawMediaEqualizerWithPeak(metaX+7*s, covY+5*s, 9*s, f.eqTick, playing, eqPeak, hasEqPeak, statusCol)
 	c.DrawUIText(statusTxt, metaX+19*s, covY+1*s, pillW-24*s, pillH, 9.2*s, fwBold, statusCol, dtLeft)
 
 	title := tr.MediaNoMedia
@@ -749,11 +839,14 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	c.DrawUIText(sub, metaX, covY+44*s, metaW, 17*s, 11.2*s, fwRegular, pal.heroMuted, dtLeft)
 
 	// Interactive Seekbar / Timeline
+	canSeek := hasActive && sn.Active.Duration > 0 && sn.Active.CanSeek
 	seekX := padX + hPad
 	seekW := cardW - hPad*2
 	seekY := curY + 94*s
 	f.seekRect = rectF{X: seekX, Y: seekY - 6*s, W: seekW, H: 18 * s}
-	f.hitAreas = append(f.hitAreas, hitArea{ID: "media:seek", R: f.seekRect})
+	if canSeek {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:seek", R: f.seekRect})
+	}
 
 	trackH := 4 * s
 	c.FillRoundedRect(seekX, seekY, seekW, trackH, trackH/2, pal.heroTrack)
@@ -761,7 +854,7 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	elapsedStr, durStr := "0:00", "0:00"
 	elapsedCol := pal.heroMuted
 	if hasActive {
-		if f.seekPreviewActive && sn.Active.Duration > 0 {
+		if f.seekPreviewActive && canSeek {
 			prog = f.seekPreviewFrac
 			previewPos := time.Duration(float64(sn.Active.Duration) * float64(prog))
 			elapsedStr = media.FormatDuration(previewPos)
@@ -783,13 +876,49 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			c.FillRoundedRect(seekX, seekY, seekW*prog, trackH, trackH/2, heroAccent)
 		}
 	}
-	knobX := seekX + seekW*prog
-	knobR := 4.8 * s
-	if f.hoverID == "media:seek" || f.dragTarget == "seek" {
-		knobR = 5.8 * s
+	if canSeek {
+		knobX := seekX + seekW*prog
+		knobR := 4.8 * s
+		if f.hoverID == "media:seek" || f.dragTarget == "seek" {
+			knobR = 5.8 * s
+		}
+		c.FillCircle(knobX, seekY+trackH/2, knobR, rgb(255, 255, 255))
+		c.StrokeCircle(knobX, seekY+trackH/2, knobR, 1.8*s, heroAccent)
+
+		// Floating hover/drag timestamp preview bubble above the seekbar
+		if f.seekPreviewActive || (f.seekHoverActive && f.hoverID == "media:seek") {
+			pFrac := f.seekHoverFrac
+			if f.seekPreviewActive {
+				pFrac = f.seekPreviewFrac
+			}
+			pX := seekX + seekW*pFrac
+			if !f.seekPreviewActive {
+				// Subtle ghost marker on track where click will jump
+				c.FillRoundedRect(pX-1*s, seekY-1.5*s, 2*s, trackH+3*s, 1*s, rgbaCol(255, 255, 255, 195))
+			}
+			previewPos := time.Duration(float64(sn.Active.Duration) * float64(pFrac))
+			pTxt := media.FormatDuration(previewPos)
+			pW := c.MeasureUIText(pTxt, 9.6*s, fwBold) + 12*s
+			pH := 17 * s
+			bx := pX - pW/2
+			if bx < seekX {
+				bx = seekX
+			}
+			if bx+pW > seekX+seekW {
+				bx = seekX + seekW - pW
+			}
+			by := seekY - pH - 6*s
+			bubBg := rgbaCol(14, 18, 26, 238)
+			bubFg := rgb(248, 250, 252)
+			if pal.light {
+				bubBg = rgbaCol(255, 255, 255, 245)
+				bubFg = rgb(15, 23, 42)
+			}
+			c.FillRoundedRect(bx, by, pW, pH, 5*s, bubBg)
+			c.StrokeRoundedRect(bx, by, pW, pH, 5*s, 1*s, rgbaCol(heroAccent.R, heroAccent.G, heroAccent.B, 170))
+			c.DrawUIText(pTxt, bx, by, pW, pH, 9.6*s, fwBold, bubFg, dtCenter)
+		}
 	}
-	c.FillCircle(knobX, seekY+trackH/2, knobR, rgb(255, 255, 255))
-	c.StrokeCircle(knobX, seekY+trackH/2, knobR, 1.8*s, heroAccent)
 
 	c.DrawUIText(elapsedStr, seekX, seekY+8*s, 60*s, 14*s, 10*s, fwMedium, elapsedCol, dtLeft)
 	c.DrawUIText(durStr, seekX+seekW-60*s, seekY+8*s, 60*s, 14*s, 10*s, fwMedium, pal.heroMuted, dtRight)
@@ -804,41 +933,67 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 	shufR := rectF{X: prevR.X - 16*s - 28*s, Y: ctrlY + 5*s, W: 28 * s, H: 28 * s}
 	repR := rectF{X: nextR.X + nextR.W + 16*s, Y: ctrlY + 5*s, W: 28 * s, H: 28 * s}
 
-	f.hitAreas = append(f.hitAreas,
-		hitArea{ID: "media:shuffle", R: shufR},
-		hitArea{ID: "media:prev", R: prevR},
-		hitArea{ID: "media:play", R: playR},
-		hitArea{ID: "media:next", R: nextR},
-		hitArea{ID: "media:repeat", R: repR},
-	)
+	canShuffle := hasActive && sn.Active.CanShuffle
+	canPrev := hasActive && sn.Active.CanPrev
+	canPlay := hasActive
+	canNext := hasActive && sn.Active.CanNext
+	canRepeat := hasActive && sn.Active.CanRepeat
 
-	shufCol := pal.heroMuted
-	if hasActive && sn.Active.Shuffle {
-		shufCol = heroAccent
+	if canShuffle {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:shuffle", R: shufR})
 	}
+	if canPrev {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:prev", R: prevR})
+	}
+	if canPlay {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:play", R: playR})
+	}
+	if canNext {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:next", R: nextR})
+	}
+	if canRepeat {
+		f.hitAreas = append(f.hitAreas, hitArea{ID: "media:repeat", R: repR})
+	}
+
+	disabledCol := rgbaCol(pal.heroMuted.R, pal.heroMuted.G, pal.heroMuted.B, 72)
+
+	shufCol := disabledCol
 	shufIc := 15 * s
-	if f.pressedID == "media:shuffle" {
-		c.FillCircle(shufR.X+shufR.W/2, shufR.Y+shufR.H/2, shufR.W/2, rgbaCol(255, 255, 255, 38))
-		shufIc = 13.5 * s
-	} else if f.hoverID == "media:shuffle" {
-		c.FillCircle(shufR.X+shufR.W/2, shufR.Y+shufR.H/2, shufR.W/2, rgbaCol(255, 255, 255, 20))
+	if canShuffle {
+		shufCol = pal.heroMuted
+		if sn.Active.Shuffle {
+			shufCol = heroAccent
+		}
+		if f.pressedID == "media:shuffle" {
+			c.FillCircle(shufR.X+shufR.W/2, shufR.Y+shufR.H/2, shufR.W/2, rgbaCol(255, 255, 255, 38))
+			shufIc = 13.5 * s
+		} else if f.hoverID == "media:shuffle" {
+			c.FillCircle(shufR.X+shufR.W/2, shufR.Y+shufR.H/2, shufR.W/2, rgbaCol(255, 255, 255, 20))
+		}
 	}
 	c.DrawMediaShuffleIcon(shufR.X+(shufR.W-shufIc)/2, shufR.Y+(shufR.H-shufIc)/2, shufIc, shufCol)
 
+	prevCol := disabledCol
 	prevIc := 17 * s
-	if f.pressedID == "media:prev" {
-		c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, rgbaCol(255, 255, 255, 44))
-		prevIc = 15.2 * s
-	} else if f.hoverID == "media:prev" {
-		c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, rgbaCol(255, 255, 255, 22))
+	if canPrev {
+		prevCol = pal.heroFg
+		if f.pressedID == "media:prev" {
+			c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, rgbaCol(255, 255, 255, 44))
+			prevIc = 15.2 * s
+		} else if f.hoverID == "media:prev" {
+			c.FillCircle(prevR.X+prevR.W/2, prevR.Y+prevR.H/2, prevR.W/2, rgbaCol(255, 255, 255, 22))
+		}
 	}
-	c.DrawMediaPrevIcon(prevR.X+(prevR.W-prevIc)/2, prevR.Y+(prevR.H-prevIc)/2, prevIc, pal.heroFg)
+	c.DrawMediaPrevIcon(prevR.X+(prevR.W-prevIc)/2, prevR.Y+(prevR.H-prevIc)/2, prevIc, prevCol)
 
 	playBg := rgb(255, 255, 255)
 	playFg := rgb(11, 14, 20)
 	playIc := 17 * s
 	playRCur := playR.W / 2
-	if f.pressedID == "media:play" {
+	if !canPlay {
+		playBg = rgbaCol(255, 255, 255, 80)
+		playFg = rgbaCol(11, 14, 20, 140)
+	} else if f.pressedID == "media:play" {
 		playBg = rgb(218, 224, 232)
 		playIc = 15.2 * s
 		playRCur = playR.W/2 - 0.8*s
@@ -853,27 +1008,34 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 		c.DrawMediaPlayIcon(playR.X+(playR.W-playIc)/2+0.5*s, playR.Y+(playR.H-playIc)/2, playIc, playFg)
 	}
 
+	nextCol := disabledCol
 	nextIc := 17 * s
-	if f.pressedID == "media:next" {
-		c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, rgbaCol(255, 255, 255, 44))
-		nextIc = 15.2 * s
-	} else if f.hoverID == "media:next" {
-		c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, rgbaCol(255, 255, 255, 22))
+	if canNext {
+		nextCol = pal.heroFg
+		if f.pressedID == "media:next" {
+			c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, rgbaCol(255, 255, 255, 44))
+			nextIc = 15.2 * s
+		} else if f.hoverID == "media:next" {
+			c.FillCircle(nextR.X+nextR.W/2, nextR.Y+nextR.H/2, nextR.W/2, rgbaCol(255, 255, 255, 22))
+		}
 	}
-	c.DrawMediaNextIcon(nextR.X+(nextR.W-nextIc)/2, nextR.Y+(nextR.H-nextIc)/2, nextIc, pal.heroFg)
+	c.DrawMediaNextIcon(nextR.X+(nextR.W-nextIc)/2, nextR.Y+(nextR.H-nextIc)/2, nextIc, nextCol)
 
-	repCol := pal.heroMuted
+	repCol := disabledCol
 	repOne := false
-	if hasActive && sn.Active.Repeat != media.RepeatNone {
-		repCol = heroAccent
-		repOne = sn.Active.Repeat == media.RepeatTrack
-	}
 	repIc := 15 * s
-	if f.pressedID == "media:repeat" {
-		c.FillCircle(repR.X+repR.W/2, repR.Y+repR.H/2, repR.W/2, rgbaCol(255, 255, 255, 38))
-		repIc = 13.5 * s
-	} else if f.hoverID == "media:repeat" {
-		c.FillCircle(repR.X+repR.W/2, repR.Y+repR.H/2, repR.W/2, rgbaCol(255, 255, 255, 20))
+	if canRepeat {
+		repCol = pal.heroMuted
+		if sn.Active.Repeat != media.RepeatNone {
+			repCol = heroAccent
+			repOne = sn.Active.Repeat == media.RepeatTrack
+		}
+		if f.pressedID == "media:repeat" {
+			c.FillCircle(repR.X+repR.W/2, repR.Y+repR.H/2, repR.W/2, rgbaCol(255, 255, 255, 38))
+			repIc = 13.5 * s
+		} else if f.hoverID == "media:repeat" {
+			c.FillCircle(repR.X+repR.W/2, repR.Y+repR.H/2, repR.W/2, rgbaCol(255, 255, 255, 20))
+		}
 	}
 	c.DrawMediaRepeatIcon(repR.X+(repR.W-repIc)/2, repR.Y+(repR.H-repIc)/2, repIc, repOne, repCol)
 
@@ -1046,7 +1208,12 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 
 	// Outputs Dropdown Toggle Pill (Estilo A crisp white active pill)
 	outOpen := f.panelMode == mediaPanelOutputs
-	outLbl := fmt.Sprintf(tr.MediaOutputsBtnFmt, len(sn.Outputs))
+	sortedOuts, visOutCount, hiddenOutCount := f.sortedVisibleOutputs(sn)
+	outBadgeCount := len(sn.Outputs)
+	if hiddenOutCount > 0 {
+		outBadgeCount = visOutCount
+	}
+	outLbl := fmt.Sprintf(tr.MediaOutputsBtnFmt, outBadgeCount)
 	outFg := pal.fg
 	if outOpen {
 		c.FillRoundedRect(outBtnR.X, outBtnR.Y, outBtnR.W, outBtnR.H, btnH/2, pal.pillActiveBg)
@@ -1132,6 +1299,11 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			if visScrollHLog < 0 {
 				visScrollHLog = 0
 			}
+		} else if f.panelMode == mediaPanelOutputs && hiddenOutCount > 0 {
+			visScrollHLog = visListHLog - mediaOutHiddenRowHLog
+			if visScrollHLog < 0 {
+				visScrollHLog = 0
+			}
 		}
 		f.listViewport = rectF{X: padX + 6*s, Y: listTop, W: cardW - 12*s, H: listH}
 
@@ -1202,7 +1374,16 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 				c.FillCircle(msX+msW*micVal, msY+mtH/2, mkR, rgb(255, 255, 255))
 				c.StrokeCircle(msX+msW*micVal, msY+mtH/2, mkR, 1.6*s, pal.accent)
 
-				// Divider between Mic Gain and Input Devices list
+				// Live Voice Level Meter right below the Mic Gain slider
+				var micPeak float32
+				if f.mediaMgr != nil {
+					micPeak, _ = f.mediaMgr.MicPeak()
+				}
+				meterY := listTop + 29*s
+				meterH := 5 * s
+				c.DrawVoiceLevelMeter(msX, meterY, msW, meterH, micPeak, sn.MicMuted, pal.track, pal.success, pal.caution, pal.critical)
+
+				// Divider between Mic Gain/Meter and Input Devices list
 				inListTop := listTop + micHdrH
 				c.FillRect(padX+cPad, inListTop-3*s, cardW-cPad*2, 1, pal.hairline)
 				f.listViewport = rectF{X: padX + 6*s, Y: inListTop, W: cardW - 12*s, H: visScrollHLog * s}
@@ -1279,29 +1460,36 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 			}
 
 		case mediaPanelOutputs:
+			favs, hidden := f.outputFilterMaps()
 			rowH := mediaOutRowHLog * s
 			startIdx := int(f.listScrollY/rowH + 0.5)
 			if startIdx < 0 {
 				startIdx = 0
 			}
 			endIdx := startIdx + mediaOutMaxVisRows
-			if endIdx > len(sn.Outputs) {
-				endIdx = len(sn.Outputs)
+			if endIdx > len(sortedOuts) {
+				endIdx = len(sortedOuts)
 			}
 			for i := startIdx; i < endIdx; i++ {
-				out := sn.Outputs[i]
+				out := sortedOuts[i]
 				ry := listTop + float32(i-startIdx)*rowH
 				idx := len(f.outputIDs)
 				f.outputIDs = append(f.outputIDs, out.ID)
 				id := fmt.Sprintf("media:out:%d", idx)
+				favID := fmt.Sprintf("media:outfav:%d", idx)
+				hideID := fmt.Sprintf("media:outhide:%d", idx)
 				rr := rectF{X: rowX, Y: ry + 1*s, W: rowW, H: rowH - 2*s}
 				f.hitAreas = append(f.hitAreas, hitArea{ID: id, R: rr})
+
+				isFav := favs[out.ID]
+				isHidden := hidden[out.ID] && !out.IsDefault
+				rowHovered := f.hoverID == id || f.hoverID == favID || f.hoverID == hideID
 
 				if out.IsDefault {
 					fillC, bdrC := settingsAccentTint(pal)
 					c.FillRoundedRect(rr.X, rr.Y, rr.W, rr.H, 8*s, fillC)
 					c.StrokeRoundedRect(rr.X, rr.Y, rr.W, rr.H, 8*s, 1*s, bdrC)
-				} else if f.hoverID == id {
+				} else if rowHovered {
 					c.FillRoundedRect(rr.X, rr.Y, rr.W, rr.H, 8*s, pal.hoverBg)
 				}
 
@@ -1319,14 +1507,56 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 					icCol = pal.accent
 					txtCol = pal.accent
 					txtWeight = fwSemibold
+				} else if isHidden {
+					icCol = rgbaCol(pal.muted.R, pal.muted.G, pal.muted.B, 120)
+					txtCol = rgbaCol(pal.muted.R, pal.muted.G, pal.muted.B, 170)
 				}
 				c.DrawDeviceIcon(oType, rr.X+8*s, rr.Y+(rr.H-14*s)/2, 14*s, icCol)
 
-				rightEdge := rr.X + rr.W - 8*s
+				rightEdge := rr.X + rr.W - 6*s
 				if out.IsDefault {
-					c.DrawCheckIcon(rightEdge-10*s, rr.Y+(rr.H-10*s)/2, 10*s, pal.accent)
+					c.DrawCheckIcon(rightEdge-12*s, rr.Y+(rr.H-10*s)/2, 10*s, pal.accent)
 					rightEdge -= 16 * s
 				}
+
+				// Quick Hide/Unhide eye button (on hover for non-default outputs, or always when hidden)
+				if f.cfg != nil && !out.IsDefault && (rowHovered || isHidden) {
+					btnSz := 20 * s
+					hx := rightEdge - btnSz
+					hy := rr.Y + (rr.H-btnSz)/2
+					hideR := rectF{X: hx, Y: hy, W: btnSz, H: btnSz}
+					f.hitAreas = append(f.hitAreas, hitArea{ID: hideID, R: hideR})
+					if f.hoverID == hideID {
+						c.FillRoundedRect(hx, hy, btnSz, btnSz, 5*s, pal.subtleBtnBg)
+					}
+					eyeCol := pal.muted
+					if f.hoverID == hideID {
+						eyeCol = pal.fg
+					}
+					c.DrawEyeIcon(hx+btnSz/2, hy+btnSz/2, 12*s, !isHidden, eyeCol)
+					rightEdge = hx - 2*s
+				}
+
+				// Quick Favorite star button (always visible if favorited, or on hover when not hidden)
+				if f.cfg != nil && !isHidden && (isFav || rowHovered) {
+					btnSz := 20 * s
+					fx := rightEdge - btnSz
+					fy := rr.Y + (rr.H-btnSz)/2
+					favR := rectF{X: fx, Y: fy, W: btnSz, H: btnSz}
+					f.hitAreas = append(f.hitAreas, hitArea{ID: favID, R: favR})
+					if f.hoverID == favID {
+						c.FillRoundedRect(fx, fy, btnSz, btnSz, 5*s, pal.subtleBtnBg)
+					}
+					starCol := pal.muted
+					if isFav {
+						starCol = pal.caution
+					} else if f.hoverID == favID {
+						starCol = pal.fg
+					}
+					c.DrawStarIcon(fx+btnSz/2, fy+btnSz/2, 5.4*s, isFav, starCol)
+					rightEdge = fx - 4*s
+				}
+
 				if hasBatt {
 					bTxt := fmt.Sprintf("%d%%", mDev.EffectiveLevel())
 					bw := c.MeasureUIText(bTxt, 9.5*s, fwBold) + 12*s
@@ -1349,7 +1579,25 @@ func (f *MediaFlyout) renderToCanvas(c *canvas, sn media.Snapshot, devices []bat
 					dispName = out.ShortName
 				}
 				lblX := rr.X + 28*s
-				c.DrawUIText(dispName, lblX, rr.Y, rightEdge-lblX, rr.H, 10.8*s, txtWeight, txtCol, dtLeft)
+				if rightEdge > lblX+12*s {
+					c.DrawUIText(dispName, lblX, rr.Y, rightEdge-lblX, rr.H, 10.8*s, txtWeight, txtCol, dtLeft)
+				}
+			}
+
+			// Optional footer row inside Outputs drawer to reveal/re-hide hidden outputs
+			if hiddenOutCount > 0 {
+				togY := listTop + visScrollHLog*s + 2*s
+				togH := (mediaOutHiddenRowHLog - 4) * s
+				togR := rectF{X: rowX, Y: togY, W: rowW, H: togH}
+				f.hitAreas = append(f.hitAreas, hitArea{ID: "media:out_toggle_hidden", R: togR})
+				if f.hoverID == "media:out_toggle_hidden" {
+					c.FillRoundedRect(togR.X, togR.Y, togR.W, togR.H, 6*s, pal.hoverBg)
+				}
+				togLbl := fmt.Sprintf(tr.MediaShowHiddenOutFmt, hiddenOutCount)
+				if f.showHiddenOutputs {
+					togLbl = tr.MediaHideHiddenOut
+				}
+				c.DrawUIText(togLbl, togR.X, togR.Y, togR.W, togR.H, 9.8*s, fwMedium, pal.muted, dtCenter)
 			}
 
 		case mediaPanelMixer:
@@ -1564,6 +1812,7 @@ func (f *MediaFlyout) togglePanelMode(mode int) {
 		f.panelMode = mode
 	}
 	f.listScrollY = 0
+	f.syncTickTimer()
 	if f.mediaMgr != nil {
 		f.resizeInPlace(f.mediaMgr.Snapshot())
 	}
@@ -1576,6 +1825,35 @@ func (f *MediaFlyout) handleClick(id string, mx float32) {
 			if f.mediaMgr != nil {
 				f.mediaMgr.SelectSession(f.sessionIDs[idx])
 			}
+		}
+		return
+	}
+	if strings.HasPrefix(id, "media:outfav:") {
+		var idx int
+		if _, err := fmt.Sscanf(id, "media:outfav:%d", &idx); err == nil && idx >= 0 && idx < len(f.outputIDs) {
+			if f.cfg != nil {
+				_, _ = f.cfg.ToggleMediaFavoriteOutput(f.outputIDs[idx])
+			}
+		}
+		return
+	}
+	if strings.HasPrefix(id, "media:outhide:") {
+		var idx int
+		if _, err := fmt.Sscanf(id, "media:outhide:%d", &idx); err == nil && idx >= 0 && idx < len(f.outputIDs) {
+			if f.cfg != nil {
+				_, _ = f.cfg.ToggleMediaHiddenOutput(f.outputIDs[idx])
+				if f.mediaMgr != nil {
+					f.resizeInPlace(f.mediaMgr.Snapshot())
+				}
+			}
+		}
+		return
+	}
+	if id == "media:out_toggle_hidden" {
+		f.showHiddenOutputs = !f.showHiddenOutputs
+		f.listScrollY = 0
+		if f.mediaMgr != nil {
+			f.resizeInPlace(f.mediaMgr.Snapshot())
 		}
 		return
 	}
@@ -1674,6 +1952,100 @@ func (f *MediaFlyout) handleClick(id string, mx float32) {
 	}
 }
 
+func (f *MediaFlyout) handleKeyDown(vk uintptr) {
+	ctrl, _, shift, _ := currentModifierFlags()
+	f.handleKeyDownWithMods(vk, ctrl, shift)
+}
+
+func (f *MediaFlyout) handleKeyDownWithMods(vk uintptr, ctrl, shift bool) {
+	switch vk {
+	case vkEscape:
+		f.Hide()
+	case vkSpace:
+		if f.mediaMgr != nil {
+			f.mediaMgr.TogglePlayPause()
+		}
+	case vkLeft:
+		if f.mediaMgr == nil {
+			return
+		}
+		sn := f.mediaMgr.Snapshot()
+		if sn.Active == nil {
+			return
+		}
+		if ctrl {
+			if sn.Active.CanPrev {
+				f.mediaMgr.Prev()
+			}
+			return
+		}
+		if sn.Active.CanSeek && sn.Active.Duration > 0 {
+			pos := sn.Active.LivePosition(time.Now()) - 5*time.Second
+			if pos < 0 {
+				pos = 0
+			}
+			f.mediaMgr.Seek(pos)
+		}
+	case vkRight:
+		if f.mediaMgr == nil {
+			return
+		}
+		sn := f.mediaMgr.Snapshot()
+		if sn.Active == nil {
+			return
+		}
+		if ctrl {
+			if sn.Active.CanNext {
+				f.mediaMgr.Next()
+			}
+			return
+		}
+		if sn.Active.CanSeek && sn.Active.Duration > 0 {
+			pos := sn.Active.LivePosition(time.Now()) + 5*time.Second
+			if pos > sn.Active.Duration {
+				pos = sn.Active.Duration
+			}
+			f.mediaMgr.Seek(pos)
+		}
+	case vkUp:
+		if f.mediaMgr != nil {
+			sn := f.mediaMgr.Snapshot()
+			f.mediaMgr.SetVolume(sn.Volume + 0.05)
+		}
+	case vkDown:
+		if f.mediaMgr != nil {
+			sn := f.mediaMgr.Snapshot()
+			f.mediaMgr.SetVolume(sn.Volume - 0.05)
+		}
+	case 'M':
+		if f.mediaMgr == nil {
+			return
+		}
+		if shift {
+			f.mediaMgr.ToggleMicMute()
+		} else {
+			f.mediaMgr.ToggleMute()
+		}
+	case 'S':
+		if f.mediaMgr != nil {
+			sn := f.mediaMgr.Snapshot()
+			if sn.Active != nil && sn.Active.CanShuffle {
+				f.mediaMgr.ToggleShuffle()
+			}
+		}
+	case 'R':
+		if f.mediaMgr != nil {
+			sn := f.mediaMgr.Snapshot()
+			if sn.Active != nil && sn.Active.CanRepeat {
+				f.mediaMgr.CycleRepeat()
+			}
+		}
+	}
+	if f.hwnd != 0 && f.IsVisible() {
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+	}
+}
+
 func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	f := activeMediaFlyout
 	if f == nil {
@@ -1690,14 +2062,7 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		}
 		return 0
 	case wmKeyDown:
-		switch wParam {
-		case vkEscape:
-			f.Hide()
-		case vkSpace:
-			if f.mediaMgr != nil {
-				f.mediaMgr.TogglePlayPause()
-			}
-		}
+		f.handleKeyDown(wParam)
 		return 0
 	case wmMouseMove:
 		mx := float32(int16(lParam & 0xFFFF))
@@ -1738,7 +2103,21 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			return 0
 		}
 		hit := f.hitTest(mx, my)
-		if hit != f.hoverID {
+		wantSeekHover := hit == "media:seek" && f.seekRect.W > 1
+		seekChanged := false
+		if wantSeekHover {
+			frac := clamp01((mx - f.seekRect.X) / f.seekRect.W)
+			if !f.seekHoverActive || f.seekHoverFrac != frac {
+				f.seekHoverActive = true
+				f.seekHoverFrac = frac
+				f.seekHoverX = mx
+				seekChanged = true
+			}
+		} else if f.seekHoverActive {
+			f.seekHoverActive = false
+			seekChanged = true
+		}
+		if hit != f.hoverID || seekChanged {
 			f.hoverID = hit
 			if strings.HasPrefix(hit, "mascot:") {
 				f.hoverStartTick = f.eqTick // begin the single greeting hop cleanly from frame 0
@@ -1757,9 +2136,10 @@ func mediaFlyoutWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		return 1
 	case wmMouseLeave:
 		f.tracking = false
-		if f.hoverID != "" || f.pressedID != "" {
+		if f.hoverID != "" || f.pressedID != "" || f.seekHoverActive {
 			f.hoverID = ""
 			f.pressedID = ""
+			f.seekHoverActive = false
 			procInvalidateRect.Call(hwnd, 0, 0)
 		}
 		return 0

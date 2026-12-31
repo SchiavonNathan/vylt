@@ -50,6 +50,10 @@ var (
 )
 
 func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogicalH float32, maxScrollLogical float32) {
+	return settingsDesiredHeightForConfig(tab, hiddenView, hiddenCount, false)
+}
+
+func settingsDesiredHeightForConfig(tab int, hiddenView bool, hiddenCount int, devMode bool) (totalLogicalH float32, maxScrollLogical float32) {
 	var bodyH float32
 	if hiddenView {
 		rows := hiddenCount
@@ -68,24 +72,30 @@ func settingsDesiredHeight(tab int, hiddenView bool, hiddenCount int) (totalLogi
 
 	switch tab {
 	case settingsTabVisual:
-		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Widget visuals (8 toggles)
+		// Sec1: Theme mode (Auto / Dark / Light) + Sec2: Transparent taskbar surface (Auto / Transparent / Glass + caption) + Sec3: Widget visuals (8 toggles)
 		bodyH = (settingsSecTitleH + 34) +
+			settingsSecGap + (settingsSecTitleH + 34 + 18) +
 			settingsSecGap + (settingsSecTitleH + 8*settingsSubRowH) + 14
 	case settingsTabAlerts:
-		// Sec1: Battery alerts + Sec2: Focus & gaming + Sec3: Study & Focus (5 rows) + note + bot
+		// Sec1: Battery alerts + Sec2: Focus & gaming + Sec3: Study & Focus (7 rows) + note + bot
 		bodyH = (settingsSecTitleH + settingsSubRowH + settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + settingsSubRowH) +
-			settingsSecGap + (settingsSecTitleH + settingsSubRowH + 4*settingsRowH) +
+			settingsSecGap + (settingsSecTitleH + settingsSubRowH + 6*settingsRowH) +
 			settingsSecGap + settingsNoteCardH + 14
 	case settingsTabSystem:
 		sec2Rows := float32(4)
 		if appenv.IsStoreManaged() {
 			sec2Rows = 3
 		}
-		// Sec1: Monitoring + Sec2: Global Hotkeys (7 rows + hint) + Sec3: Devices/Updates + Sec4: Version Card
-		bodyH = (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
-			settingsSecGap + (settingsSecTitleH + 7*settingsSubRowH + 22) +
+		devCardH := settingsSubRowH
+		if devMode {
+			devCardH += 3 * settingsRowH
+		}
+		// Sec1: Developer Mode + Sec2: Monitoring + Sec3: Devices/Updates + Sec4: Global Hotkeys (8 rows + hint) + Sec5: Version Card
+		bodyH = (settingsSecTitleH + devCardH) +
+			settingsSecGap + (settingsSecTitleH + 3*settingsRowH + settingsSubRowH) +
 			settingsSecGap + (settingsSecTitleH + sec2Rows*settingsRowH) +
+			settingsSecGap + (settingsSecTitleH + float32(len(hotkeySlotDefs))*settingsSubRowH + 22) +
 			settingsSecGap + settingsUpdCardH + 14
 	default: // settingsTabGeneral
 		// Sec1: Battery + Sec2: Media + Sec3: Language + Sec4: Hardware (+ PawnIO standalone) + Sec5: Study
@@ -550,7 +560,51 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		}
 		curY += baseBarH + settingsSecGap*s
 
-		// Section 2: Unified Widget Visual Styling
+		// Section 2: Transparent taskbar surface (Auto | Transparent | Glass Pill)
+		curY = drawSectionTitle(curY, tr.SecTaskbarStyle)
+		tbStyle := config.NormalizeTaskbarStyle(cfg.TaskbarStyle)
+		if inViewport(curY, baseBarH) {
+			c.FillRoundedRect(padX, curY, cardW, baseBarH, baseBarH/2, segTrackBg)
+			c.StrokeRoundedRect(padX, curY, cardW, baseBarH, baseBarH/2, 1*s, pal.cardBorder)
+			tbOpts := []segOption{
+				{ID: "cfg:tbstyle:auto", Label: tr.TaskbarStyleAuto},
+				{ID: "cfg:tbstyle:transparent", Label: tr.TaskbarStyleClear},
+				{ID: "cfg:tbstyle:glass", Label: tr.TaskbarStyleGlass},
+			}
+			activeTB := 0
+			switch tbStyle {
+			case "transparent":
+				activeTB = 1
+			case "glass":
+				activeTB = 2
+			}
+			bPad := 3.5 * s
+			bGap := 4 * s
+			bW := (cardW - bPad*2 - bGap*2) / 3
+			bH := baseBarH - bPad*2
+			for i, opt := range tbOpts {
+				pr := rectF{X: padX + bPad + float32(i)*(bW+bGap), Y: curY + bPad, W: bW, H: bH}
+				addScrollHit(opt.ID, pr)
+				txtCol := pal.muted
+				var weight int32 = fwMedium
+				if i == activeTB {
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, bH/2, segActiveBg)
+					txtCol = pal.pillActiveFg
+					weight = fwBold
+				} else if f.hoverID == opt.ID {
+					c.FillRoundedRect(pr.X, pr.Y, pr.W, pr.H, bH/2, pal.hoverBg)
+					txtCol = pal.fg
+				}
+				c.DrawUIText(opt.Label, pr.X, pr.Y, pr.W, pr.H, 10.8*s, weight, txtCol, dtCenter)
+			}
+		}
+		curY += baseBarH
+		if inViewport(curY, 18*s) {
+			c.DrawUIText(tr.TaskbarStyleHint, padX+4*s, curY+3*s, cardW-8*s, 15*s, 9.8*s, fwRegular, pal.faint, dtLeft)
+		}
+		curY += 18*s + settingsSecGap*s
+
+		// Section 3: Unified Widget Visual Styling
 		curY = drawSectionTitle(curY, tr.SecWidgetsVisual)
 		togH := 8 * settingsSubRowH * s
 		drawCardShell(curY, togH)
@@ -595,7 +649,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 		// Section 3: Study & Focus (Pomodoro)
 		curY = drawSectionTitle(curY, tr.StudyTitle)
-		c3H := (settingsSubRowH + 4*settingsRowH) * s
+		c3H := (settingsSubRowH + 6*settingsRowH) * s
 		drawCardShell(curY, c3H)
 		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:studydnd", tr.StudyDNDLabel, tr.StudyDNDDesc, cfg.StudyDND)
 		drawCardDivider(curY)
@@ -605,6 +659,10 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		drawCardDivider(curY)
 		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studymutemic", tr.StudyMuteMicLabel, "", cfg.StudyMuteMic)
 		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studyautomedia", tr.StudyAutoMediaLabel, "", cfg.StudyAutoMedia)
+		drawCardDivider(curY)
+		curY = drawToggleRow(curY, settingsRowH*s, "cfg:studyducking", tr.StudyFocusDuckLabel, "", cfg.StudyFocusDucking)
+		drawCardDivider(curY)
 		curY = drawStepperRow(curY, settingsRowH*s, "cfg:studygoaldec", "cfg:studygoalinc", tr.StudyTodayGoal, "",
 			fmt.Sprintf("%d", cfg.StudyDailyGoal),
 			cfg.StudyDailyGoal <= 1, cfg.StudyDailyGoal >= 16, false)
@@ -613,7 +671,30 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		drawNoteCard(curY, tr.GameModeNote)
 
 	case settingsTabSystem:
-		// Section 1: Monitoring
+		// Section 1: Developer Mode & 5th GitHub island (front and center!)
+		curY = drawSectionTitle(curY, tr.DevModeLabel)
+		devCardH := settingsSubRowH * s
+		if cfg.DevMode {
+			devCardH += 3 * settingsRowH * s
+		}
+		drawCardShell(curY, devCardH)
+		curY = drawToggleRow(curY, settingsSubRowH*s, "cfg:devmode", tr.DevModeLabel, tr.DevModeDesc, cfg.DevMode)
+		if cfg.DevMode {
+			drawCardDivider(curY)
+			curY = drawToggleRow(curY, settingsRowH*s, "cfg:gh_widget", tr.GitHubWidgetLabel, "", cfg.GitHubWidget)
+			drawCardDivider(curY)
+			curY = drawToggleRow(curY, settingsRowH*s, "cfg:gh_compact", tr.UltraCompactMode, "", cfg.GitHubCompact)
+			drawCardDivider(curY)
+			hasCustomGHPos := cfg.GitHubWidgetX >= 0 || len(cfg.GitHubPeerX) > 0 || len(cfg.GitHubAnchors) > 0 || cfg.GitHubPosPreset != ""
+			if f.cfg != nil && f.cfg.Path() != "" {
+				hasCustomGHPos = f.cfg.HasCustomGitHubPos()
+			}
+			curY = drawActionPillRow(curY, settingsRowH*s, "cfg:gh_resetpos", tr.GitHubResetPos, "", tr.Reset, 74*s, hasCustomGHPos, false, false)
+		}
+
+		curY += settingsSecGap * s
+
+		// Section 2: Monitoring
 		curY = drawSectionTitle(curY, tr.SecMonitoring)
 		c1H := (3*settingsRowH + settingsSubRowH) * s
 		drawCardShell(curY, c1H)
@@ -695,7 +776,7 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 
 		// Section 3: Global Hotkeys (Win32 RegisterHotKey)
 		curY = drawSectionTitle(curY, tr.SecHotkeys)
-		hkCardH := 7 * settingsSubRowH * s
+		hkCardH := float32(len(hotkeySlotDefs)) * settingsSubRowH * s
 		drawCardShell(curY, hkCardH)
 
 		drawHotkeyRow := func(y float32, slot, label, sub, value string) float32 {
@@ -797,6 +878,8 @@ func (f *Flyout) renderSettingsToCanvas(c *canvas, cfg config.Config, autoOn boo
 		curY = drawHotkeyRow(curY, hotkeySlotOpenStudy, tr.HotkeyOpenStudyLabel, tr.StudyTitle, cfg.HotkeyOpenStudy)
 		drawCardDivider(curY)
 		curY = drawHotkeyRow(curY, hotkeySlotStudyDND, tr.HotkeyStudyDNDLabel, tr.StudyDNDDesc, cfg.HotkeyStudyDND)
+		drawCardDivider(curY)
+		curY = drawHotkeyRow(curY, hotkeySlotCycleProfile, tr.HotkeyCycleProfileLabel, tr.ProfileSubmenu, cfg.HotkeyCycleProfile)
 
 		if inViewport(curY+4*s, 18*s) {
 			c.DrawUIText(tr.HotkeyHint, padX+4*s, curY+5*s, cardW-8*s, 16*s, 9.8*s, fwRegular, pal.faint, dtLeft)
@@ -1740,6 +1823,20 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		}
 		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
+	case "cfg:studyautomedia":
+		_ = f.cfg.SetStudyAutoMedia(!c.StudyAutoMedia)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:studyducking":
+		_ = f.cfg.SetStudyFocusDucking(!c.StudyFocusDucking)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
 	case "cfg:studygoaldec":
 		_ = f.cfg.SetStudyDailyGoal(c.StudyDailyGoal - 1)
 		if f.onStudyRefresh != nil {
@@ -1749,6 +1846,35 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		return true
 	case "cfg:studygoalinc":
 		_ = f.cfg.SetStudyDailyGoal(c.StudyDailyGoal + 1)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:devmode":
+		_ = f.cfg.SetDevMode(!c.DevMode)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		f.repositionAndResize(false)
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:gh_widget":
+		_ = f.cfg.SetGitHubWidget(!c.GitHubWidget)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:gh_compact":
+		_ = f.cfg.SetGitHubCompact(!c.GitHubCompact)
+		if f.onStudyRefresh != nil {
+			f.onStudyRefresh()
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
+		return true
+	case "cfg:gh_resetpos":
+		_ = f.cfg.SetGitHubWidgetX(-1)
 		if f.onStudyRefresh != nil {
 			f.onStudyRefresh()
 		}
@@ -1867,6 +1993,28 @@ func (f *Flyout) handleSettingsClick(id string) bool {
 		if f.onThemeChanged != nil {
 			f.onThemeChanged()
 		}
+		return true
+	case "cfg:tbstyle:auto", "cfg:tbstyle:transparent", "cfg:tbstyle:glass":
+		pref := strings.TrimPrefix(id, "cfg:tbstyle:")
+		_ = f.cfg.SetTaskbarStyle(pref)
+		invalidateTransparentTaskbarCache()
+		if f.onThemeChanged != nil {
+			f.onThemeChanged()
+		} else {
+			if f.onWidgetRefresh != nil {
+				f.onWidgetRefresh()
+			}
+			if f.onMediaRefresh != nil {
+				f.onMediaRefresh()
+			}
+			if f.onHwRefresh != nil {
+				f.onHwRefresh()
+			}
+			if f.onStudyRefresh != nil {
+				f.onStudyRefresh()
+			}
+		}
+		procInvalidateRect.Call(f.hwnd, 0, 0)
 		return true
 	case "cfg:theme":
 		next := nextThemePref(c.Theme)

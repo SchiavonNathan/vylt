@@ -70,6 +70,11 @@ var (
 		Data1: 0x5CDF2C82, Data2: 0x841E, Data3: 0x4546,
 		Data4: [8]byte{0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A},
 	}
+	// IID_IAudioMeterInformation: {C02216F6-8C67-4B5B-9D00-D008E73E0064}
+	iidIAudioMeterInformation = winGUID{
+		Data1: 0xC02216F6, Data2: 0x8C67, Data3: 0x4B5B,
+		Data4: [8]byte{0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64},
+	}
 	// PKEY_Device_FriendlyName: {A45C254E-DF1C-4EFD-8020-67D146A850E0}, 14
 	pkeyDeviceFriendlyName = propertyKey{
 		FmtID: winGUID{
@@ -430,6 +435,7 @@ type audioEndpointCache struct {
 	dataFlow   uintptr // eRender (0) or eCapture (1)
 	enum       uintptr
 	epVol      uintptr
+	meter      uintptr
 	endpointID string
 }
 
@@ -437,6 +443,10 @@ func (c *audioEndpointCache) invalidateEndpoint() {
 	if c.epVol != 0 {
 		comRelease(c.epVol)
 		c.epVol = 0
+	}
+	if c.meter != 0 {
+		comRelease(c.meter)
+		c.meter = 0
 	}
 	c.endpointID = ""
 }
@@ -486,9 +496,33 @@ func (c *audioEndpointCache) ensureEndpoint() uintptr {
 	if hr := wincom.Call(defDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol))); hr != 0 || epVol == 0 {
 		return 0
 	}
+	var meter uintptr
+	if hr := wincom.Call(defDev, 3, uintptr(unsafe.Pointer(&iidIAudioMeterInformation)), clsctxAll, 0, uintptr(unsafe.Pointer(&meter))); hr == 0 && meter != 0 {
+		c.meter = meter
+	}
 	c.epVol = epVol
 	c.endpointID = id
 	return c.epVol
+}
+
+func (c *audioEndpointCache) readPeak() (float32, bool) {
+	if c.meter == 0 {
+		c.ensureEndpoint()
+	}
+	if c.meter == 0 {
+		return 0, false
+	}
+	var peak float32
+	if hr := wincom.Call(c.meter, 3, uintptr(unsafe.Pointer(&peak))); hr != 0 { // GetPeakValue
+		return 0, false
+	}
+	if math.IsNaN(float64(peak)) || peak < 0 {
+		peak = 0
+	}
+	if peak > 1 {
+		peak = 1
+	}
+	return peak, true
 }
 
 func (c *audioEndpointCache) setVolume(level float32, unmute bool) bool {

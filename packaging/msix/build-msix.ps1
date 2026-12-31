@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.8.0",
+    [string]$Version = "1.9.0",
     [ValidateSet("x64", "arm64", "both")]
     [string]$Arch = "x64",
     [string]$PackageName = "SchiavonNathan.Vylt",

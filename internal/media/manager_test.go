@@ -430,3 +430,48 @@ func TestMatchBatteryDeviceMicrophoneName(t *testing.T) {
 		t.Fatalf("expected MCHOSE V9 PRO match for microphone, got ok=%v dev=%+v", ok, got)
 	}
 }
+
+func TestCycleOutputFilteredAndDemoPeaks(t *testing.T) {
+	mgr := NewManager()
+	mgr.SetDemoMode(true)
+
+	// 1. Two favorites: CycleOutputFiltered cycles exclusively between them
+	favs := map[string]bool{"demo-v9": true, "demo-edifier": true}
+	next, ok := mgr.CycleOutputFiltered(favs, nil)
+	if !ok || next.ID != "demo-edifier" {
+		t.Fatalf("expected cycle to demo-edifier, got ok=%v id=%q", ok, next.ID)
+	}
+	next, ok = mgr.CycleOutputFiltered(favs, nil)
+	if !ok || next.ID != "demo-v9" {
+		t.Fatalf("expected cycle back to demo-v9, got ok=%v id=%q", ok, next.ID)
+	}
+
+	// 2. Hidden outputs are skipped when no favorites are set
+	hidden := map[string]bool{"demo-mon": true, "demo-realtek": true, "demo-vb": true}
+	seen := map[string]bool{}
+	for i := 0; i < 4; i++ {
+		out, ok := mgr.CycleOutputFiltered(nil, hidden)
+		if !ok {
+			t.Fatalf("expected CycleOutputFiltered with hidden outputs to succeed on step %d", i)
+		}
+		if hidden[out.ID] {
+			t.Fatalf("CycleOutputFiltered selected hidden output %q", out.ID)
+		}
+		seen[out.ID] = true
+	}
+	if !seen["demo-v9"] || !seen["demo-edifier"] || len(seen) != 2 {
+		t.Fatalf("expected only visible outputs to be cycled, got %v", seen)
+	}
+
+	// 3. Demo mode peak meters return valid normalized levels
+	if p, ok := mgr.OutputPeak(); !ok || p <= 0 || p > 1 {
+		t.Fatalf("expected live demo OutputPeak in (0,1], got ok=%v p=%v", ok, p)
+	}
+	if p, ok := mgr.MicPeak(); !ok || p <= 0 || p > 1 {
+		t.Fatalf("expected live demo MicPeak in (0,1], got ok=%v p=%v", ok, p)
+	}
+	mgr.ToggleMicMute()
+	if p, ok := mgr.MicPeak(); !ok || p != 0 {
+		t.Fatalf("expected muted demo MicPeak=0, got ok=%v p=%v", ok, p)
+	}
+}

@@ -326,3 +326,154 @@ func TestVinylSpinPhysicsAndAudioBatteryCombo(t *testing.T) {
 		t.Fatalf("expected clickable headset battery chip + footer link (>=2 media:batteries hit areas), got %d", battHits)
 	}
 }
+
+func TestMediaQuickWinsUXAndOutputsFiltering(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	store := config.Load()
+
+	mgr := media.NewManager()
+	mgr.SetDemoMode(true)
+	sn := mgr.Snapshot()
+
+	// 1. Widget inline volume OSD renders cleanly in standard, compact, and vertical modes
+	w := &MediaWidget{scale: 1.5, cfg: store, mediaMgr: mgr}
+	w.triggerVolumeOSD(0.75, false)
+	if !w.isVolumeOSDActive(time.Now()) {
+		t.Fatalf("expected inline volume OSD to be active right after trigger")
+	}
+	for _, tc := range []struct {
+		compact  bool
+		vertical bool
+		cw, ch   int
+	}{
+		{false, false, 378, 54},
+		{true, false, 252, 51},
+		{false, true, 90, 153},
+	} {
+		c := newCanvas(0, tc.cw, tc.ch)
+		if c == nil {
+			t.Fatalf("newCanvas failed for OSD render")
+		}
+		w.renderToCanvasOriented(c, sn, false, tc.compact, 1.5, true, "body", "", tc.vertical)
+		c.Close()
+	}
+
+	// 2. Flyout disables unsupported controls (CanShuffle/CanRepeat/CanSeek = false)
+	limited := sn
+	act := *sn.Active
+	act.CanShuffle = false
+	act.CanRepeat = false
+	act.CanSeek = false
+	limited.Active = &act
+
+	mf := &MediaFlyout{scale: 1.0, cfg: store, mediaMgr: mgr}
+	cFly := newCanvas(0, int(mediaFlyoutWidthLog), int(mf.desiredHeight(limited)))
+	if cFly == nil {
+		t.Fatalf("newCanvas failed for limited flyout")
+	}
+	mf.renderToCanvas(cFly, limited, nil, false)
+	cFly.Close()
+	for _, ha := range mf.hitAreas {
+		if ha.ID == "media:shuffle" || ha.ID == "media:repeat" || ha.ID == "media:seek" {
+			t.Fatalf("expected unsupported control %q not to register a hitArea", ha.ID)
+		}
+	}
+
+	// 3. Flyout hover seekbar preview & keyboard shortcuts
+	mf.seekHoverActive = true
+	mf.seekHoverFrac = 0.5
+	mf.hoverID = "media:seek"
+	cFly2 := newCanvas(0, int(mediaFlyoutWidthLog), int(mf.desiredHeight(sn)))
+	if cFly2 == nil {
+		t.Fatalf("newCanvas failed for seek hover flyout")
+	}
+	mf.renderToCanvas(cFly2, sn, nil, false)
+	cFly2.Close()
+
+	origPos := mgr.Snapshot().Active.Position
+	mf.handleKeyDownWithMods(vkRight, false, false)
+	if gotPos := mgr.Snapshot().Active.Position; gotPos <= origPos {
+		t.Fatalf("expected vkRight to seek forward, before=%v after=%v", origPos, gotPos)
+	}
+	origVol := mgr.Snapshot().Volume
+	mf.handleKeyDownWithMods(vkUp, false, false)
+	if gotVol := mgr.Snapshot().Volume; gotVol <= origVol {
+		t.Fatalf("expected vkUp to raise volume, before=%v after=%v", origVol, gotVol)
+	}
+	mf.handleKeyDownWithMods('M', false, false)
+	if !mgr.Snapshot().Muted {
+		t.Fatalf("expected M key to mute master audio")
+	}
+	mf.handleKeyDownWithMods('M', false, true)
+	if !mgr.Snapshot().MicMuted {
+		t.Fatalf("expected Shift+M key to mute microphone")
+	}
+	mf.handleKeyDownWithMods('S', false, false)
+	if !mgr.Snapshot().Active.Shuffle {
+		t.Fatalf("expected S key to toggle shuffle")
+	}
+	mf.handleKeyDownWithMods('R', false, false)
+	if mgr.Snapshot().Active.Repeat == media.RepeatNone {
+		t.Fatalf("expected R key to cycle repeat mode")
+	}
+
+	// 4. Outputs favorite + hide sorting and Mic voice level meter render
+	if fav, err := store.ToggleMediaFavoriteOutput("demo-edifier"); err != nil || !fav {
+		t.Fatalf("ToggleMediaFavoriteOutput failed: fav=%v err=%v", fav, err)
+	}
+	if hid, err := store.ToggleMediaHiddenOutput("demo-mon"); err != nil || !hid {
+		t.Fatalf("ToggleMediaHiddenOutput failed: hid=%v err=%v", hid, err)
+	}
+	outs, visCount, hidCount := mf.sortedVisibleOutputs(sn)
+	if hidCount != 1 || visCount != len(sn.Outputs)-1 {
+		t.Fatalf("unexpected output counts: vis=%d hid=%d", visCount, hidCount)
+	}
+	if len(outs) < 2 || outs[0].ID != "demo-v9" || outs[1].ID != "demo-edifier" {
+		t.Fatalf("expected default first then favorite second, got %+v", outs)
+	}
+
+	for _, mode := range []int{mediaPanelOutputs, mediaPanelInputs} {
+		mf.panelMode = mode
+		cPanel := newCanvas(0, int(mediaFlyoutWidthLog), int(mf.desiredHeight(sn)))
+		if cPanel == nil {
+			t.Fatalf("newCanvas failed for panelMode=%d", mode)
+		}
+		mf.renderToCanvas(cPanel, sn, nil, false)
+		cPanel.Close()
+	}
+}
+
+func TestMediaAppBadgeAndLogos(t *testing.T) {
+	cases := []struct {
+		sess      media.SessionInfo
+		wantIcon  string
+		wantLabel string
+	}{
+		{media.SessionInfo{ID: "Spotify.exe", AppName: "Spotify"}, "spotify", "Spotify"},
+		{media.SessionInfo{ID: "chrome.exe", AppName: "Chrome", Album: "YouTube Music"}, "ytmusic", "YT Music"},
+		{media.SessionInfo{ID: "chrome.exe", AppName: "Chrome", Album: "YouTube"}, "youtube", "YouTube"},
+		{media.SessionInfo{ID: "chrome.exe", AppName: "Chrome", Title: "Podcast"}, "chrome", "Chrome"},
+		{media.SessionInfo{ID: "msedge.exe", AppName: "Edge"}, "edge", "Edge"},
+		{media.SessionInfo{ID: "firefox.exe", AppName: "Firefox"}, "firefox", "Firefox"},
+		{media.SessionInfo{ID: "vlc.exe", AppName: "VLC"}, "vlc", "VLC"},
+		{media.SessionInfo{ID: "AppleMusic.exe", AppName: "Apple Music"}, "applemusic", "Apple Music"},
+		{media.SessionInfo{ID: "unknown.exe", AppName: "Foobar"}, "generic", "Foobar"},
+	}
+
+	c := newCanvas(0, 64, 64)
+	if c == nil {
+		t.Fatalf("newCanvas failed")
+	}
+	defer c.Close()
+
+	for _, tc := range cases {
+		gotIcon, gotLbl := ResolveMediaAppBadge(tc.sess)
+		if gotIcon != tc.wantIcon || gotLbl != tc.wantLabel {
+			t.Errorf("ResolveMediaAppBadge(%+v) = (%q, %q), want (%q, %q)", tc.sess, gotIcon, gotLbl, tc.wantIcon, tc.wantLabel)
+		}
+		c.DrawMediaAppLogo(gotIcon, 8, 8, 28, rgb(56, 189, 248))
+	}
+	for _, extra := range []string{"opera", "brave", "deezer", "tidal", "soundcloud", "discord", "amazonmusic"} {
+		c.DrawMediaAppLogo(extra, 8, 8, 28, rgb(56, 189, 248))
+	}
+}

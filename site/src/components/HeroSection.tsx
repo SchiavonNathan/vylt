@@ -7,6 +7,7 @@ import {
   Cpu,
   Flame,
   Gamepad2,
+  GitCommitHorizontal,
   HardDrive,
   Headphones,
   Keyboard,
@@ -412,6 +413,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ t }) => {
                     <span className="hf-study-phase">{t.flyout.studyPhase}</span>
                     <strong>{t.flyout.studyTask}</strong>
                     <span>{t.flyout.studyGoal}</span>
+                    <div className="hf-study-badges">
+                      <span className="hf-gh-badge">
+                        <GitCommitHorizontal size={11} aria-hidden="true" /> {t.flyout.studyCommitsBadge}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
